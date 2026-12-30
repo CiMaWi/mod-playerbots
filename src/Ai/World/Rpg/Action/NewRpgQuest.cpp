@@ -71,6 +71,7 @@
 #include "QuestGiveUp.h"
 #include "QuestLogKept.h"
 #include "QuestLogRules.h"
+#include "QuestLogWalk.h"
 #include "QuestPackets.h"
 #include "QuestPlaceGate.h"
 #include "QuestRoute.h"
@@ -396,6 +397,34 @@ void TickStall(PlayerbotAI* botAI, Player* bot, Planner::QuestOrderRun const& ru
     }
 }
 }  // namespace
+
+void NewRpgHelpers::AddLogCreatures(Player* player, std::vector<std::uint32_t>& entries)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    auto const add = [&entries](std::vector<std::uint32_t> const& more)
+    { entries.insert(entries.end(), more.begin(), more.end()); };
+    ForEachLogQuest(player,
+                    [&](uint16, uint32 questId)
+                    {
+                        Quest const* const quest = sObjectMgr->GetQuestTemplate(questId);
+                        if (!quest)
+                            return;
+                        for (int32 const named : quest->RequiredNpcOrGo)
+                            if (named > 0)
+                                entries.push_back(static_cast<uint32>(named));
+                        Planner::QuestRecord const* const record = index ? index->Find(questId) : nullptr;
+                        if (!record)
+                            return;
+                        using Planner::QuestExec::Work;
+                        for (std::uint32_t i = 0; i < Planner::QuestExec::ObjectiveCount(*record); ++i)
+                        {
+                            Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, i);
+                            add(Planner::QuestExec::SeekCreatures(objective, Work::Kill, false));
+                            add(Planner::QuestExec::SeekCreatures(objective, Work::Loot, false));
+                            add(Planner::QuestExec::SeekCreatures(objective, Work::Bring, true));
+                        }
+                    });
+}
 
 void NewRpgHelpers::KeepLogKillValues(PlayerbotAI* botAI, Player* bot, std::uint64_t& log)
 {

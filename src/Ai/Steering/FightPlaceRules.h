@@ -56,7 +56,8 @@
 // - CF.107 (the design named only the melee bot): one rule for every role. Where the areas near the bot cover the
 //   whole reach region, the bot stays in reach while it would live LIVE_SECONDS there (its health over the least area
 //   damage per second of any part of the region); the areas' rows then go to FightKeepLow, below the reach, so it
-//   stands in the least of them. Else they stay at FightDanger and it steps out.
+//   stands in the least of them. Else they stay at FightDanger and it steps out. AZ9: an area can be the circle round
+//   an enemy (EnemyHarmStepRules.h); the margin of a near death's counts as its circle, so no bot waits there.
 // - FightBack "gains" while the enemy is after another unit; (AU60a) while it casts, since a caster that casts stands
 //   (F7; it may close in again between casts, F8), or while a row of the bot's table needs a distance it does not have
 //   (the executor refused it for the spell's least range just now): then the row keeps the enemy's reach and
@@ -225,7 +226,16 @@ enum class Role : std::uint8_t
     Healer   // its reach is to the patient; keeps out of the enemy's reach while that gains
 };
 
-// A harmful area on the ground (FP6). Which areas exist and how often they are searched is the caller's
+// What an area's harm comes from
+enum class AreaSource : std::uint8_t
+{
+    Ground,
+    Pulse,  // an enemy's running aura (AZ9)
+    Death   // an enemy's death
+};
+
+// A harmful area: on the ground (FP6), or around an enemy (AZ9). Which areas exist and how often they are searched is
+// the caller's
 struct Area
 {
     float x = 0.0f;
@@ -233,6 +243,7 @@ struct Area
     float radius = 0.0f;
     float damagePerSecond = 0.0f;  // to this bot, standing in it
     float z = 0.0f;                // read in water alone, as every height of an entry
+    AreaSource source = AreaSource::Ground;
 };
 
 struct Facts
@@ -1702,7 +1713,9 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
                 Area const& area = f.areas[danger[d]];
                 float const yards = Length(Sub(samples[s], Point{area.x, area.y}));
                 closed[s] = closed[s] || yards < area.radius + DANGER_MARGIN_YARDS;
-                damage += yards < area.radius ? area.damagePerSecond : 0.0f;
+                // The part of a near death's keep-out beyond its circle is no place to wait either
+                bool const nearDeath = area.source == AreaSource::Death && area.damagePerSecond > 0.0f;
+                damage += yards < area.radius + (nearDeath ? DANGER_MARGIN_YARDS : 0.0f) ? area.damagePerSecond : 0.0f;
             }
             open = open || !closed[s];
             leastDamage = std::min(leastDamage, damage);

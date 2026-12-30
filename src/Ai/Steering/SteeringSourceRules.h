@@ -90,6 +90,19 @@ inline bool RefusesRaw(SteeringRules::List const& list, bool watching, Raw raw, 
     fightOnly = fightOnly || (order && SteeringRules::OnlySources(list, FIGHT_SOURCES));
     return SteeringRules::RefusesRaw(SteeringRules::Active(list) || hides, watching, fightOnly);
 }
+
+// AZ20b: whether a raw order ends the stay of a bot that only stood (`stood`) and is let through: a walk of its own,
+// for somebody has work for it again. A stop or a turn does not, nor any order while another source holds the bot too.
+// The stay of a recovery and of a rest beside a player refuses every order as before
+inline bool EndsStandStay(SteeringRules::List const& list, bool stood, Raw raw)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (SteeringRules::mutant == SteeringRules::Mutant::StandHoldsOrder)
+        return false;
+#endif
+    return stood && (raw == Raw::Own || raw == Raw::Order) && SteeringRules::Active(list) &&
+           SteeringRules::OnlySources(list, SourceBit(Source::Recover));
+}
 }  // namespace Steering
 
 #endif

@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <iterator>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -22,12 +23,17 @@
 // Consolidation-4 CN24 (CN.24 to CN.27, CN.40, CN.58 to CN.63): the one list of what failed for a bot and is not tried
 // for a while. An entry names its subject, the cause and the quests it was about. One table (CAUSES) says who an entry
 // keeps away, whether its pause doubles and what ends it early. Times are game time in ms, 64 bits. The book lives
-// until logout. tests/failure-book-selftest.cpp checks every cell
+// until logout. tests/failure-book-selftest.cpp checks every cell.
+// Awareness-7 AZ13 (AZ.6): an entry of a quest and a creature closes the quest's nodes that hold the creature. The book
+// counts what leads to it (CreatureCount)
 namespace Planner::FailureBook
 {
 constexpr std::size_t MAX_ENTRIES = 32;
 constexpr std::uint32_t FIRST_PAUSE_MS = 10 * 60 * 1000;  // also the longest wait for a respawn
 constexpr std::uint32_t GIVE_UP_IN_ROW = 3;               // the third away in a row is no_ender (QuestAway::Judge)
+constexpr std::uint32_t CLOSING_DEATHS = 2;               // to one kind of creature on one quest (AZ.6)
+constexpr std::uint32_t CLOSING_ENDS = 3;                 // orders of a quest in a row that one kind of creature ended
+constexpr std::size_t MAX_COUNTS = 32;
 
 // The kinds do not share one number space: a goal key and a giver's guid each use all 64 bits
 enum class SubjectKind : std::uint8_t
@@ -39,7 +45,8 @@ enum class SubjectKind : std::uint8_t
     Zone,     // a gathering zone
     Giver,    // its guid
     Service,  // an order without a node: the creature entry of its service
-    Stop      // an order without a node and without a service's creature: the group's stop
+    Stop,     // an order without a node and without a service's creature: the group's stop
+    Creature  // a quest and a creature entry (CreatureSubject)
 };
 
 struct Subject
@@ -56,6 +63,22 @@ constexpr Subject OrderSubject(std::uint32_t serviceEntry, std::uint64_t groupSt
     return serviceEntry ? Subject{SubjectKind::Service, serviceEntry} : Subject{SubjectKind::Stop, groupStop};
 }
 
+// The quest's work wherever the creature stands; no quest or no creature: no subject
+constexpr Subject CreatureSubject(std::uint32_t quest, std::uint32_t creature)
+{
+    return {SubjectKind::Creature, quest && creature ? static_cast<std::uint64_t>(quest) << 32 | creature : 0};
+}
+
+constexpr std::uint32_t QuestOf(Subject const& creatureSubject)
+{
+    return static_cast<std::uint32_t>(creatureSubject.id >> 32);
+}
+
+constexpr std::uint32_t CreatureOf(Subject const& creatureSubject)
+{
+    return static_cast<std::uint32_t>(creatureSubject.id);
+}
+
 enum class Cause : std::uint8_t
 {
     Dry,             // nothing left at the node
@@ -69,8 +92,9 @@ enum class Cause : std::uint8_t
     ErrandFailed,
     GatherDanger,
     GiverSkipped,
-    GiverGone,     // dead or away
-    OrderInPlace,  // an order without a node ended on the spot
+    GiverGone,      // dead or away
+    OrderInPlace,   // an order without a node ended on the spot
+    CreatureThere,  // the quest's work beside this creature killed the bot or was refused again and again
     Count
 };
 
@@ -131,6 +155,7 @@ inline constexpr std::array<Row, static_cast<std::size_t>(Cause::Count)> CAUSES 
     {"giver_skipped",   Bit(Kind::Giver),  Pause::Doubles, ORDER,    Answer::Shut,    Answer::Shut,    Answer::Shut},
     {"giver_gone",      Bit(Kind::Giver),  Pause::InRow,   NOTHING,  Answer::Shut,    Answer::Shut,    Answer::Shut},
     {"order_in_place",  ORDER_SUBJECTS,    Pause::Doubles, NOTHING,  Answer::Shut,    Answer::Shut,    Answer::Shut},
+    {"creature_there",  Bit(Kind::Creature), Pause::Doubles, CREDIT, Answer::Shut,    Answer::Shut,    Answer::Open},
 }};
 // clang-format on
 
@@ -178,12 +203,22 @@ struct Entry
     bool travelDecides{false};  // the end is travel's: a credit does not end it, travel would still refuse the walk
     std::uint32_t writtenMs{0};
     bool given{false};  // Failure::given
-    bool told{false};   // Danger: its end was given out (TakeEnded)
+    bool told{false};   // its end was given out (TakeEnded)
+};
+
+// What one kind of creature did to the work of one quest since the last entry of the two
+struct CreatureCount
+{
+    std::uint32_t quest{0};
+    std::uint32_t creature{0};
+    std::uint32_t deaths{0};
+    std::uint32_t endsInRow{0};
 };
 
 struct Book
 {
-    std::vector<Entry> entries;  // oldest first
+    std::vector<Entry> entries;         // oldest first
+    std::vector<CreatureCount> counts;  // oldest first; a quest's go when it leaves the log (LeftLog)
     // The progress last read of each quest an entry names (ReadProgress)
     std::vector<std::pair<std::uint32_t, std::uint32_t>> progress;
 };
@@ -380,9 +415,63 @@ inline void Success(Book& book, Subject const& subject, Question question = Ques
                   });
 }
 
-// The quest left the log: what failed for it is forgotten (CN.61); a node's entry about it stays
+namespace Detail
+{
+inline CreatureCount& CountOf(Book& book, std::uint32_t quest, std::uint32_t creature)
+{
+    auto const found =
+        std::find_if(book.counts.begin(), book.counts.end(), [quest, creature](CreatureCount const& count)
+                     { return count.quest == quest && count.creature == creature; });
+    if (found != book.counts.end())
+        return *found;
+    if (book.counts.size() >= MAX_COUNTS)
+        book.counts.erase(book.counts.begin());
+    return book.counts.emplace_back(CreatureCount{quest, creature, 0, 0});
+}
+}  // namespace Detail
+
+// The creature killed the bot while an order worked `quest`. True: write the entry (CreatureSubject); the count then
+// starts anew, because the entry's repeats remember what was before
+inline bool CountDeath(Book& book, std::uint32_t quest, std::uint32_t creature)
+{
+    if (!quest || !creature)
+        return false;
+    CreatureCount& count = Detail::CountOf(book, quest, creature);
+    if (++count.deaths < CLOSING_DEATHS)
+        return false;
+    count = {quest, creature, 0, 0};
+    return true;
+}
+
+// An order of `quest` ended: because `creatures`, each once, shut its ways, or otherwise (none). A row goes on only for
+// those: two that take turns in one camp both keep theirs. Returns the creatures whose entry to write, as CountDeath
+inline std::vector<std::uint32_t> CountEnd(Book& book, std::uint32_t quest, std::span<std::uint32_t const> creatures)
+{
+    std::vector<std::uint32_t> full;
+    if (!quest)
+        return full;
+    for (CreatureCount& count : book.counts)
+        if (count.quest == quest && std::find(creatures.begin(), creatures.end(), count.creature) == creatures.end())
+            count.endsInRow = 0;
+    std::erase_if(book.counts, [](CreatureCount const& count) { return !count.deaths && !count.endsInRow; });
+    for (std::uint32_t const creature : creatures)
+    {
+        if (!creature)
+            continue;
+        CreatureCount& count = Detail::CountOf(book, quest, creature);
+        if (++count.endsInRow < CLOSING_ENDS)
+            continue;
+        count = {quest, creature, 0, 0};
+        full.push_back(creature);
+    }
+    return full;
+}
+
+// The quest left the log: what failed for it and the counts of its creatures are forgotten (CN.61); a node's or a
+// creature's entry about it stays
 inline void LeftLog(Book& book, std::uint32_t quest)
 {
+    std::erase_if(book.counts, [quest](CreatureCount const& count) { return count.quest == quest; });
     std::erase_if(book.entries,
                   [quest](Entry const& entry) { return entry.subject == Subject{SubjectKind::Quest, quest}; });
 }
@@ -455,15 +544,17 @@ void ReadProgress(Book& book, ProgressOf const& progressOf, std::uint64_t nowMs)
         if (entry.subject.kind == SubjectKind::Quest)
             read(static_cast<std::uint32_t>(entry.subject.id));
     }
+    for (CreatureCount const& count : book.counts)
+        read(count.quest);
     for (std::uint32_t const quest : risen)
         Credit(book, quest, nowMs);
     for (std::uint32_t const quest : left)
         LeftLog(book, quest);
 }
 
-// Nothing to read: no entry, and no progress left from one that is gone. Such a rest would count what the quest gained
-// since then as a credit of its next failure
-inline bool Empty(Book const& book) { return book.entries.empty() && book.progress.empty(); }
+// Nothing to read: no entry, no count, and no progress left from one that is gone. Such a rest would count what the
+// quest gained since then as a credit of its next failure
+inline bool Empty(Book const& book) { return book.entries.empty() && book.counts.empty() && book.progress.empty(); }
 
 // The entry of the subject and the cause that holds now, whoever asks; none: null. The pointer holds until the book
 // changes
@@ -529,16 +620,19 @@ inline std::vector<std::uint32_t> ZonesRefused(Book const& book, std::uint8_t le
 struct Ended
 {
     Entry entry;
-    char const* why;  // level, credit, expired
+    char const* why;  // level, credit, expired; the owner's: evicted, held
 };
 
-// The judged dangers that ended since the last call, each once
+// The causes whose entries get a row when they end: a judged danger, a quest's creature
+constexpr bool TellsEnd(Cause cause) { return cause == Cause::Danger || cause == Cause::CreatureThere; }
+
+// The entries with such a row that ended since the last call, each once
 inline std::vector<Ended> TakeEnded(Book& book, std::uint8_t level, std::uint64_t nowMs)
 {
     std::vector<Ended> ended;
     for (Entry& entry : book.entries)
     {
-        if (entry.cause != Cause::Danger || entry.told || PhaseOf(entry, level, nowMs) == Phase::Live)
+        if (!TellsEnd(entry.cause) || entry.told || PhaseOf(entry, level, nowMs) == Phase::Live)
             continue;
         entry.told = true;
         bool const early = entry.untilMs < entry.sinceMs + entry.pauseMs;

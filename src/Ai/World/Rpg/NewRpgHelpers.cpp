@@ -11,6 +11,7 @@
 #include <utility>
 #include <variant>
 
+#include "BlockedWayTypes.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "FarTaste.h"
@@ -44,6 +45,7 @@
 #include "RoomCandidates.h"
 #include "RpgMemos.h"
 #include "StatsWeightCalculator.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "World.h"
 #include "WorldLog.h"
@@ -71,6 +73,21 @@ bool QuestKeepsOnFoot(PlayerbotAI* botAI)
         return true;
     auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
     return doing && Planner::QuestFieldExec::KeepsOnFoot(doing->order, getMSTime());
+}
+
+void NoteOrderShutBy(PlayerbotAI* botAI, std::vector<BlockedWay::Spot> const& shut)
+{
+    auto* const doing = botAI ? std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data) : nullptr;
+    if (!doing)
+        return;
+    auto const note = [doing](std::uint64_t id)
+    {
+        if (ObjectGuid const guid(id); guid.IsCreatureOrVehicle())
+            Planner::QuestFieldExec::NoteShutBy(doing->order, guid.GetEntry());
+    };
+    note(Steering::WalkCreature(botAI));
+    for (BlockedWay::Spot const& spot : shut)
+        note(spot.id);
 }
 
 void StandFromOrderWait(PlayerbotAI* botAI, char const* why)

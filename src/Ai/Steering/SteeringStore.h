@@ -15,6 +15,8 @@
 
 #include "BlockedWayTypes.h"
 #include "BotMotionRules.h"
+#include "EnemyHarmRules.h"
+#include "EnemyHarmStepRules.h"
 #include "FightPlaceRules.h"
 #include "FlightWayRules.h"
 #include "GiveUpRules.h"
@@ -131,6 +133,9 @@ struct Store
     std::uint32_t watchSteps = 0;
     std::uint32_t watchMs = 0;
     std::uint32_t watchWakes = 0;
+    // AZ20b: the watch's last step found the bot only standing; when it last looked for one that stands (0: never)
+    bool standLooks = false;
+    std::uint32_t standLookMs = 0;
     // The walk source (AS18b, AV4a): when it took the bot, the creatures that shut the route at its last give-up
     // (TakeBlocked), and the counters: questions, ways round
     SteeringRules::WayHeights keptHeights;  // the kept spline's points with their heights, for the scene
@@ -187,6 +192,10 @@ struct Store
     float recoverX = 0.0f;
     float recoverY = 0.0f;
     std::uint32_t recoverSets = 0;
+    // AZ20b: the creature the stay leads a bot off that only stood; 0: the stay is a recovery's or a rest's. It stays
+    // after the stay's end, until the next one (SteeringRules::StrongNear's `known`)
+    std::uint64_t standCause = 0;
+    bool standAside = false;  // ... and the ground stopped it: it goes aside (SteeringRules::StrongSpot)
     // The fight source (CF13c, PHASES-D-E.md FP1 to FP5; FightPlaceRules.h): armed from the fight's start to its end,
     // its entries computed anew at every step. The rule's memory; the bot's role, read at the start; the rows switched
     // on (FP2: a bit per FightRow; Danger from the start, the others until the selected target changes from
@@ -285,6 +294,16 @@ struct Store
     std::uint32_t dangerFromMs = 0;
     std::uint32_t dangerWaitFromMs = 0;
     bool dangerWaitWritten = false;
+    // AZ9: the enemies near the bot that harm those around them, searched on their own clock (harmSearchMs, 0: not yet)
+    // and refreshed at every step
+    std::uint32_t harmSearchMs = 0;
+    EnemyHarmRules::Harms harms;
+    EnemyHarmRules::StepMemory harmMemory;
+    // The areas in the fight step's facts: those on the ground (`areas`) and the harms the bot keeps out of; none while
+    // a multiplier vetoes "avoid aoe". Which kind of harm the bot stands in and stays in (Ground: none)
+    std::size_t factCount = 0;
+    std::array<FightPlaceRules::Area, FightPlaceRules::AREAS_MAX> facts{};
+    FightPlaceRules::AreaSource harmStays = FightPlaceRules::AreaSource::Ground;
     // Movement in a fight because of a creature that is not in it (AU12a, FightShiftRules.h): made at the first fight's
     // begin, so it stands while one is armed; its counters: leads begun, steps with an entry
     std::unique_ptr<ShiftStore> shift;

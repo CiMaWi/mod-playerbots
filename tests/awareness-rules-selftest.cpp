@@ -1786,6 +1786,54 @@ bool Counting(Seen const& unit)
            unit.busy != Busy::Dead;
 }
 
+// AZ14: in deep water the engine's straight distance in three dimensions counts; on land the planar one
+void TestPointDeep()
+{
+    Seen below = Hostile(311, 30.0f, 0.0f);
+    below.reachYards = 10.0f;
+    below.z = -70.0f;
+    Picture deep = Pictured({below});
+    deep.self.deepWater = true;
+    Check(JudgePoint(deep, 30.0f, 0.0f).clear, "deep: a creature 70 yd under the swimmer does not reach");
+    below.z = -5.0f;
+    Picture near = Pictured({below});
+    near.self.deepWater = true;
+    Check(!JudgePoint(near, 30.0f, 0.0f).clear, "deep: a creature 5 yd under it still reaches");
+    below.z = -20.0f;
+    Check(!JudgePoint(Pictured({below}), 42.0f, 0.0f).clear, "deep: on land a slope is measured as before");
+    landInDepthMutant = true;
+    Check(JudgePoint(Pictured({below}), 42.0f, 0.0f).clear, "deep mutant: land measured the same way is caught");
+    landInDepthMutant = false;
+
+    // A point's own height, as the ghost's candidates have it, wins over the bot's; an evading creature's home height
+    below.z = -70.0f;
+    Picture surface = Pictured({below});
+    surface.self.deepWater = true;
+    float const low = -65.0f;
+    Check(!JudgePoint(surface, 30.0f, 0.0f, nullptr, &low).clear, "deep: a point 5 yd over the creature is reached");
+    float const top = 0.0f;
+    Check(JudgePoint(Pictured({below}), 30.0f, 0.0f, nullptr, &top).clear, "deep: a deep point is judged from land");
+    Seen home = WithBusy(below, Busy::Evading);
+    home.homeX = 30.0f;
+    home.homeZ = 0.0f;
+    Picture homeward = Pictured({home});
+    homeward.self.deepWater = true;
+    Check(!JudgePoint(homeward, 30.0f, 0.0f).clear, "deep: an evading creature is measured at its home's height");
+
+    // The search judges each candidate at its own height and says so
+    Spot const spots[] = {{30.0f, 0.0f}};
+    float const heights[] = {-45.0f};
+    auto const walkable = [](std::size_t, bool) { return WalkAnswer{Walk::Yes, true, -45.0f}; };
+    SafePoint safe = FindSafePoint(surface, 30.0f, 0.0f, spots, 1, walkable, WALK_TESTS_MAX, heights);
+    Check(safe.found && safe.clear && safe.deep, "deep: a candidate 25 yd over the bed's creature is clear");
+    float const bed[] = {-68.0f};
+    safe = FindSafePoint(surface, 30.0f, 0.0f, spots, 1, walkable, WALK_TESTS_MAX, bed);
+    Check(safe.found && !safe.clear, "deep: a candidate at the creature's depth is reached");
+
+    Check(DeepWater(0.0f, -10.0f, 0.0f) && DeepWater(0.0f, -10.0f, -5.0f), "deep water: on it and in it");
+    Check(!DeepWater(0.0f, -1.0f, -0.5f) && !DeepWater(0.0f, -10.0f, 5.0f), "deep water: not waded, not a bridge");
+}
+
 void TestPointFixed()
 {
     // One idle creature at 30 0 with a reach of 10
@@ -6124,7 +6172,7 @@ void TestStrengthFixed()
 
     Check(AllWordsDistinct<TargetReason>() && !std::strcmp(Word(TargetReason::None), "none") &&
               !std::strcmp(Word(TargetReason::Strong), "strong") && !std::strcmp(Word(TargetReason::Many), "many") &&
-              !std::strcmp(Word(TargetReason::Unknown), "unknown"),
+              !std::strcmp(Word(TargetReason::Unknown), "unknown") && !std::strcmp(Word(TargetReason::Town), "town"),
           "target: the reason words are the plan's");
     SidesAnswer outweighed;
     outweighed.holds = false;
@@ -8090,6 +8138,229 @@ void TestAu5cSeen()
     Check(hiddenAdds == 1, "AU5c the hidden bot's helper is added where every other clause holds (one combination)");
     CheckAw53(engineMutant > 0, "AU5c AU5b's rule (the hidden bot asked by the engine's sight) is caught");
     CheckAw53(sightMutant > 0, "AU5c the sight clause dropped whole is caught");
+}
+
+// AZ10: a creature neutral to the bot at this place, idle, that joins a friend's fight within `joins` yards
+Seen Neutral(std::uint64_t guid, float x, float y, float joins)
+{
+    Seen unit = Hostile(guid, x, y);
+    unit.side = Side::Neither;
+    unit.neutral = true;
+    unit.sightJoinYards = joins;
+    unit.bandYards = 5.0f;
+    return unit;
+}
+
+// AZ10 (AZ.3): who helps a neutral target. The pack is the one bots died to (creature 7997: 12 within 8 yd, their aggro
+// range 18 yd); the engine's part is the rule's own clauses, `friends` the units friendly to the target
+void TestAz10Neutral()
+{
+    constexpr float SIGHT_JOIN = 18.0f;
+    auto judged = [](Picture const& picture, std::uint32_t friends, bool fromBot = false)
+    {
+        auto asks = [&](std::int16_t, std::int16_t callee, bool)
+        {
+            if (picture.units[callee].side == Side::Enemy)
+                return true;
+            SightJoinClauses clauses;
+            clauses.friendly = (friends & UnitBit(static_cast<std::size_t>(callee))) != 0;
+            clauses.free = clauses.sees = true;
+            return JoinsBySight(clauses);
+        };
+        return JudgeTarget(picture, THE_BOT, 0, CallChain(picture, 0, ASSIST_YARDS, CallReach::Chain, fromBot, asks));
+    };
+    auto many = [](TargetAnswer const& a, std::uint8_t joins)
+    { return !a.take && a.reason == TargetReason::Many && a.joins.size == joins; };
+    auto alone = [](TargetAnswer const& a) { return a.take && !a.joins.size; };
+
+    std::vector<Seen> units{Neutral(100, 30.0f, 0.0f, SIGHT_JOIN)};
+    for (std::uint64_t k = 1; k < 12; ++k)
+        units.push_back(
+            Neutral(100 + k, 30.0f + static_cast<float>(k % 4) * 2.0f, static_cast<float>(k / 4) * 3.0f, SIGHT_JOIN));
+    Picture const pack = Linked(units);
+    std::uint32_t const everyone = 0xFFEu;
+    CheckAw53(many(judged(pack, everyone), 11), "AZ10 a neutral target with 11 of its own: left, many, 11 joiners");
+    CheckAw53(alone(judged(pack, 0)), "AZ10 a neutral target with 11 of another neutral faction: alone");
+
+    std::vector<Seen> mixed = units;
+    mixed[0] = Hostile(100, 30.0f, 0.0f);
+    Picture const hostileTarget = Linked(mixed);
+    CheckAw53(alone(judged(hostileTarget, everyone)), "AZ10 a hostile target with neutral neighbours: alone");
+
+    // How near: its own reach of the fight's place, the call's radius no part of it, within its height band
+    auto pair = [&](Seen const& other) { return Linked({Neutral(100, 30.0f, 0.0f, SIGHT_JOIN), other}); };
+    auto joinsAt = [&](Seen const& other, bool fromBot = false)
+    { return judged(pair(other), UnitBit(1), fromBot).joins.size == 1; };
+    CheckAw53(joinsAt(Neutral(101, 30.0f, 17.9f, SIGHT_JOIN)) && !joinsAt(Neutral(101, 30.0f, 18.1f, SIGHT_JOIN)),
+              "AZ10 a neutral helper comes from its aggro range, beyond the call's 10 yd");
+    CheckAw53(joinsAt(Neutral(101, 30.0f, 4.9f, 5.0f)) && !joinsAt(Neutral(101, 30.0f, 5.1f, 5.0f)),
+              "AZ10 a creature the engine asks only within 5 yd joins only there");
+    CheckAw53(!joinsAt(Neutral(101, 30.0f, 1.0f, 0.0f)), "AZ10 one that starts no attack never joins");
+    Seen above = Neutral(101, 30.0f, 3.0f, SIGHT_JOIN);
+    above.z = 5.1f;
+    CheckAw53(!joinsAt(above), "AZ10 one above its height band does not join");
+    Seen const besideBot = Neutral(101, 0.0f, 10.0f, SIGHT_JOIN);
+    CheckAw53(joinsAt(besideBot, true) && !joinsAt(besideBot, false),
+              "AZ10 one beside the bot joins when the bot opens from range");
+    Picture fought = Linked({Neutral(100, 5.0f, 0.0f, SIGHT_JOIN), Neutral(101, 5.0f, 9.0f, SIGHT_JOIN)});
+    fought.units[0].side = Side::Enemy;
+    CheckAw53(judged(fought, UnitBit(1)).joins.size == 1,
+              "AZ10 a neutral that already fights the bot keeps its helpers");
+    Seen const onceMore = Neutral(102, 30.0f, 30.0f, SIGHT_JOIN);
+    Picture const row =
+        Linked({Neutral(100, 30.0f, 0.0f, SIGHT_JOIN), Neutral(101, 30.0f, 15.0f, SIGHT_JOIN), onceMore});
+    CheckAw53(judged(row, UnitBit(1) | UnitBit(2)).joins.size == 1,
+              "AZ10 one that joined brings nobody: the next stands 30 yd from the fight");
+    CheckAw53(!HasReach(units[1]) && !Covers(units[1], units[1].x, units[1].y, 5.0f),
+              "AZ10 a neutral creature has no circle for the walk");
+
+    int clauses = 0;
+    for (std::uint32_t bits = 0; bits < 16; ++bits)
+        clauses += JoinsBySight({(bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0}) != (bits == 11);
+    Check(!clauses, "AZ10 a friend of the target, free, not owned and seeing the bot joins, no other");
+
+    neutralMutant = NeutralMutant::TargetIgnored;
+    bool const ignored = alone(judged(hostileTarget, everyone));
+    neutralMutant = NeutralMutant::EveryNeutral;
+    bool const every = alone(judged(pack, 0));
+    neutralMutant = NeutralMutant::JoinerCalls;
+    bool const calls = judged(row, UnitBit(1) | UnitBit(2)).joins.size == 1;
+    neutralMutant = NeutralMutant::None;
+    CheckAw53(!ignored, "AZ10 mutant: the target's side ignored is caught");
+    CheckAw53(!every, "AZ10 mutant: every neutral counted is caught");
+    CheckAw53(!calls, "AZ10 mutant: a joiner that brings the neutrals near itself is caught");
+}
+
+// AZ11 (AZ.4): the other side's people. A creature is described by what the fill reads off it; the rows are named
+// creatures of the world with their faction template's own mask (1 players, 2 Alliance, 4 Horde, 8 monsters)
+void TestAz11Town()
+{
+    constexpr std::uint32_t ALLIANCE = 2;
+    constexpr std::uint32_t HORDE = 4;
+    struct Folk
+    {
+        bool hostile = true;
+        std::uint32_t groups = 0;
+        std::uint32_t otherSide = 0;
+        bool battle = false;
+        bool asked = false;
+    };
+    // A creature ten levels below the bot, so its strength alone would always be taken
+    auto described = [](Folk const& folk, std::uint64_t fights = 0)
+    {
+        Seen unit = Hostile(100, 20.0f, 0.0f);
+        unit.levelDiff = -10;
+        unit.fightsGuid = fights;
+        unit.busy = fights ? Busy::Fighting : Busy::Idle;
+        unit.enemyFolk =
+            EnemyFolk(folk.hostile, folk.groups, folk.otherSide, folk.battle, [&folk] { return folk.asked; });
+        return unit;
+    };
+    auto judged = [&](Seen const& unit) { return JudgeTarget(Linked({unit}), THE_BOT, 0, {}); };
+    auto town = [](TargetAnswer const& a)
+    { return !a.take && !a.pull && !a.asks && a.reason == TargetReason::Town && a.weight > 0; };
+
+    Folk const theirGuard{true, 3, ALLIANCE};      // 2512, seen by the Horde
+    Folk const theirGuardToo{true, 5, HORDE};      // 3501, seen by the Alliance
+    Folk const theirsUnflagged{true, 4, HORDE};    // 3338: no player's bit
+    Folk const ownGuard{false, 5, ALLIANCE};       // 3501, seen by the Horde
+    Folk const wild{true, 8, ALLIANCE};            // 1270, and any wild creature beside a town
+    Folk const theirsAtPeace{false, 2, ALLIANCE};  // 7997: hostile to nobody
+    Folk const ownAngry{true, 5, ALLIANCE};        // the bot's own side, hostile through a lost reputation
+    Folk const inBattle{true, 3, ALLIANCE, true};  // a battleground's guard
+    Folk const quests{true, 3, ALLIANCE, false, true};
+    CheckAw53(town(judged(described(theirGuard))), "AZ11 a guard of the enemy is left as town, though weak");
+    CheckAw53(town(judged(described(theirGuardToo))) && town(judged(described(theirsUnflagged))),
+              "AZ11 so are the other side's people seen by the Alliance, with a player's bit or without");
+    auto stays = [&](Folk const& folk)
+    {
+        TargetAnswer const answer = judged(described(folk));
+        return answer.take && answer.reason == TargetReason::None;
+    };
+    CheckAw53(stays(ownGuard), "AZ11 a guard of the bot's side is never left as town");
+    CheckAw53(stays(wild), "AZ11 a wild creature beside the town is judged by its strength");
+    CheckAw53(stays(theirsAtPeace) && stays(ownAngry), "AZ11 so are one hostile to nobody and an angry one of its own");
+    CheckAw53(stays(inBattle), "AZ11 a battleground's guard is judged by its strength");
+    CheckAw53(stays(quests), "AZ11 a quest's target in the town is judged by its strength");
+
+    // The quests are read only for one that passed the rest
+    int asks = 0;
+    auto const count = [&asks]
+    {
+        ++asks;
+        return false;
+    };
+    EnemyFolk(false, 3, ALLIANCE, false, count);
+    EnemyFolk(true, 8, ALLIANCE, false, count);
+    EnemyFolk(true, 3, ALLIANCE, true, count);
+    CheckAw53(asks == 0 && EnemyFolk(true, 3, ALLIANCE, false, count) && asks == 1,
+              "AZ11 the quests are read only for a creature the rest covers");
+
+    // A fight already begun is judged as any: with the bot, a group member or the group's pet, not with a stranger
+    auto fighting = [&](std::uint64_t whom)
+    {
+        Seen const unit = described(theirGuard, whom);
+        return JudgeTarget(
+            Linked({unit, Friend(201, Kind::Group, 20.0f, 3.0f), Friend(202, Kind::Player, 20.0f, 4.0f)}), THE_BOT, 0,
+            {});
+    };
+    CheckAw53(fighting(BOT).take && fighting(201).take, "AZ11 one that fights the bot or its group is no town's");
+    CheckAw53(town(fighting(202)) && town(fighting(999)), "AZ11 one that fights a stranger is left still");
+
+    // A generated crowd: town exactly for the units the two clauses name, every other answer as without the mark
+    constexpr std::uint32_t seed = SEED + 711;
+    Generator generator;
+    generator.state = seed;
+    int wrong = 0;
+    int towns = 0;
+    for (int run = 0; run < 2000; ++run)
+    {
+        std::vector<Seen> units;
+        int const count8 = 1 + static_cast<int>(generator.Next() % 8);
+        for (int i = 0; i < count8; ++i)
+        {
+            Seen unit = generator.Next() % 4 ? Hostile(100 + i, static_cast<float>(generator.Next() % 40),
+                                                       static_cast<float>(generator.Next() % 40))
+                                             : Friend(100 + i, Kind::Group);
+            unit.levelDiff = static_cast<std::int16_t>(static_cast<int>(generator.Next() % 16) - 8);
+            std::uint32_t const whom = generator.Next() % 4;
+            unit.fightsGuid = whom == 0 ? BOT : whom == 1 ? 100 + generator.Next() % 8 : 0;
+            unit.busy = unit.fightsGuid ? Busy::Fighting : Busy::Idle;
+            unit.enemyFolk = unit.side == Side::Enemy && generator.Next() % 2;
+            units.push_back(unit);
+        }
+        Picture const marked = Linked(units);
+        for (Seen& unit : units)
+            unit.enemyFolk = false;
+        Picture const plain = Linked(units);
+        for (std::int16_t slot = 0; slot < count8; ++slot)
+        {
+            TargetAnswer const with = JudgeTarget(marked, THE_BOT, slot, {});
+            TargetAnswer const without = JudgeTarget(plain, THE_BOT, slot, {});
+            Seen const& unit = marked.units[slot];
+            bool ours = unit.fightsGuid == BOT;
+            for (std::size_t k = 0; k < marked.count; ++k)
+                ours = ours || (unit.fightsGuid == marked.units[k].guid && marked.units[k].kind == Kind::Group);
+            bool const expected = unit.enemyFolk && !ours;
+            towns += expected;
+            wrong += expected ? !town(with) || with.weight != without.weight
+                              : with.take != without.take || with.reason != without.reason;
+        }
+    }
+    std::printf("AZ11 generated: seed %u, 2000 pictures, %d left as town, %d wrong\n", seed, towns, wrong);
+    Check(!wrong && towns > 1000,
+          "AZ11 generated: town exactly for the other side's people in no fight with the bot's");
+
+    townMutant = TownMutant::AnySide;
+    bool const own = stays(ownGuard);
+    townMutant = TownMutant::QuestNamed;
+    bool const quest = stays(quests);
+    townMutant = TownMutant::Defence;
+    bool const defence = fighting(BOT).take;
+    townMutant = TownMutant::None;
+    CheckAw53(!own, "AZ11 mutant: the bot's own guards shut a way is caught");
+    CheckAw53(!quest, "AZ11 mutant: a quest's target left is caught");
+    CheckAw53(!defence, "AZ11 mutant: one that fights the bot left is caught");
 }
 
 // Invariants 2 and 3, and care: the take
@@ -15966,11 +16237,12 @@ void TestAs15Begin()
     RecoveryAtEnd(reset, FlightOutcome::Reset, true, 1000);
     Check(reset.on && !reset.due && reset.beginMs == 1000 && reset.from == RecoverFrom::Reset,
           "recovery: a reset begins it at the end");
-    for (FlightOutcome const end : {FlightOutcome::Ground, FlightOutcome::Bound, FlightOutcome::Turned})
+    for (FlightOutcome const end :
+         {FlightOutcome::Ground, FlightOutcome::Bound, FlightOutcome::Turned, FlightOutcome::Spot})
     {
         Recovery due;
         RecoveryAtEnd(due, end, end != FlightOutcome::Turned, 1000);
-        Check(due.due && !due.on, "recovery: ground, bound and turned mark it due, not begun");
+        Check(due.due && !due.on, "recovery: ground, bound, turned and spot mark it due, not begun");
         RecoverStepOut const fighting = As15Step(due, 4000, true, true);
         Check(!fighting.begun && fighting.end == RecoverEnd::None && due.due,
               "recovery: a due recovery waits through the fight the end left running");
@@ -16342,29 +16614,34 @@ void TestAs13OrderMutants()
     Check(twiceFails, "mutant: an order's danger rowed at every ask fails its cases");
 }
 
-// AS29b (AS.46, S3): the turn. A creature of the generated flights: at (x, y), its home there too, this aggro reach;
-// one that chases fights the bot, one that stayed is idle at its place or evading home
-Seen As29bFoe(std::uint64_t guid, int levelDiff, float x, float y, float reach, bool chases, bool evading = false)
+// AS29b (AS.46), awareness-7 AZ12: the turn. `count` creatures of the bot's level that fight it, as the leave reads
+// them
+FightInput TurnFight(int count, double worth, float health = 100.0f)
 {
-    Seen unit = Foe(guid, levelDiff, chases ? BOT : 0);
-    unit.type = UnitType::Creature;
-    unit.x = x;
-    unit.y = y;
-    unit.homeX = x;
-    unit.homeY = y;
-    unit.reachYards = reach;
-    if (!chases && evading)
-        unit.busy = Busy::Evading;
-    return unit;
+    FightInput fight;
+    fight.healthPct = health;
+    fight.worth = worth;
+    fight.playerClass = 1;
+    fight.level = 20;
+    for (int i = 0; i < count; ++i)
+    {
+        FightUnit& unit = fight.units[fight.count++];
+        unit.guid = 101 + i;
+        unit.x = 3.0f + static_cast<float>(i);
+        unit.reachYards = 5.0f;
+        unit.pace = 8.0f;
+    }
+    return fight;
 }
 
-// The turn as the game side asks it: on the aim, with the engine's call at the aim's place
-TargetAnswer As29bTurn(Picture const& picture, std::uint64_t aim, std::uint8_t fighting, bool careful = false,
-                       bool unfightable = false)
+// The turn as the game side asks it: the fight read while the flight runs, every unit a chaser, `taken` before it
+TurnAnswer TurnOf(FightInput fight, FightInput const& taken)
 {
-    std::int16_t const slot = SlotOf(picture, aim);
-    return JudgeTurn(picture, slot, CallOf(picture, slot), fighting, careful, unfightable);
+    fight.fled = true;
+    return JudgeTurn(fight, StandOf(taken, JudgeFight(taken)), fight.count, false);
 }
+
+bool Turns(FightInput const& fight) { return TurnOf(fight, fight).turns; }
 
 // awareness-supervised AV6a: a run past (its INTERFACE.md §4). The wrong rules are switched on in TestAv6aMutants; the
 // walk of its rows by the layer is walk-choice-selftest's C9
@@ -16462,19 +16739,14 @@ void TestAv6aNamed()
     Check(out.count == 4 && out.entries[0].x == 20.0f && out.entries[1].kind == FlightKind::AwayFrom,
           "run past: an ordinary flight after the last point");
 
-    // P3, P4: one flight for one notice; the turn takes the lone creature away from those that would join it
-    Picture const lone =
-        Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true), As29bFoe(102, 0, -40.0f, 0.0f, 10.0f, false)}, 2.0);
-    Picture const group =
-        Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true), As29bFoe(102, 0, -6.0f, 0.0f, 10.0f, false)}, 2.0);
+    // P3, P4: one flight for one notice; the turn fights the creature that follows when it can be taken
     FlightNow turns;
     turns.fighting = 1;
     turns.boundMs = 30000;
-    turns.turns = As29bTurn(lone, 101, 1).take;
-    Check(FlightNext(turns) == FlightOutcome::Turned && !As29bTurn(group, 101, 1).take &&
+    turns.turns = Turns(TurnFight(1, 2.0));
+    Check(FlightNext(turns) == FlightOutcome::Turned && !Turns(TurnFight(2, 2.0)) &&
               !MayTakeFlight(FlightOutcome::Turned, 9.0f, false, false),
-          "run past: once past it fights the creature it can take, not beside its group, and flees no second time "
-          "there");
+          "run past: once past it fights the creature it can take, not two, and flees no second time there");
 }
 
 void TestAv6aMutants()
@@ -16488,31 +16760,51 @@ void TestAv6aMutants()
 
 void TestAs29bNamed()
 {
-    Picture const one = Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true)}, 2.0);
-    std::vector<Seen> threeUnits{As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true), As29bFoe(102, 0, 4.0f, 2.0f, 10.0f, true),
-                                 As29bFoe(103, 0, 4.0f, -2.0f, 10.0f, true)};
-    Picture const three = Worthy(threeUnits, 2.0);
-    Picture const twoLeft = Worthy({threeUnits[0], threeUnits[1]}, 2.0);
-    Check(As29bTurn(one, 101, 1).take && !As29bTurn(three, 101, 3).take && !As29bTurn(twoLeft, 101, 2).take,
-          "turn: one chaser of its level left is taken at full health; three, or two of the three, are not");
-    // The others back at their place: inside their reach the turn would pull them, so it waits
-    Picture const near = Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true), As29bFoe(102, 0, -6.0f, 0.0f, 10.0f, false),
-                                 As29bFoe(103, 0, -6.0f, 3.0f, 10.0f, false, true)},
-                                2.0);
-    Picture const far = Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true), As29bFoe(102, 0, -40.0f, 0.0f, 10.0f, false),
-                                As29bFoe(103, 0, -40.0f, 3.0f, 10.0f, false, true)},
-                               2.0);
-    TargetAnswer const nearTurn = As29bTurn(near, 101, 1);
-    Check(!nearTurn.take && nearTurn.joins.size == 2 && As29bTurn(far, 101, 1).take,
-          "turn: not within the reach of the creatures that stayed (both would join), taken 40 yd from them");
-    Picture const hurt = Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true)}, 2.0, 50.0f);
-    Check(
-        !As29bTurn(hurt, 101, 1).take && !As29bTurn(one, 101, 1, false, true).take && !As29bTurn(one, 101, 2).take &&
-            !As29bTurn(far, 102, 1).take && !As29bTurn(one, 101, 0).take && !As29bTurn(one, 999, 1).take,
-        "turn: none at 50 % against one of its level, for the engine rule's leave, while the picture misses a chaser, "
-        "on a creature that does not fight the bot, without a chaser, or on no unit");
-    Check(As29bTurn(one, 101, 1, true).take && !As29bTurn(twoLeft, 101, 2, true).take,
-          "turn: careful takes one alone, never two");
+    FightInput const pair = TurnFight(2, 1.6);
+    FightInput const one = TurnFight(1, 1.6);
+    TurnAnswer const oneLeft = TurnOf(one, pair);
+    Check(JudgeFight(pair).verdict == FightVerdict::Leave && !Turns(pair) && oneLeft.turns &&
+              oneLeft.why == TurnWhy::Fewer,
+          "turn: two of its level are left and not turned on; with one gone the flight turns, `fewer`");
+    Check(Turns(TurnFight(1, 2.0)) && !Turns(TurnFight(2, 2.0)) && !Turns(TurnFight(1, 2.0, 50.0f)),
+          "turn: one of its level at full health, neither two nor one at 50 %");
+    FightMember mate;
+    mate.inGroup = true;
+    mate.worthHundredths = 200;
+    mate.healthPct = 100.0f;
+    mate.fights = true;
+    FightInput hurt = pair;
+    hurt.units[1].healthPct = 10.0f;
+    FightInput const low = TurnFight(1, 2.0, 28.0f);
+    TurnAnswer const mated = TurnOf(WithMember(pair, mate), pair);
+    TurnAnswer const cheaper = TurnOf(hurt, pair);
+    TurnAnswer const healed = TurnOf(TurnFight(1, 2.0), low);
+    Check(mated.turns && mated.why == TurnWhy::Mate && cheaper.turns && cheaper.why == TurnWhy::Cheaper &&
+              JudgeFight(low).stayEnd <= LEAVE_MARGIN && healed.turns && healed.why == TurnWhy::Healed &&
+              TurnOf(one, one).why == TurnWhy::Flight && AllWordsDistinct<TurnWhy>(),
+          "turn: a mate beside the bot, a chaser nearly dead and a heal turn it, each by its word");
+    // Two on the bot's side of the fight, one of them held by a weak mate: the leave counts both, so the turn does
+    mate.worthHundredths = 50;
+    FightInput const heldByMate = WithMember(pair, mate);
+    FightInput chaserAlone = heldByMate;
+    chaserAlone.count = 1;
+    FightInput fled = heldByMate;
+    fled.fled = true;
+    Check(JudgeFight(heldByMate).verdict == FightVerdict::Leave && Turns(chaserAlone) &&
+              !JudgeTurn(fled, FightStand{}, 1, false).turns,
+          "turn: a unit a mate holds counts, as it does for the leave");
+    FightInput player = TurnFight(1, 2.0);
+    player.player = true;
+    FightInput helped = TurnFight(1, 2.0);
+    helped.helped = true;
+    FightInput instanced = TurnFight(1, 2.0);
+    instanced.instanced = true;
+    FightInput const good = TurnFight(1, 2.0);
+    Check(JudgeTurn(good, FightStand{}, 1, false).turns && !JudgeTurn(good, FightStand{}, 1, true).turns &&
+              !JudgeTurn(good, FightStand{}, 2, false).turns && !JudgeTurn(good, FightStand{}, 0, false).turns &&
+              !Turns(player) && !Turns(helped) && !Turns(instanced),
+          "turn: none for the engine rule's leave, while the fight misses a chaser, without a chaser, or where the "
+          "leave does not judge");
     // When it is asked; the take's guard
     Check(TurnAsked(true, 5000, 5001) && !TurnAsked(false, 5000, 5000 + FLIGHT_TURN_ASK_MS - 1) &&
               TurnAsked(false, 5000, 5000 + FLIGHT_TURN_ASK_MS) && FLIGHT_TURN_ASK_MS == 1000,
@@ -16546,145 +16838,169 @@ void TestAs29bNamed()
           "turn: a turned flight opens no careful stretch and raises no danger of its own");
 }
 
-// A generated flight's moment: followers at the bot's heels, the creatures that stayed within or beyond their reach
-struct As29bCase
+// AZ12: a fight anywhere in the leave's input: units that act or not, a pet, members who fight, stand by or neither,
+// a cooldown, gear, and now and then a scope the leave does not judge
+FightInput TurnDraw(Generator& generator, std::uint64_t& guid)
 {
-    Picture picture;        // as the bot sees it
-    Picture oracle;         // the followers and the stayers within reach, all on the bot; the others left out
-    Picture followersOnly;  // the wrong rule's: the followers alone
-    Picture swapped;        // the same units in reverse order
-    std::uint64_t aim = 0;  // the nearest follower
-    std::uint8_t fighting = 0;
-    std::uint8_t followers = 0;
-    std::uint8_t taken = 0;  // the chasers at the take: all of them
-    bool careful = false;
-    bool unfightable = false;
+    FightInput fight = WithActing(RandomFightInput(generator, guid, 1), generator);
+    fight.gear = generator.Next() % 3 == 0 ? generator.Range(0.7f, 1.3f) : 1.0;
+    if (generator.Next() % 4 == 0)
+    {
+        fight.petShare = generator.Range(0.1f, 0.5f);
+        fight.petPct = generator.Range(0.0f, 100.0f);
+    }
+    if (generator.Next() % 4 == 0)
+        fight = WithCooldown(fight, COUNTED_COOLDOWN);
+    if (generator.Next() % 2 == 0)
+        for (std::uint32_t i = 1 + generator.Next() % 4; i > 0; --i)
+            fight = WithMember(fight, RandomMember(generator));
+    fight.player = generator.Next() % 24 == 0;
+    fight.helped = generator.Next() % 24 == 0;
+    fight.instanced = generator.Next() % 24 == 0;
+    return fight;
+}
+
+using TurnRule = bool (*)(FightInput const&);
+
+// A wrong rule: the turn judged on the chasers alone, a unit a mate holds (here each second one) left out
+bool TurnsOnChasers(FightInput const& fight)
+{
+    FightInput chasers = fight;
+    chasers.count = 0;
+    for (std::uint8_t i = 0; i < fight.count; i += 2)
+        chasers.units[chasers.count++] = fight.units[i];
+    return Turns(chasers);
+}
+
+struct TurnTally
+{
+    int leaves = 0;
+    int turns = 0;
+    int both = 0;    // the leave leaves the fight and the turn turns on it
+    int wrong = 0;   // a turn where staying does not keep the reserve, or none where it does
+    int wobble = 0;  // a left fight the turn takes at 5 points more health
 };
 
-As29bCase As29bDraw(Generator& generator)
-{
-    As29bCase c;
-    double const worth = generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP));
-    float const health = generator.Range(15.0f, 100.0f);
-    c.followers = static_cast<std::uint8_t>(1 + generator.Next() % 3);
-    std::uint8_t const stayers = static_cast<std::uint8_t>(generator.Next() % 4);
-    c.taken = static_cast<std::uint8_t>(c.followers + stayers);
-    c.careful = generator.Next() % 4 == 0;
-    c.unfightable = generator.Next() % 8 == 0;
-    c.fighting = static_cast<std::uint8_t>(c.followers + (generator.Next() % 8 == 0 ? 1 : 0));
-    std::vector<Seen> units;
-    std::vector<Seen> oracle;
-    std::vector<Seen> followers;
-    float nearest = 0.0f;
-    for (std::uint8_t i = 0; i < c.followers; ++i)
-    {
-        float const yards = generator.Range(1.0f, 5.0f);
-        float const angle = generator.Range(0.0f, 6.28f);
-        Seen const unit = As29bFoe(100 + i, static_cast<int>(generator.Next() % 7) - 3, yards * std::cos(angle),
-                                   yards * std::sin(angle), generator.Range(5.0f, 20.0f), true);
-        units.push_back(unit);
-        oracle.push_back(unit);
-        followers.push_back(unit);
-        if (!c.aim || yards < nearest)
-        {
-            c.aim = unit.guid;
-            nearest = yards;
-        }
-    }
-    for (std::uint8_t i = 0; i < stayers; ++i)
-    {
-        float const reach = generator.Range(5.0f, 20.0f);
-        bool const within = generator.Next() % 2 == 0;
-        float const yards =
-            within ? generator.Range(0.5f, reach - 1.0f) : generator.Range(reach + 12.0f, reach + 60.0f);
-        float const angle = generator.Range(0.0f, 6.28f);
-        int const levelDiff = static_cast<int>(generator.Next() % 7) - 3;
-        Seen const unit = As29bFoe(200 + i, levelDiff, yards * std::cos(angle), yards * std::sin(angle), reach, false,
-                                   generator.Next() % 2 == 0);
-        units.push_back(unit);
-        if (within)
-            oracle.push_back(As29bFoe(200 + i, levelDiff, unit.x, unit.y, reach, true));
-    }
-    c.picture = Worthy(units, worth, health);
-    c.oracle = Worthy(oracle, worth, health);
-    c.followersOnly = Worthy(followers, worth, health);
-    std::reverse(units.begin(), units.end());
-    c.swapped = Worthy(units, worth, health);
-    return c;
-}
-
-using As29bRule = bool (*)(As29bCase const&);
-
-bool As29bReal(As29bCase const& c) { return As29bTurn(c.picture, c.aim, c.fighting, c.careful, c.unfightable).take; }
-
-// PLAN AS29b's wrong rules: turn as soon as one chaser is gone; turn by the chasers alone, inside the others' reach
-bool As29bOneGone(As29bCase const& c) { return !c.unfightable && c.followers < c.taken; }
-
-bool As29bInsideReach(As29bCase const& c)
-{
-    return !c.unfightable &&
-           JudgeTarget(c.followersOnly, THE_BOT, SlotOf(c.followersOnly, c.aim), UnitList{}, c.careful).take;
-}
-
-// The take rule as the generated world knows it: every creature that fights the bot there, and each that stayed
-// within its reach of the bot's place
-bool As29bTakes(As29bCase const& c)
-{
-    return !c.unfightable && c.fighting == c.followers &&
-           JudgeTarget(c.oracle, THE_BOT, SlotOf(c.oracle, c.aim), UnitList{}, c.careful).take;
-}
-
-// The cases on which a rule turns while the take rule fails (1000 generated moments)
-int As29bBroken(As29bRule rule, int& turns, int& held)
+TurnTally TallyTurns(TurnRule rule)
 {
     Generator generator;
-    generator.state = SEED ^ 0x29B;
-    int broken = 0;
-    turns = 0;
-    held = 0;
-    for (int i = 0; i < 1000; ++i)
+    generator.state = SEED ^ 0xAC12;
+    std::uint64_t guid = 1000;
+    TurnTally tally;
+    for (int i = 0; i < 20000; ++i)
     {
-        As29bCase const c = As29bDraw(generator);
-        bool const turned = rule(c);
-        turns += turned ? 1 : 0;
-        held += turned ? 0 : 1;
-        if (turned && !As29bTakes(c))
-            ++broken;
+        FightInput const fight = TurnDraw(generator, guid);
+        FightAnswer const leave = JudgeFight(fight);
+        bool const leaves = leave.verdict == FightVerdict::Leave;
+        bool const turned = rule(fight);
+        tally.leaves += leaves ? 1 : 0;
+        tally.turns += turned ? 1 : 0;
+        tally.both += leaves && turned ? 1 : 0;
+        tally.wrong += turned != (leave.scope == FightScope::Judged && leave.stayEnd > RESERVE) ? 1 : 0;
+        FightInput healthier = fight;
+        healthier.healthPct = std::min(100.0f, fight.healthPct + 5.0f);
+        tally.wobble += leaves && rule(healthier) ? 1 : 0;
     }
-    return broken;
+    return tally;
+}
+
+// AZ12 (R2): 25 of the 570 flights of two world runs (lab30, 2026-12-27 and -29) that turned under 3 s after the take,
+// drawn by a hash of bot and time: from the leave's row the units' price, the bot's worth, its share of its side and
+// what staying kept, with the units; from the old turn's row the price of what fought it, the units and `ours`, the bot
+// at its health less the reserve plus every member's strength
+struct TurnedPair
+{
+    double theirs;
+    double worth;
+    double share;
+    double stay;
+    int units;
+    double weight;
+    int unitsThen;
+    double ours;
+};
+
+std::array<TurnedPair, 25> const TURNED_PAIRS{{
+    {2.45, 3.71, 1.00, 0.03, 1, 2.40, 1, 3.03},  {3.57, 3.13, 0.64, 0.04, 4, 3.57, 4, 3.75},
+    {2.40, 2.71, 1.00, -0.05, 2, 2.40, 2, 4.88}, {2.42, 3.06, 1.00, 0.02, 3, 2.99, 3, 5.31},
+    {1.65, 1.95, 1.00, -0.19, 2, 2.33, 2, 2.63}, {2.41, 2.92, 1.00, 0.00, 2, 2.41, 2, 3.86},
+    {1.65, 2.28, 1.00, 0.05, 2, 1.61, 2, 3.72},  {1.91, 2.76, 1.00, -0.05, 1, 1.81, 1, 1.83},
+    {2.77, 2.57, 1.00, -0.30, 2, 1.58, 2, 1.88}, {2.17, 2.14, 0.64, -0.08, 3, 3.06, 3, 3.50},
+    {2.04, 1.62, 1.00, -0.63, 3, 2.04, 3, 4.87}, {2.45, 1.77, 1.00, -0.97, 3, 3.32, 4, 3.39},
+    {2.21, 2.31, 0.42, 0.03, 2, 2.21, 2, 2.66},  {2.75, 2.31, 1.00, -0.42, 2, 1.44, 2, 1.88},
+    {1.46, 2.62, 1.00, 0.03, 1, 1.40, 1, 1.51},  {1.77, 2.19, 1.00, -0.03, 2, 1.74, 2, 1.74},
+    {0.67, 1.53, 1.00, 0.02, 2, 0.65, 2, 4.00},  {2.29, 3.32, 1.00, 0.01, 3, 0.80, 3, 1.30},
+    {3.01, 2.12, 0.54, -0.14, 3, 3.01, 3, 5.29}, {1.46, 1.98, 1.00, 0.03, 2, 1.30, 2, 1.56},
+    {2.12, 2.46, 1.00, -0.28, 1, 2.12, 1, 4.53}, {1.66, 1.29, 1.00, -0.66, 2, 1.66, 2, 2.87},
+    {0.67, 2.36, 1.00, 0.03, 1, 0.65, 1, 1.17},  {1.49, 1.97, 1.00, 0.03, 3, 1.46, 3, 1.61},
+    {1.43, 2.45, 1.00, 0.04, 1, 1.40, 1, 1.48},
+}};
+
+// A fight of `units` equal creatures at this price, the bot at this health with `others` beside it (strength squared)
+FightInput PairFight(TurnedPair const& pair, double price, int units, double health, double others)
+{
+    FightInput fight = TurnFight(units, std::clamp(pair.worth, WORTH_FLOOR, WORTH_TOP));
+    fight.gear = pair.worth / fight.worth;
+    fight.healthPct = static_cast<float>(100.0 * std::clamp(health, 0.0, 1.0));
+    for (std::uint8_t i = 0; i < fight.count; ++i)
+        fight.units[i].healthRaise = static_cast<float>(price * price / (units * (units + 1) / 2.0));
+    if (others <= 0.0)
+        return fight;
+    FightMember member;
+    member.inGroup = true;
+    member.worthHundredths = static_cast<std::uint32_t>(std::lround(std::sqrt(others) * 100.0));
+    member.healthPct = 100.0f;
+    member.standsBy = true;
+    return WithMember(fight, member);
+}
+
+void TestAz12Replay()
+{
+    int unlike = 0;    // the row's `stay` not reproduced
+    int same = 0;      // turns on the leave's own facts
+    int unnamed = 0;   // turns no change names
+    int asHealth = 0;  // turns with a higher `ours` read as the bot's health, and as a member's strength
+    int asMember = 0;
+    for (TurnedPair const& pair : TURNED_PAIRS)
+    {
+        double const cost = pair.theirs / pair.worth;
+        double const health = std::min(1.0, pair.stay + cost * cost * pair.share);
+        double const others = pair.worth * pair.worth * health * (1.0 / pair.share - 1.0);
+        FightInput const left = PairFight(pair, pair.theirs, pair.units, health, others);
+        FightAnswer const leave = JudgeFight(left);
+        unlike += std::abs(leave.stayEnd - pair.stay) > 0.03 ? 1 : 0;
+        same += Turns(left) ? 1 : 0;
+        auto const turnAt = [&](double healthNow, double othersNow)
+        {
+            TurnAnswer const turn = TurnOf(PairFight(pair, pair.weight, pair.unitsThen, healthNow, othersNow), left);
+            unnamed += turn.turns && turn.why == TurnWhy::Flight ? 1 : 0;
+            return turn.turns ? 1 : 0;
+        };
+        // `ours` with nobody beside the bot is its health; above full health, or with members at the leave, it is not
+        double const ownKept = pair.ours / pair.worth;
+        double const healthNow = ownKept * ownKept + RESERVE;
+        bool const readable = pair.share == 1.0 && healthNow <= 1.02;
+        asHealth += turnAt(readable ? healthNow : health, others);
+        double const extra = pair.ours - pair.worth * std::sqrt(std::max(0.0, health - RESERVE));
+        asMember += turnAt(health, pair.share == 1.0 && extra > 0.05 ? extra * extra : others);
+    }
+    std::printf(
+        "AZ12 replay: 25 flights turned under 3 s: %d turn on the leave's facts; on the turn's %d (more `ours` "
+        "read as health) or %d (as a member), %d of them unnamed\n",
+        same, asHealth, asMember, unnamed);
+    Check(!unlike, "turn replay: each pair's leave reproduced from its row");
+    Check(!same && !unnamed, "turn replay: none of the 25 turns on the leave's own facts, nor without a named change");
 }
 
 void TestAs29bGenerated()
 {
-    int turns = 0;
-    int held = 0;
-    int const broken = As29bBroken(&As29bReal, turns, held);
-    std::printf("AS29b turn: 1000 generated moments, %d turns, %d holds, %d turns while the take rule fails\n", turns,
-                held, broken);
-    Check(!broken && turns > 50 && held > 50,
-          "turn: 1000 generated moments of a flight: no turn while the take rule fails (the stayers within reach "
-          "counted), turns and holds both reached");
-    // As soon as it would take them, and the same facts give the same answer, whatever the units' order
-    Generator generator;
-    generator.state = SEED ^ 0x29B;
-    int missed = 0;
-    int unsteady = 0;
-    for (int i = 0; i < 1000; ++i)
-    {
-        As29bCase const c = As29bDraw(generator);
-        TargetAnswer const answer = As29bTurn(c.picture, c.aim, c.fighting, c.careful, c.unfightable);
-        TargetAnswer const again = As29bTurn(c.picture, c.aim, c.fighting, c.careful, c.unfightable);
-        TargetAnswer const swapped = As29bTurn(c.swapped, c.aim, c.fighting, c.careful, c.unfightable);
-        missed += answer.take != As29bTakes(c) ? 1 : 0;
-        unsteady += answer.take != again.take || answer.ours != again.ours || answer.weight != again.weight ||
-                            answer.take != swapped.take || answer.ours != swapped.ours ||
-                            answer.weight != swapped.weight
-                        ? 1
-                        : 0;
-    }
-    Check(!missed && !unsteady,
-          "turn: generated, it turns exactly when the take rule holds; asked twice or on the units in another order "
-          "it answers the same");
+    TurnTally const tally = TallyTurns(&Turns);
+    std::printf("AZ12 turn: 20000 fights: %d leaves, %d turns, %d both, %d wrong, %d at 5 points more health\n",
+                tally.leaves, tally.turns, tally.both, tally.wrong, tally.wobble);
+    Check(!tally.both && tally.leaves > 500 && tally.turns > 500,
+          "turn: over 20000 random fights no state gives leave and turn, both reached");
+    Check(!tally.wrong, "turn: generated, it turns exactly where the leave's own judgement keeps the reserve");
+    Check(!tally.wobble, "turn: generated, a left fight is not turned on at 5 points more health");
     // Where no flight may be taken the fight answers stay at every edge (units join, health falls); elsewhere the same
     // inputs do leave
     Generator fights;
@@ -16763,24 +17079,211 @@ void TestAs29bGenerated()
           "exactly at a step whose rule turns while a creature fights the bot");
 }
 
-// PLAN AS29b: the two wrong rules each turn while the take rule fails
+// PLAN AZ12: the wrong rules of the turn
 void TestAs29bMutants()
 {
-    int turns = 0;
-    int held = 0;
-    int const oneGone = As29bBroken(&As29bOneGone, turns, held);
-    int const insideReach = As29bBroken(&As29bInsideReach, turns, held);
-    std::printf("AS29b mutants: one chaser gone %d, inside the others' reach %d counterexamples of 1000\n", oneGone,
-                insideReach);
-    Check(oneGone > 0, "mutant: turning as soon as one chaser is gone fails its cases");
-    Check(insideReach > 0, "mutant: turning inside the others' reach (the chasers alone judged) fails its cases");
+    flightMutant = FlightMutant::TurnMembersWhole;
+    TurnTally const whole = TallyTurns(&Turns);
+    flightMutant = FlightMutant::TurnNoMargin;
+    TurnTally const bare = TallyTurns(&Turns);
+    flightMutant = FlightMutant::None;
+    TurnTally const chasers = TallyTurns(&TurnsOnChasers);
+    std::printf(
+        "AZ12 mutants: members whole %d, chasers alone %d fights left and turned on; no margin %d at 5 points\n",
+        whole.both, chasers.both, bare.wobble);
+    Check(whole.both > 0, "mutant: members that stand by counted whole give leave and turn");
+    Check(chasers.both > 0, "mutant: the turn judged on the chasers alone gives leave and turn");
+    Check(bare.wobble > 0 && bare.wrong > 0, "mutant: a turn without the margin takes a left fight again at once");
+}
+
+// awareness-7 AZ21d: one flight as OnFlightTick drives its watch, from a take at the origin at 1,000 ms, a tick each
+// 250 ms; `at` the bot's place `ms` after the take, `still` whether it does not run then, `fights` whether a creature
+// does. The end and its ms after the take
+struct SpotEnd
+{
+    FlightOutcome end = FlightOutcome::On;
+    std::uint32_t ms = 0;
+};
+
+template <class At, class Still, class Fights>
+SpotEnd DriveSpot(At&& at, Still&& still, Fights&& fights, std::uint32_t untilMs = 40000)
+{
+    FlightWatch watch = WatchFrom(0.0f, 0.0f, 1000);
+    FlightNow now;
+    now.takeMs = 1000;
+    now.foughtMs = 1000;
+    now.boundMs = untilMs;
+    for (std::uint32_t ms = 250; ms <= untilMs; ms += 250)
+    {
+        Spot const place = at(ms);
+        now.nowMs = 1000 + ms;
+        now.fighting = fights(ms) ? 1 : 0;
+        if (now.fighting)
+            now.foughtMs = now.nowMs;
+        now.onSpot = OnOneSpot(watch, place.x, place.y, now.nowMs, still(ms));
+        FlightOutcome const end = FlightNext(now);
+        if (end != FlightOutcome::On)
+            return {end, ms};
+        float advanced = 0.0f;
+        WatchStep(watch, place.x, place.y, now.nowMs, false, advanced);
+    }
+    return {};
+}
+
+constexpr float SPOT_RUN_YARDS = 7.0f;  // a second's run
+
+// A lap of a pocket `radius` yd wide round (cx, 0), begun at its near side
+Spot SpotLap(float cx, float radius, std::uint32_t ms)
+{
+    float const angle = SPOT_RUN_YARDS * static_cast<float>(ms) / 1000.0f / radius;
+    return {cx - radius * std::cos(angle), radius * std::sin(angle)};
+}
+
+bool SpotPocketCase()
+{
+    auto const never = [](std::uint32_t) { return false; };
+    auto const always = [](std::uint32_t) { return true; };
+    // Circling beside the take ends as soon as the window is full, however the lap and the window fit
+    bool ok = true;
+    for (float const radius : {2.0f, 3.0f, 4.0f, 4.9f})
+    {
+        SpotEnd const seen =
+            DriveSpot([radius](std::uint32_t ms) { return SpotLap(radius, radius, ms); }, never, always);
+        ok = ok && seen.end == FlightOutcome::Spot && seen.ms == FLIGHT_SPOT_MS;
+    }
+    // Bot 182 of the reading: 42 yd away in 6 s, then on the spot
+    SpotEnd const far = DriveSpot(
+        [](std::uint32_t ms)
+        {
+            return ms <= 6000 ? Spot{SPOT_RUN_YARDS * static_cast<float>(ms) / 1000.0f, 0.0f}
+                              : SpotLap(46.0f, 4.0f, ms - 6000);
+        },
+        never, always);
+    return ok && far.end == FlightOutcome::Spot && far.ms >= 6000 && far.ms <= 6000 + FLIGHT_SPOT_MS;
+}
+
+// Runs that get on: straight, round a corner, and past the take again
+bool SpotRunCase()
+{
+    auto const never = [](std::uint32_t) { return false; };
+    auto const always = [](std::uint32_t) { return true; };
+    auto const yards = [](std::uint32_t ms) { return SPOT_RUN_YARDS * static_cast<float>(ms) / 1000.0f; };
+    SpotEnd const straight = DriveSpot([&](std::uint32_t ms) { return Spot{yards(ms), 0.0f}; }, never, always, 30000);
+    SpotEnd const corner = DriveSpot(
+        [&](std::uint32_t ms) { return ms <= 6000 ? Spot{yards(ms), 0.0f} : Spot{yards(6000), yards(ms - 6000)}; },
+        never, always, 30000);
+    // Round a block of 28 yd a side: back at the take after 16 s, 28 yd or more from where it was a window ago
+    SpotEnd const block = DriveSpot(
+        [&](std::uint32_t ms)
+        {
+            float const way = yards(ms);
+            return way <= 28.0f   ? Spot{way, 0.0f}
+                   : way <= 56.0f ? Spot{28.0f, way - 28.0f}
+                   : way <= 84.0f ? Spot{84.0f - way, 28.0f}
+                                  : Spot{0.0f, 112.0f - way};
+        },
+        never, always, 30000);
+    return straight.end == FlightOutcome::Bound && corner.end == FlightOutcome::Bound &&
+           block.end == FlightOutcome::Bound;
+}
+
+// A bot that something holds, or that casts, runs on no spot: the window counts from when it runs again. One that
+// nobody fights ends by reset
+bool SpotHeldCase()
+{
+    auto const always = [](std::uint32_t) { return true; };
+    auto const stands = [](std::uint32_t) { return Spot{}; };
+    SpotEnd const rooted = DriveSpot(stands, always, always, 30000);
+    SpotEnd const freed = DriveSpot(stands, [](std::uint32_t ms) { return ms <= 5000; }, always, 30000);
+    SpotEnd const left =
+        DriveSpot(stands, [](std::uint32_t) { return false; }, [](std::uint32_t ms) { return ms < 7500; }, 30000);
+    return rooted.end == FlightOutcome::Bound && freed.end == FlightOutcome::Spot &&
+           freed.ms == 5000 + FLIGHT_SPOT_MS && left.end == FlightOutcome::Reset && left.ms == 7250 + FLIGHT_QUIET_MS;
+}
+
+// 2,000 random runs with late ticks: the ring answers as the whole way kept does
+int SpotRingWrong(int& seenOn)
+{
+    Generator generator;
+    generator.state = SEED ^ 0x21D;
+    int wrong = 0;
+    for (int i = 0; i < 2000; ++i)
+    {
+        std::uint32_t nowMs = generator.Next() % 4 ? 1000 : 0xFFFFF000u;  // some over the clock's wrap
+        std::vector<TrailPoint> way{{0.0f, 0.0f, nowMs}};
+        FlightWatch watch = WatchFrom(0.0f, 0.0f, nowMs);
+        std::uint32_t stillMs = nowMs;
+        float x = 0.0f;
+        float y = 0.0f;
+        for (int tick = 0; tick < 100; ++tick)
+        {
+            nowMs += 250 + (generator.Next() % 5 ? generator.Next() % 40 : generator.Next() % 900);
+            x = std::clamp(x + generator.Range(-3.0f, 3.0f), -9.0f, 9.0f);
+            y = std::clamp(y + generator.Range(-3.0f, 3.0f), -9.0f, 9.0f);
+            bool const still = generator.Next() % 60 == 0;
+            if (still)
+                stillMs = nowMs;
+            bool expected = false;
+            if (nowMs - stillMs >= FLIGHT_SPOT_MS)
+                for (std::size_t k = way.size(); k-- > 0;)
+                    if (nowMs - way[k].ms >= FLIGHT_SPOT_MS)
+                    {
+                        expected = std::hypot(x - way[k].x, y - way[k].y) < FLIGHT_SPOT_YARDS;
+                        break;
+                    }
+            seenOn += expected;
+            wrong += OnOneSpot(watch, x, y, nowMs, still) != expected;
+            float advanced = 0.0f;
+            WatchStep(watch, x, y, nowMs, still, advanced);
+            way.push_back({x, y, nowMs});
+        }
+    }
+    return wrong;
+}
+
+void TestFlightSpot()
+{
+    Check(SpotPocketCase(), "spot: a flight that circles, beside its take or far from it, ends within the window");
+    Check(SpotRunCase(), "spot: a straight run, one round a corner and one that passes its take again go on");
+    Check(SpotHeldCase(), "spot: not while held or casting, and one that nobody fights ends by reset");
+    int seenOn = 0;
+    int const wrong = SpotRingWrong(seenOn);
+    Check(!wrong && seenOn > 1000, "spot: the ring answers as the whole way does, late ticks and the wrap included");
+    FlightNow all{false, 1, false, 1000, 30000, 12000, 12000, false, true};
+    FlightNow ground = all;
+    ground.noGround = true;
+    FlightNow turns = all;
+    turns.turns = true;
+    FlightNow over = all;
+    over.nowMs = 31000;
+    FlightNow quiet = all;
+    quiet.fighting = 0;
+    Check(FlightNext(all) == FlightOutcome::Spot && FlightNext(ground) == FlightOutcome::Ground &&
+              FlightNext(turns) == FlightOutcome::Turned && FlightNext(over) == FlightOutcome::Bound &&
+              FlightNext(quiet) == FlightOutcome::On,
+          "spot: it comes after every other end, and never while nobody fights the bot");
+    FlightStretch stretch;
+    AfterFlight(stretch, FlightSeen{{1000, 0, 0.0f, 0.0f}, {12000, 0, 3.0f, 0.0f}, FlightOutcome::Spot, false});
+    Check(stretch.open && LostAtTake(LastFlight{true, 0.5f, 0, FlightOutcome::Spot}, false) &&
+              !LostAtTake(LastFlight{true, 0.5f, 0, FlightOutcome::Spot}, true),
+          "spot: it opens the careful stretch and is a loss at its take, as bound");
+}
+
+void TestFlightSpotMutants()
+{
+    flightMutant = FlightMutant::SpotFromTake;
+    Check(!SpotPocketCase() && !SpotRunCase(), "mutant: the distance from the take fails its cases");
+    flightMutant = FlightMutant::SpotWayWalked;
+    Check(!SpotPocketCase(), "mutant: the way walked in place of the distance fails its case");
+    flightMutant = FlightMutant::None;
 }
 
 // PLAN AX2: which end of a flight forbids the fight another
 bool FlightClosedCase()
 {
     bool ok = !FlightClosed(FlightOutcome::On, 0.0f) && FlightClosed(FlightOutcome::Bound, 9.0f) &&
-              FlightClosed(FlightOutcome::Bound, 10.0f) && FlightClosed(FlightOutcome::Bound, 1000.0f);
+              FlightClosed(FlightOutcome::Bound, 10.0f) && FlightClosed(FlightOutcome::Bound, 1000.0f) &&
+              FlightClosed(FlightOutcome::Spot, 9.0f) && FlightClosed(FlightOutcome::Spot, 1000.0f);
     for (FlightOutcome const end : {FlightOutcome::Ground, FlightOutcome::Reset, FlightOutcome::Turned})
         ok = ok && FlightClosed(end, 9.0f) && !FlightClosed(end, 10.0f);
     return ok;
@@ -16791,7 +17294,7 @@ struct DrivenFights
     int takes = 0;
     int again = 0;        // fights with two takes or more
     int near = 0;         // two takes of one fight under 10 yd apart
-    int afterBound = 0;   // a take of the judgement's leave after `bound`
+    int afterBound = 0;   // a take of the judgement's leave after `bound` or `spot`
     int engineAfter = 0;  // one of the engine rule's leave after it
     int unanswered = 0;   // a leave answered where the take's guard refuses it
     int runs = 0;         // moments a take was refused or not asked
@@ -16839,10 +17342,11 @@ DrivenFights DriveFlights()
             takes.push_back(at);
             at.x += generator.Range(-20.0f, 20.0f);
             at.y += generator.Range(-20.0f, 20.0f);
-            constexpr std::array<FlightOutcome, 4> ENDS{FlightOutcome::Ground, FlightOutcome::Reset,
-                                                        FlightOutcome::Turned, FlightOutcome::Bound};
-            FlightOutcome const end = ENDS[generator.Next() % 8 == 0 ? 3 : generator.Next() % 3];
-            bound = bound || end == FlightOutcome::Bound;
+            constexpr std::array<FlightOutcome, 5> ENDS{FlightOutcome::Ground, FlightOutcome::Reset,
+                                                        FlightOutcome::Turned, FlightOutcome::Bound,
+                                                        FlightOutcome::Spot};
+            FlightOutcome const end = ENDS[generator.Next() % 8 == 0 ? 3 + generator.Next() % 2 : generator.Next() % 3];
+            bound = bound || end == FlightOutcome::Bound || end == FlightOutcome::Spot;
             kept = KeptEnd(kept, end);
         }
         seen.takes += static_cast<int>(takes.size());
@@ -16853,15 +17357,18 @@ DrivenFights DriveFlights()
 
 void TestFlightClosed()
 {
-    Check(
-        FlightClosedCase(),
-        "flight closed: after ground, reset and turned at 9 yd, not at 10; after bound everywhere; not before an end");
+    Check(FlightClosedCase(),
+          "flight closed: after ground, reset and turned at 9 yd, not at 10; after bound and spot everywhere; not "
+          "before an "
+          "end");
     Check(MayTakeFlight(FlightOutcome::On, 0.0f, false, false) && MayTakeFlight(FlightOutcome::On, 0.0f, true, false) &&
               !MayTakeFlight(FlightOutcome::Bound, 10.0f, false, false) &&
               MayTakeFlight(FlightOutcome::Bound, 10.0f, true, false) &&
               !MayTakeFlight(FlightOutcome::Bound, 9.0f, true, false) &&
               !MayTakeFlight(FlightOutcome::Ground, 9.0f, true, false) &&
-              MayTakeFlight(FlightOutcome::Ground, 10.0f, true, false),
+              MayTakeFlight(FlightOutcome::Ground, 10.0f, true, false) &&
+              !MayTakeFlight(FlightOutcome::Spot, 10.0f, false, false) &&
+              MayTakeFlight(FlightOutcome::Spot, 10.0f, true, false),
           "flight closed: the engine rule's leave passes after bound and keeps the distance");
     Check(!MayTakeFlight(FlightOutcome::On, 100.0f, false, true) &&
               !MayTakeFlight(FlightOutcome::On, 100.0f, true, true) &&
@@ -16870,8 +17377,9 @@ void TestFlightClosed()
           "carried (AT.8): no flight is taken while a spell's movement carries the bot, whatever the cause");
     Check(KeptEnd(FlightOutcome::Bound, FlightOutcome::Reset) == FlightOutcome::Bound &&
               KeptEnd(FlightOutcome::Ground, FlightOutcome::Reset) == FlightOutcome::Reset &&
-              KeptEnd(FlightOutcome::On, FlightOutcome::Bound) == FlightOutcome::Bound,
-          "flight closed: a later flight of the engine rule's leave does not lift bound");
+              KeptEnd(FlightOutcome::On, FlightOutcome::Bound) == FlightOutcome::Bound &&
+              KeptEnd(FlightOutcome::Spot, FlightOutcome::Reset) == FlightOutcome::Spot,
+          "flight closed: a later flight of the engine rule's leave lifts neither bound nor spot");
     std::array<TakePlace, 3> const takes{{{1, 0.0f, 0.0f}, {1, 30.0f, 0.0f}, {2, 12.0f, 0.0f}}};
     Check(YardsFromTakes(takes, {1, 12.0f, 0.0f}) == 12.0f && YardsFromTakes(takes, {1, 25.0f, 0.0f}) == 5.0f &&
               std::isinf(YardsFromTakes(takes, {3, 0.0f, 0.0f})) && std::isinf(YardsFromTakes({}, {1, 0.0f, 0.0f})),
@@ -16891,6 +17399,8 @@ void TestFlightClosedMutants()
     Check(!FlightClosedCase() && DriveFlights().near > 0, "mutant: a next flight without the distance fails its case");
     flightMutant = FlightMutant::BoundAsReset;
     Check(!FlightClosedCase() && DriveFlights().afterBound > 0, "mutant: bound treated as reset fails its case");
+    flightMutant = FlightMutant::SpotAgain;
+    Check(!FlightClosedCase() && DriveFlights().afterBound > 0, "mutant: a new flight after spot fails its case");
     flightMutant = FlightMutant::None;
 }
 
@@ -19056,6 +19566,7 @@ int main(int argc, char** argv)
     TestBegan();
     TestRows();
     TestScene();
+    TestPointDeep();
     TestPointFixed();
     TestPointGenerated();
     TestSafeGenerated();
@@ -19081,6 +19592,8 @@ int main(int argc, char** argv)
     TestAu3cLoss();
     TestAu5bChain();
     TestAu5cSeen();
+    TestAz10Neutral();
+    TestAz11Town();
     TestAw53Take();
     TestAw53Joins();
     TestAt1aNamed();
@@ -19173,8 +19686,11 @@ int main(int argc, char** argv)
     TestAv6aNamed();
     TestAv6aMutants();
     TestAs29bGenerated();
+    TestAz12Replay();
     TestAs29bMutants();
     TestFlightClosed();
+    TestFlightSpot();
+    TestFlightSpotMutants();
     TestFlightClosedMutants();
     TestLessonLastFlight();
     TestAx28aFlight();

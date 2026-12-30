@@ -104,7 +104,13 @@ enum class Mutant : std::uint8_t
     GivenBackInSight,
     RoundWithoutEnd,
     RoundShutForGood,
-    RowNamesTheNearest
+    RowNamesTheNearest,
+    KeptThoughClosed,
+    KeptIsProgress,
+    KeptWithoutEnd,
+    KeptThoughStruck,
+    KeptAtAPlayer,
+    WaitsBesideStruck
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -251,6 +257,7 @@ struct WalkOut
     Why why = Why::Clear;
     std::uint64_t creature = 0;
     bool asked = false;  // a new question, not an answer that holds
+    bool kept = false;   // it was cut short: way and answer are the last question's, leastEdge by its circles
     WayRoundRules::Spot aim;
     float cost = WayRoundRules::NO_WAY;
     float leastCost = WayRoundRules::NO_WAY;
@@ -880,6 +887,9 @@ private:
         }
         // Below the return: a look that asks nothing keeps the strike for the next one
         std::uint8_t strikes = RouteGoes(left);
+        WayRoundRules::Answer before = _s.found;
+        std::size_t const ahead = _s.ahead;
+        bool const had = _s.walk.has;
         _s.found = _asks.Way(_in, _s.walk);
 #ifdef WALK_CHOICE_RULES_MUTANTS
         if (Is(Mutant::SearchesTwice) && _s.found.result == WayRoundRules::Result::Bounds)
@@ -899,12 +909,20 @@ private:
             strikes |= Progress(_s.found.cost + cut - _s.unitYards);
         if (_s.held && Found(_s.found))
             RoundGoes(_s.found.cost + cut - _s.unitYards);
-        Choose(cutShort);
+        bool keeps = cutShort;
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        keeps = keeps || (Is(Mutant::KeptWithoutEnd) && !Found(_s.found));
+#endif
+        _kept = keeps && KeepsWay(before, ahead);
+        if (_kept)
+            _s.walk.has = had;  // the next search still prefers it
+        else
+            Choose(cutShort);
         if (_s.why != Why::CutShort)
             _s.round = _s.answer == Answer::Round;
         _s.struck |= strikes;
         _s.askMs = WayRoundRules::ASK_MS;
-        if (strikes || _s.why == Why::CutShort)
+        if (strikes || _kept || _s.why == Why::CutShort)
             _s.askMs = WATCH_MS;
         else if (_s.answer == Answer::Wait && !WaitsForUnit() && !_s.held)
             _s.askMs = std::min(_s.askMs, WAIT_ALL_MS - _s.waitAllMs);
@@ -915,6 +933,40 @@ private:
         if (FightsWithoutWay() && !_s.routeMs)
             _s.routeMark = std::min(_s.routeMark, left);
         GoStraight(strikes);
+    }
+
+    // A search cut short says nothing against the way the bot walks: it goes on along it until the next look while no
+    // circle of now lies on it (AZ.13). Not before a player, who holds the walk, nor on an answer that is struck.
+    // `before` and `ahead`: that way as it was before the search
+    bool KeepsWay(WayRoundRules::Answer& before, std::size_t ahead)
+    {
+        bool keeps = _s.answer == Answer::Round || _s.answer == Answer::Fight;
+        bool player = _leader || _s.why == Why::Threat;
+        bool struck = _s.struck & Bit(_s.answer);
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        player = player && !Is(Mutant::KeptAtAPlayer);
+        struck = struck && !Is(Mutant::KeptThoughStruck);
+#endif
+        keeps = keeps && Found(before) && !player && !struck;
+        if (!keeps)
+            return false;
+        std::swap(_s.found, before);
+        _s.ahead = ahead;
+        bool closed = Closed();
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        closed = closed && !Is(Mutant::KeptThoughClosed);
+        if (Is(Mutant::KeptIsProgress))
+            _s.triedMs = 0;
+#endif
+        if (closed)
+        {
+            std::swap(_s.found, before);
+            _s.ahead = 0;
+            return false;
+        }
+        // By the circles of now, as the caller reads it; leastEdge stays by those of the look that found the way
+        _s.found.shuts = before.shuts;
+        return true;
     }
 
     // Who leads the walk: the first player whose circle shuts the route or, without a way, in whose circle the unit
@@ -1267,7 +1319,12 @@ private:
             return Take(Answer::Wait, Why::CutShort, 0);
         if (held)
             return Take(Answer::Wait, Why::Threat, _leader);
-        bool waits = mover && _s.waitAllMs < WAIT_ALL_MS;
+        // A way that was found and is not walked was tried in vain: only a follower still waits beside it (AZ.14)
+        bool beside = found && !_given.unit;
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        beside = beside && !Is(Mutant::WaitsBesideStruck);
+#endif
+        bool waits = mover && !beside && _s.waitAllMs < WAIT_ALL_MS;
 #ifdef WALK_CHOICE_RULES_MUTANTS
         waits = waits || (mover && Is(Mutant::NoWaitClock));
         if (Is(Mutant::RunsBeforeWait))
@@ -1280,7 +1337,7 @@ private:
             return Take(Answer::RunPast, Why::Passes, past);
         if (_given.unit && !found)
             return WaitForUnit();
-        Why why = mover ? Why::WaitedAll : found ? Why::Struck : Why::StaysPut;
+        Why why = mover && !beside ? Why::WaitedAll : found ? Why::Struck : Why::StaysPut;
         if (why == Why::StaysPut && !_s.found.shuts && !GroundAhead())
             why = Why::Ground;
         Take(Answer::GiveUp, why, mover);
@@ -1525,6 +1582,7 @@ private:
         out.why = _s.why;
         out.creature = _s.creature;
         out.asked = _asked;
+        out.kept = _kept;
         out.aim = _in.bot;
         if (Walks() && _s.found.way.count)
         {
@@ -1555,6 +1613,7 @@ private:
     std::uint64_t _atUnit = 0;                                           // a creature in whose circle the unit stands
     std::uint32_t _unknown = 0;  // bit i: circle i's creature was not seen on this walk
     bool _asked = false;
+    bool _kept = false;
     bool _playerAtUnit = false;  // _atUnit is a player
     std::uint64_t _leader = 0;   // the player that leads the walk
     bool _straight = false;

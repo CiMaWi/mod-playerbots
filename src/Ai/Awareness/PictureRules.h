@@ -361,6 +361,13 @@ struct Seen
     std::uint32_t worthHundredths = 0;
     // AX23: a creature's health above the usual for its kind (HealthRaise), 1 for every other unit
     float healthRaise = 1.0f;
+    // AZ10: a creature whose faction is neither hostile nor friendly to the bot, whatever `side` says of one that
+    // fights; and how near the bot's fight with a friend of it brings it in (Awareness::SightJoinReach), 0 for one that
+    // never comes and for every other unit. No reach for the walk: it notices nobody who fights no friend of it
+    bool neutral = false;
+    float sightJoinYards = 0.0f;
+    // AZ11 (AZ.4): one of the other side's people, whom the bot begins no fight with (EnemyFolk)
+    bool enemyFolk = false;
 };
 
 // AW53 (INTERFACE.md §3.9 part 1): the bot's worth at login, before it has learned from a fight of its own; the
@@ -374,6 +381,7 @@ struct Self
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
+    bool deepWater = false;  // AZ14: it is in water it cannot wade (DeepWater)
     std::uint8_t level = 0;
     std::uint8_t playerClass = 0;
     Role role = Role::Other;
@@ -469,21 +477,93 @@ inline std::uint32_t EnemiesNear(Picture const& picture, std::int16_t slot, floa
     return company;
 }
 
+#ifdef AWARENESS_FLIGHT_MUTANTS
+// The selftest's wrong rules of a neutral target's helpers (AZ10); none of it exists outside the test's build
+enum class NeutralMutant : std::uint8_t
+{
+    None,
+    TargetIgnored,  // the target's side not asked: a neutral neighbour helps a hostile target too
+    EveryNeutral,   // every neutral neighbour counts, a friend of the target or not
+    JoinerCalls     // one that joined brings the neutrals near itself, though only the fight's place does
+};
+inline NeutralMutant neutralMutant = NeutralMutant::None;
+#endif
+
+#ifdef AWARENESS_FLIGHT_MUTANTS
+// The selftest's wrong rules of the other side's people (AZ11); none of it exists outside the test's build
+enum class TownMutant : std::uint8_t
+{
+    None,
+    AnySide,     // whose people it is and whether it is hostile not asked: the bot's own guards shut a way
+    QuestNamed,  // a quest's creature is left too
+    Defence      // one that already fights the bot is left too
+};
+inline TownMutant townMutant = TownMutant::None;
+#endif
+
+// AZ11 (AZ.4): whether a creature is one of the other side's people: hostile to the bot, and its faction belongs to the
+// other side (`groups`, the faction template's own mask, against that side's bit `otherSide`). A guard flag does not
+// tell them (most town guards have none), and wild creatures belong to neither side. None where the two sides meet to
+// fight (`battle`: an instance, a battlefield at war), none a quest asks for (`asked`, called only for one that passed
+// the rest)
+template <typename Asked>
+constexpr bool EnemyFolk(bool hostile, std::uint32_t groups, std::uint32_t otherSide, bool battle, Asked&& asked)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (townMutant == TownMutant::AnySide)
+        return groups > 1 && !battle && !asked();
+    if (townMutant == TownMutant::QuestNamed)
+        return hostile && (groups & otherSide) != 0 && !battle;
+#endif
+    return hostile && (groups & otherSide) != 0 && !battle && !asked();
+}
+
+// AZ11: whether the bot leaves the unit in this slot whatever its strength: one of the other side's people that fights
+// neither the bot nor its group (a member, a pet of theirs). One that does is a fight already begun, judged as any
+inline bool LeftAsTown(Picture const& picture, std::int16_t slot)
+{
+    if (slot < 0 || static_cast<std::size_t>(slot) >= picture.count || !picture.units[slot].enemyFolk)
+        return false;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (townMutant == TownMutant::Defence)
+        return true;
+#endif
+    Seen const& unit = picture.units[slot];
+    std::int16_t const fought = unit.fightsIndex;
+    bool const ours = fought == THE_BOT || (fought >= 0 && static_cast<std::size_t>(fought) < picture.count &&
+                                            picture.units[fought].kind == Kind::Group);
+    return !(Fights(unit) && ours);
+}
+
+// How near the target a neighbour helps it: one hostile to the bot answers its call within `radius`. AZ10 (AZ.3): one
+// neutral to the bot comes to a neutral target from its own reach (Seen::sightJoinYards), within its height band; to a
+// hostile target none is counted. Whether it is the target's friend is the engine's (JoinsBySight)
+inline float AssistYards(Seen const& neighbour, Seen const& target, float radius)
+{
+    if (neighbour.side == Side::Enemy)
+        return radius;
+    bool neutrals = neighbour.neutral && target.neutral;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    neutrals = neutrals || (neighbour.neutral && neutralMutant == NeutralMutant::TargetIgnored);
+#endif
+    return neutrals && std::fabs(neighbour.z - target.z) <= neighbour.bandYards ? neighbour.sightJoinYards : 0.0f;
+}
+
 // Who would join a target, the place part (PLAN §3.1 Joining): when a creature enters a fight, the engine calls
 // every creature within its assist radius that would assist it (CallAssistance, CanAssistTo), measured as the engine
 // measures: the straight distance between centres in three dimensions, without the units' sizes (AW12). The discs of
-// an estimate still widen it: the planar part is the gap between the two discs. Here: a creature hostile to the bot,
-// free (not a pet), not dead, evading or engaged already, within `radius` of the target. Faction, civilians, flags and
-// the line of sight from the target are the engine's (Awareness::JoinersIn)
+// an estimate still widen it: the planar part is the gap between the two discs. Here: a creature near enough by its
+// side (AssistYards), free (not a pet), not dead, evading or engaged already. Faction, civilians, flags and the line of
+// sight from the target are the engine's (Awareness::JoinersIn)
 inline bool WouldAssistByPlace(Seen const& neighbour, Seen const& target, float radius)
 {
     bool const free = neighbour.busy == Busy::Idle || neighbour.busy == Busy::OnPath;
-    if (radius <= 0.0f || neighbour.guid == target.guid || neighbour.type != UnitType::Creature ||
-        neighbour.side != Side::Enemy || !free)
+    float const yards = AssistYards(neighbour, target, radius);
+    if (yards <= 0.0f || neighbour.guid == target.guid || neighbour.type != UnitType::Creature || !free)
         return false;
     float const gap =
         PlanarDistance(neighbour.x, neighbour.y, target.x, target.y) - neighbour.estimateRadius - target.estimateRadius;
-    return std::hypot(std::max(0.0f, gap), neighbour.z - target.z) <= radius;
+    return std::hypot(std::max(0.0f, gap), neighbour.z - target.z) <= yards;
 }
 
 // A picture of this age is still good; equal to the limit is still fresh

@@ -7,7 +7,6 @@
 #ifndef _PLAYERBOT_QUESTORDERTYPES_H
 #define _PLAYERBOT_QUESTORDERTYPES_H
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -15,13 +14,14 @@
 #include <vector>
 
 #include "FieldCellTypes.h"
+#include "NodeMemoryTypes.h"
 
 // The order a quest route gives a bot (questing plan WQ17c, PLAN 3.10 part 4, WQ.40 and WQ.43): a place, the needs
 // the plan expects there, an allowance in yards for the way, and an end. The executor works every open need of the
 // bot's log it finds at the place or within the allowance on the way; the expected needs only decide when the order
 // is done. Its word and its place are its identity (SameOrder; a failed order is remembered by its node). The
 // planner fills it (NodeRoute.h), the executor and the tests read it. No game header and of the
-// planner's only FieldCellTypes.h: NewRpgInfo.h includes this file
+// planner's only FieldCellTypes.h and NodeMemoryTypes.h: NewRpgInfo.h includes this file
 namespace Planner
 {
 namespace QuestLog
@@ -194,64 +194,6 @@ struct FarHandIn
 inline bool SameOrder(QuestOrder const& a, QuestOrder const& b)
 {
     return a.word == b.word && (a.node || b.node ? a.node == b.node : a.cell == b.cell);
-}
-
-// A node the bot saw empty (questing-3 QT28, QT.12): none of its spawns stood, so many seconds before the route begins
-struct EmptiedNode
-{
-    std::uint32_t node{0};
-    float seconds{0.0f};
-
-    bool operator==(EmptiedNode const& other) const = default;
-};
-
-// A node other bots are ordered to (questing-4 QU23a, QU.37): the bot shares its field's supply with them
-// (NodeRoute::CrowdShare). Players are not counted: they have no order
-struct NodeCrowd
-{
-    std::uint32_t node{0};
-    std::uint32_t bots{0};  // the other bots ordered to the node
-
-    bool operator==(NodeCrowd const& other) const = default;
-};
-
-// Groups-guilds WS16b (WS.40): a node where awareness left a fight while an order worked it: the lowest fight strength
-// it left there, in awareness's thousandths (1000: one ordinary creature of the level judged at), and that level
-struct DangerNode
-{
-    std::uint32_t node{0};
-    std::uint32_t strength{0};
-    std::uint8_t level{0};
-
-    bool operator==(DangerNode const& other) const = default;
-};
-
-// The nodes the bot's failed orders keep it from (questing-3 QT25, QT.11; FailureBook.h), each list sorted: a dry
-// node gives no field work, so a hand-in or a take there stays a stop; a shut node (not reached) gives nothing; a
-// `lone` node (danger nobody judged, CN.40) is dry for a bot in no party and open to a party.
-// No node beside them is touched. The nodes it saw empty (QT30, sorted by node) keep it from nothing: the route
-// prices them by what has respawned since (NodeRoute::Ask::emptiedNodes). WS16b (WS.40): the danger entries, one per
-// node and sorted by node, give their fight needs only to a side that holds against them (NodeRoute::Ask::dangerNodes)
-struct NodeMemory
-{
-    std::vector<std::uint32_t> dry;
-    std::vector<std::uint32_t> shut;
-    std::vector<EmptiedNode> emptied;
-    std::vector<DangerNode> danger;
-    std::vector<std::uint32_t> lone{};
-    std::vector<std::uint64_t> places{};  // failed orders without a node (GoalApply::PlaceSubject), sorted
-
-    bool operator==(NodeMemory const& other) const = default;
-};
-
-// The dry nodes of a bot in no party, sorted
-inline std::vector<std::uint32_t> DryAlone(NodeMemory const& memory)
-{
-    std::vector<std::uint32_t> dry = memory.dry;
-    dry.insert(dry.end(), memory.lone.begin(), memory.lone.end());
-    std::sort(dry.begin(), dry.end());
-    dry.erase(std::unique(dry.begin(), dry.end()), dry.end());
-    return dry;
 }
 
 // Questing-3 QT36b, QT37 (QT.25): the stop the bot is walking to, word and node (node 0: none): the running order while
@@ -467,6 +409,9 @@ struct QuestOrderRun
     bool judged{false};
     // Planner-8 PQ14b (PQ.10): the order ends `danger` because its walk was given up at a creature, no fight raised it
     bool wayBlocked{false};
+    // Awareness-7 AZ13 (AZ.6): the entries of the creatures the order's walks were given up at, passed-over targets and
+    // spots and its trip's legs too, each once (QuestFieldExec::NoteShutBy)
+    std::vector<std::uint32_t> shutBy;
     // Groups-guilds WS20e2: the order's party take wrote its row (`quest_exec party_take`, one an order)
     bool partyTaken{false};
     // Groups and guilds WS16d-2, WS18d: the last look of the sight trigger at a camp moment (getMSTime, 0: none)

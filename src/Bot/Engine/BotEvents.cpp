@@ -10,6 +10,7 @@
 #include "BotSkill.h"
 #include "CastWatch.h"
 #include "Creature.h"
+#include "EnemyHarms.h"
 #include "EnemyPicture.h"
 #include "FoodActions.h"
 #include "GameTime.h"
@@ -67,8 +68,8 @@ void NotifyGroup(Player const* player, uint32 events)
     }
 }
 
-// The same, but only those of its map that stand near enough to answer: a raid's others would look for nothing. withSelf:
-// the player too
+// The same, but only those of its map that stand near enough to answer: a raid's others would look for nothing.
+// withSelf: the player too
 void NotifyGroupNear(Player const* player, WorldObject const* place, uint32 events, bool withSelf)
 {
     auto const notify = [&](Player* member)
@@ -255,6 +256,7 @@ public:
         if (!unit)
             return;
 
+        EnemyHarms::OnUnitDeath(unit, killer);
         if (Player const* const player = unit->ToPlayer())
         {
             EnemyPicture::OnDeath(unit->ToPlayer());
@@ -319,8 +321,8 @@ public:
             botAI->Notify(BotEvents::EnemyCast);
     }
 
-    // Item use, awareness, the enemy picture and the cast watch hear every cast, item use and the cast watch every
-    // cancel, a quest object's use its opening spell (planner-5 PY23); a channel's bar begins with its cast
+    // Item use, awareness, the enemy picture, the harms and the cast watch hear every cast, item use and the cast watch
+    // every cancel, a quest object's use its opening spell (planner-5 PY23); a channel's bar begins with its cast
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*skipCheck*/) override
     {
         ItemUse::OnSpellCast(spell, caster);
@@ -329,6 +331,7 @@ public:
         if (spell && caster && spell->getState() == SPELL_STATE_CASTING && spell->GetSpellInfo()->IsChanneled())
             CastWatch::Began(spell, caster);
         EnemyPicture::OnSpellCast(spell, caster);
+        EnemyHarms::OnSpellCast(spell, caster);
     }
 
     void OnSpellCastCancel(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*bySelf*/) override

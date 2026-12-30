@@ -105,6 +105,24 @@ void NoteTest(Unit* unit, BotMotionRules::Order order)
     BotMotion::NoteLaunch(botAI, *bot, order, "route move");
 }
 
+// Gives the bot one stop while it is in the air: now, or at the next look at it, up to `looks` of them. Runs on the
+// bot's map thread
+void StopInAir(Player* bot, uint32 looks)
+{
+    constexpr Milliseconds LOOK_EVERY = 50ms;
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    if (!botAI)
+        return;
+
+    if (bot->GetMotionMaster()->IsArcInFlight())
+    {
+        bool const given = BotMotion::Stop(botAI, *bot);
+        LOG_INFO("playerbots", "[Route] {} stop in the air {}", bot->GetName(), given ? "given" : "refused");
+    }
+    else if (looks)
+        bot->m_Events.AddEventAtOffset([bot, looks]() { StopInAir(bot, looks - 1); }, LOOK_EVERY);
+}
+
 BotMotionRules::Order TestOrder(BotMotionRules::Word word, Arc::Point const& place)
 {
     BotMotionRules::Order order;
@@ -346,7 +364,9 @@ public:
     // jump, the arc that lands at the point; run, off the edge that lies toward the point, at most 2 yd away
     // (OrderArc); near, the core's near move there at a calm price, a jump or the walk (OrderNear); order, one
     // MovementAction::MoveTo of the bot, never of a pet, so it passes all that the moves of its actions pass. A point
-    // on the bot's map only
+    // on the bot's map only.
+    // `playerbots route move <bot> stop` (tests): one stop of the bot's own (BotMotion::Stop) while it is in the air,
+    // at the next take-off within 20 s
     static bool HandleRouteMoveCommand(ChatHandler* handler, PlayerIdentifier target, Tail args)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
@@ -354,6 +374,13 @@ public:
             return false;
         Player* const bot = botAI->GetBot();
         std::string text(args);
+        if (text == "stop")
+        {
+            constexpr uint32 LOOKS = 400;
+            StopInAir(bot, LOOKS);
+            handler->PSendSysMessage("ROUTE move: {} stop in the air", target.GetName());
+            return true;
+        }
         bool const pet = text.ends_with(" pet");
         if (pet)
             text.resize(text.rfind(' '));
@@ -365,8 +392,8 @@ public:
             dest->mapId != bot->GetMapId() || (pet && kind == "order"))
         {
             handler->SendErrorMessage(
-                "Usage: .playerbots route move <bot> walk|jump|run|near|order <x,y,z,map> [pet], a point on the "
-                "bot's map, order without pet");
+                "Usage: .playerbots route move <bot> walk|jump|run|near|order <x,y,z,map> [pet] or stop; a point on "
+                "the bot's map, order without pet");
             return false;
         }
         Unit* unit = bot;
