@@ -103,6 +103,10 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
         // The purpose's deadline, read again: a hand-over (dungeons WD5c) moves it, and the trip in (WD6a) runs to it
         data->joined = true;
         data->deadline = purpose->deadline + JOIN_GRACE_SECONDS;
+        // Groups-4 GD.1: told to "wait here", it neither walks nor takes the finder's teleport in, and goes on once
+        // freed. A chat command's wait does not pause the plan, so it is asked here
+        if (purpose->withPerson && botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
+            return true;
         // Groups-3 GC9: a person that goes in ends the wait at the meeting place; until then it lasts past the set-out,
         // and a member that stays outside keeps none (GC10)
         bool const meets = GroupPurposeMgr::Meets(*purpose, bot);

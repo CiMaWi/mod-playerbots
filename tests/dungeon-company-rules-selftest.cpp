@@ -2084,8 +2084,12 @@ void Waiter()
         see();
         Check(run.look.botsIn && run.look.livesInside && run.facts.waits == Wait::StartWord && !run.facts.held,
               "waits: the party inside waits for the person's word only");
+        Check(DungeonCompanyRules::WaitsHere(run.facts, 5) && !DungeonCompanyRules::WaitsHere(run.facts, 3) &&
+                  !DungeonCompanyRules::WaitsHere(run.facts, 0),
+              "waits: the driver reads who waits, on any map");
         run.party[2].waits = false;
         see();
+        Check(!DungeonCompanyRules::WaitsHere(run.facts, 5), "waits: freed, it is read as any other");
         Check(!run.look.botsIn && run.facts.waits == Wait::Members, "waits: freed, the bot is waited for again");
     }
     {

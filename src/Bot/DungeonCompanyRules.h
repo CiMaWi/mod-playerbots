@@ -964,9 +964,16 @@ struct Facts
     uint32_t user = 0;   // the person the waits and the help are about
     uint32_t wipes = 0;  // how often the whole party lay dead (GC17): the driver compares two reads
     bool again = true;   // no wipe waits for the person: the driver's hold after one may go on
+    std::array<uint32_t, CompanyRules::MAX_BOTS> waiters{};  // the bots told to "wait here", 0 for none (WaitsHere)
 
     bool operator==(Facts const&) const = default;
 };
+
+// Whether the member was told to wait, for a reader that may not ask the member itself: it stands on another map
+inline bool WaitsHere(Facts const& facts, uint32_t member)
+{
+    return member && std::find(facts.waiters.begin(), facts.waiters.end(), member) != facts.waiters.end();
+}
 
 inline Facts FactsOf(uint32_t first, StartFacts const& start, Waiting const& waiting, Ending const& ending)
 {
@@ -1331,6 +1338,10 @@ inline Seen See(Watch& watch, Party const& party, Look const& look)
         watch.helping = true;
     seen.facts.helps = watch.helping && started && !scene.userLeads && !seen.facts.held && !seen.facts.ends;
     seen.facts.user = user;
+    std::size_t waiters = 0;
+    for (Member const& member : party)
+        if (member.waits && waiters < seen.facts.waiters.size())
+            seen.facts.waiters[waiters++] = member.guid;
     return seen;
 }
 }  // namespace DungeonCompanyRules
