@@ -835,14 +835,9 @@ void StartLeg(Trip& trip, std::uint32_t index, std::uint32_t nowMs, NodeAt const
     trip.departedMs = 0;
     trip.misses = 0;
     trip.passengerGuid = 0;
-    trip.row = 0;
-    trip.leaveSpent = 0;
-    trip.backSpent = 0;
+    trip.crossing = {};
+    trip.farSpent = false;
     trip.placed = false;
-    trip.posedMs = 0;
-    trip.crossMs = 0;
-    trip.crossAmount = 0;
-    trip.cancelled = false;
     trip.attempted = false;
     trip.boardCombatMs = 0;
     trip.followersWoken = false;

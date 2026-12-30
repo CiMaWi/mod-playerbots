@@ -291,11 +291,8 @@ struct OffFirst
     char const* source{nullptr};
     StatusEnd::Outcome outcome{StatusEnd::Outcome::Abandoned};
     bool gaveUp{false};  // a period passed aboard: no second wait on this trip
-    // WT70c: the stop (its number) the vessel stood at last, and that stop's leaving rows spent (another stop: 0 again)
-    std::uint32_t stop{TravelCrossing::NO_STOP};
-    std::uint8_t spent{0};
-    // PA76 (G414): that stop's rows spent by a refused deck path, the stops whose rows were all refused so, and whether
-    // a crossing was issued on this get-off (StrandedStep)
+    // PA76 (G414): the rows of the stop in hand (Trip::crossing) spent by a refused deck path, the stops whose rows
+    // were all refused so, and whether a crossing was issued on this get-off (StrandedStep)
     std::uint8_t refused{0};
     std::uint8_t boxed{0};
     bool crossed{false};
@@ -408,31 +405,22 @@ struct Trip
     std::uint32_t departedMs{0};
     std::uint8_t misses{0};
     std::uint64_t passengerGuid{0};  // confirmed boarding for this leg
-    // WT70c (stored crossings): the from-stop's boarding row in use (the rows before it are spent), the leaving rows
-    // spent at the stop the bot leaves by, whether it took its place aboard (once per boarding), whether the vessel's
-    // path finder refused the deck walk ahead of the docking (WT70d-b; once per boarding), and since when the scans saw
-    // the vessel at the stop's pose (0: not there; the stand test of a vessel without a window)
-    std::uint8_t row{0};
-    std::uint8_t leaveSpent{0};
+    // WT70c (stored crossings): the edge in hand, the trip's or its get-off's; whether the far stop has no way off left
+    // (the leg rides back), whether the bot took its place aboard (once per boarding), and whether the vessel's path
+    // finder refused the deck walk ahead of the docking (WT70d-b; once per boarding)
+    Crossing crossing;
+    bool farSpent{false};
     bool placed{false};
     bool aheadRefused{false};
-    std::uint32_t posedMs{0};
     // WT70d-b: the bot's followers were woken as this transport leg started (once per leg; StartLeg resets it)
     bool followersWoken{false};
     // PA170 (design case 3 rule 2): the bot lets the car at the dock go for its followers (carHeld), or let one go and
     // boards the next whatever happens (carLetGo). StartLeg resets both
     bool carHeld{false};
     bool carLetGo{false};
-    // WT70c round 2: when the last scan was taken; the tracked crossing (issued at crossMs, 0: none; its event amount)
-    // and its end without success, whose verdict waits for the next scan (cancelled: the vessel still at the pose
-    // spends the row, gone it was cut); the from-stop's leaving rows spent on the way back (Boarding::Back); whether
-    // attempt was noted (once per leg); and the leg's combat ms when the bot boarded (a fight aboard is what came
-    // after)
+    // When the last scan was taken; whether attempt was noted (once per leg); and the leg's combat ms when the bot
+    // boarded (a fight aboard is what came after)
     std::uint32_t sightMs{0};
-    std::uint32_t crossMs{0};
-    std::uint32_t crossAmount{0};
-    bool cancelled{false};
-    std::uint8_t backSpent{0};
     bool attempted{false};
     std::uint32_t boardCombatMs{0};
     std::vector<TransportNote> transportNotes;

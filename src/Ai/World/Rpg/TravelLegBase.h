@@ -103,6 +103,7 @@ struct Observation
     // aboard, the bot's own offset in the vessel's frame (the deck walk's reach test)
     TravelCrossing::Stop const* boardAt{nullptr};
     TravelCrossing::Stop const* leaveAt{nullptr};
+    std::uint32_t leaveIndex{TravelCrossing::NO_STOP};  // the get-off: leaveAt's index
     TravelLifecycle::Point offset;
 };
 

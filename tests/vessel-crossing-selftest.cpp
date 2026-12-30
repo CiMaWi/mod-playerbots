@@ -4,19 +4,19 @@
  * or (at your option) any later version.
  */
 
-// The crossing in hand (TravelLegs::StepCrossing, src/Ai/World/Rpg/VesselRules.h) against the three rules it is to
-// replace: StepTransport, StepOffFirst and FollowStep.
+// The crossing in hand (TravelLegs::StepCrossing, src/Ai/World/Rpg/VesselRules.h): its answers one by one, and against
+// the rule it is to replace, FollowStep. The trip and its get-off ask it already: travel-legs-selftest.cpp drives them.
 //
-// The invariant of the comparison: a random docking is driven by the rules in use; beside them runs the same owner
+// The invariant of the comparison: a random docking is driven by the rules in use; beside them runs the same follower
 // asking StepCrossing (VesselCrossingOwners.h), which sees the same and is told the same (step issued, path refused,
-// walk ended), and keeps its own record. On every turn the two say the same act with the same target or row, write the
-// same event words with the same amounts, and hold the same state. A turn on which they do not is a difference: it is
-// counted by its kind and ends that docking. Only the named kinds below (Kind) may occur.
+// walk ended), and keeps its own record. On every turn the two say the same act with the same row, write the same event
+// words with the same amounts, and hold the same state. A turn on which they do not is a difference: it is counted by
+// its kind and ends that docking. Only the named kinds below (Kind) may occur.
 //
-// The dockings: ships with a window, looping cars with one, cars without; bots that come early, late or with little
-// of the stand left; rows whose dock point, deck path or step fails, or whose step never reports; vessels that leave
-// under a step; slow looks; a follower whose master sails without it, comes back or gets off elsewhere. Then the wrong
-// rules (CrossMutant), one at a time: the comparison finds each.
+// The dockings: ships with a window, looping cars with one, cars without; followers that come early, late or with
+// little of the stand left; rows whose dock point, deck path or step fails, or whose step never reports; vessels that
+// leave under a step; a master that sails without the bot, comes back or gets off elsewhere. Then the wrong rules
+// (CrossMutant), one at a time: the single answers or the comparison find each.
 
 #define CROSSING_MUTANTS
 
@@ -46,10 +46,12 @@ using Offset = TravelLifecycle::Point;
 int passed = 0;
 int failed = 0;
 
+bool quiet = false;
+
 void Check(bool condition, std::string const& name)
 {
     ++(condition ? passed : failed);
-    if (!condition)
+    if (!condition && !quiet)
         std::printf("FAIL: %s\n", name.c_str());
 }
 
@@ -62,11 +64,9 @@ constexpr float APART = 400.0f;
 // The kinds a difference may have; in each the rule in use reads the vessel wrongly
 enum class Kind : std::uint8_t
 {
-    // A failed step's verdict. Follower: the stop its leader waits at counts as the vessel standing there. Get-off: the
-    // vessel already stands at its next stop, and that stop's row is blamed (or no word is written, where it has none).
-    // The new one says cut off, the row stays
+    // A failed step's verdict: the stop its leader waits at counts as the vessel standing there. The new one says cut
+    // off, the row stays
     PosedStepCut,
-    JudgedAtNextStop,
     // The stand test: a follower on its way to a leader's stop counts a car without a window as standing there from
     // before it came, and steps on at its first look. The new one waits for the second
     CarNotSeenYet,
@@ -362,30 +362,6 @@ bool CutNotFailed(std::string const& old, std::string const& fresh)
     return old.find("cross_failed") != std::string::npos && fresh.find("cross_cut") != std::string::npos;
 }
 
-Observation SeenBy(Random& random, Vessel const& vessel, Bot& bot, std::uint32_t now, std::uint32_t& scanMs,
-                   std::uint32_t paceMs)
-{
-    Observation seen;
-    seen.nowMs = now;
-    seen.membershipAvailable = !random.Chance(1);
-    bot.Walk(now);
-    if (seen.membershipAvailable)
-        seen.passengerOutcome = bot.Settle(random, vessel, now);
-    seen.bot = bot.Where(vessel, now);
-    if (bot.aboard)
-    {
-        seen.aboard = ENTRY;
-        seen.aboardGuid = VESSEL;
-        seen.offset = bot.offset;
-    }
-    if (seen.passengerOutcome || now - scanMs >= paceMs)
-    {
-        scanMs = now;
-        seen.transport = vessel.See(now, seen.bot.mapId);
-    }
-    return seen;
-}
-
 std::uint32_t LateStart(Random& random, Vessel& vessel, std::uint32_t now)
 {
     // A third of the bots come while the vessel stands with little of its stand left
@@ -393,206 +369,6 @@ std::uint32_t LateStart(Random& random, Vessel& vessel, std::uint32_t now)
         vessel.phase =
             (vessel.stands[0] - random.Whole(0, 4000) + 4 * vessel.periodMs - now % vessel.periodMs) % vessel.periodMs;
     return now;
-}
-
-void RunTrip(unsigned seed)
-{
-    Random random{std::mt19937(seed)};
-    Vessel vessel = MakeVessel(random, false);
-    std::uint32_t now = LateStart(random, vessel, random.Whole(2000, 900000));
-    Trip old;
-    TravelRoute::Leg leg;
-    leg.type = TravelRoute::LegType::Transport;
-    leg.object = ENTRY;
-    leg.periodMs = vessel.periodMs;
-    leg.from = {vessel.stops[0].mapId, vessel.stops[0].x - 15.0f, 0.0f, 0.0f};
-    leg.to = {vessel.stops[1].mapId, vessel.stops[1].x - 15.0f, 0.0f, 0.0f};
-    old.legs = {leg};
-    old.legStartMs = old.waitSinceMs = old.stateMs = now;
-    old.record = {};
-    TripOwner fresh;
-    fresh.trip = old;
-    fresh.from = FROM;
-    fresh.to = TO;
-    Bot bot;
-    Row const& first = vessel.stops[0].board[0];
-    bot.at = {vessel.stops[0].mapId, first.dock.x - random.Real(0.0f, 40.0f), first.dock.y, first.dock.z};
-    std::uint32_t scanMs = 0;
-    std::uint32_t const paceMs = random.Chance(70) ? TravelLegs::TRANSPORT_SCAN_MS : TravelLegs::TRANSPORT_SLOW_SCAN_MS;
-    int const tick = random.Whole(40, 300);
-    std::uint32_t shortMs = 0;
-    std::size_t noted = 0;
-    for (;;)
-    {
-        now += random.Chance(2) ? random.Whole(500, 3000) : random.Whole(tick / 2, tick * 3 / 2);
-        ++turns;
-        Observation seen = SeenBy(random, vessel, bot, now, scanMs, paceMs);
-        seen.boardAt = &vessel.stops[0];
-        seen.leaveAt = &vessel.stops[1];
-        seen.followersAtDock = !random.Chance(5);
-        // A step fight now and then
-        if (old.passengerGuid && random.Chance(1))
-            old.record.combatMs = fresh.trip.record.combatMs += random.Whole(500, 5000);
-        Decision const was = StepTransport(old, seen);
-        Decision const is = fresh.Step(seen);
-        if (bot.step && !old.crossMs)
-            bot.step.reset();
-        // The glue: one act, told to both
-        bool const free = !bot.step && random.Chance(90);
-        auto const refuse = [&]
-        {
-            RowRefused(old, seen);
-            fresh.Refused(seen);
-        };
-        bool const same = was.act == is.act && was.reason == is.reason && was.target.mapId == is.target.mapId &&
-                          TravelRoute::Distance(was.target, is.target) < 0.01f;
-        if (same)
-        {
-            TravelLegs::RowRef const ref = RowNow(old, seen);
-            Row const* const row = ref.Get();
-            std::uint32_t const stop = ref.stop == seen.boardAt ? FROM : TO;
-            switch (was.act)
-            {
-                case Act::Walk:
-                {
-                    if (bot.move || !row)
-                        break;
-                    Fault const fault = vessel.board[0][row->seq];
-                    Point const dock{ref.stop->mapId, row->dock.x, row->dock.y, row->dock.z};
-                    if (fault != Fault::PointRefused && fault != Fault::PointShort)
-                    {
-                        bot.GoTo(dock, now);
-                        break;
-                    }
-                    if (!shortMs)
-                        shortMs = now;
-                    if (now - shortMs > 3000)
-                    {
-                        shortMs = 0;
-                        refuse();
-                    }
-                    break;
-                }
-                case Act::Board:
-                case Act::Disembark:
-                    if (free && row && !old.crossMs && !bot.move && vessel.Docked(now) == stop)
-                    {
-                        bot.Begin(random, vessel, stop, was.act == Act::Board, *row, now);
-                        CrossIssued(old, seen);
-                        fresh.Begun(seen);
-                    }
-                    break;
-                case Act::Deck:
-                    if (!free || !row || bot.move)
-                        break;
-                    if (vessel.leave[stop][row->seq] == Fault::PointRefused)
-                        refuse();
-                    else
-                        bot.GoOnDeck({row->deck.x, row->deck.y, row->deck.z}, now);
-                    break;
-                case Act::Stand:
-                    if (free)
-                    {
-                        bool const taken = random.Chance(70);
-                        if (taken)
-                            bot.GoOnDeck({random.Real(-12.0f, 0.0f), random.Real(-6.0f, 6.0f), 1.0f}, now);
-                        NotePlace(old, taken);
-                        NotePlace(fresh.trip, taken);
-                    }
-                    break;
-                default:
-                    break;
-            }
-        }
-        std::string const oldWords = Notes(old.transportNotes, noted);
-        std::string const newWords = Notes(fresh.trip.transportNotes, noted);
-        bool const held = old.boarding == fresh.trip.boarding && old.passengerGuid == fresh.trip.passengerGuid &&
-                          old.placed == fresh.trip.placed && old.aheadRefused == fresh.trip.aheadRefused &&
-                          old.departed == fresh.trip.departed && old.carHeld == fresh.trip.carHeld &&
-                          (old.crossMs != 0) == (fresh.crossing.begunMs != 0) && old.cancelled == fresh.crossing.ended;
-        if (!same || !held || oldWords != newWords)
-        {
-            Differ(Kind::Unnamed, seed, "trip", now,
-                   std::string(TravelLegs::ActWord(was.act)) + " " + std::to_string(static_cast<int>(old.boarding)) +
-                       " " + oldWords,
-                   std::string(TravelLegs::ActWord(is.act)) + " " +
-                       std::to_string(static_cast<int>(fresh.trip.boarding)) + " " + newWords);
-            break;
-        }
-        noted = old.transportNotes.size();
-        if (was.act == Act::Done || was.act == Act::Fail)
-            break;
-    }
-    Count("trip", old.transportNotes);
-}
-
-void RunGetOff(unsigned seed)
-{
-    Random random{std::mt19937(seed)};
-    Vessel const vessel = MakeVessel(random, random.Chance(30));
-    std::uint32_t now = random.Whole(2000, 900000);
-    Trip old;
-    // Twice a period on some vessels, so that one stop comes round again
-    BeginOffFirst(old, ENTRY, VESSEL, vessel.periodMs * random.Whole(1, 3), now);
-    GetOffOwner fresh;
-    fresh.trip = old;
-    Bot bot;
-    bot.aboard = true;
-    bot.offset = {random.Real(-10.0f, 0.0f), random.Real(-12.0f, 3.0f), 1.0f};
-    std::uint32_t scanMs = 0;
-    int const tick = random.Whole(40, 400);
-    std::size_t noted = 0;
-    for (;;)
-    {
-        now += random.Chance(2) ? random.Whole(500, 3000) : random.Whole(tick / 2, tick * 3 / 2);
-        ++turns;
-        Observation seen = SeenBy(random, vessel, bot, now, scanMs, TravelLegs::TRANSPORT_SCAN_MS);
-        std::uint32_t const docked = bot.aboard ? vessel.Docked(now) : NO_STOP;
-        seen.leaveAt = vessel.Record(docked);
-        bool const elsewhere =
-            (old.crossMs || old.cancelled) && seen.leaveAt && seen.leaveAt->stop != old.offFirst.stop;
-        OffStep const was = StepOffFirst(old, seen);
-        OffStep const is = fresh.Step(seen, docked);
-        if (bot.step && !old.crossMs)
-            bot.step.reset();
-        bool const free = !bot.step && random.Chance(90);
-        if (was == is && free && !bot.move && (was == OffStep::Deck || was == OffStep::Disembark))
-        {
-            Row const* const row = RowNow(old, seen).Get();
-            if (row && was == OffStep::Disembark && !old.crossMs)
-            {
-                bot.Begin(random, vessel, docked, false, *row, now);
-                CrossIssued(old, seen);
-                fresh.Begun(seen);
-            }
-            else if (row && was == OffStep::Deck && vessel.leave[docked][row->seq] == Fault::PointRefused)
-            {
-                RowRefused(old, seen);
-                fresh.Refused(seen);
-            }
-            else if (row && was == OffStep::Deck)
-                bot.GoOnDeck({row->deck.x, row->deck.y, row->deck.z}, now);
-        }
-        std::string const oldWords = Notes(old.transportNotes, noted);
-        std::string const newWords = Notes(fresh.trip.transportNotes, noted);
-        TravelLegs::OffFirst const& a = old.offFirst;
-        TravelLegs::OffFirst const& b = fresh.trip.offFirst;
-        bool const held = a.boxed == b.boxed && a.crossed == b.crossed && a.sinceMs == b.sinceMs &&
-                          a.gaveUp == b.gaveUp && (old.crossMs != 0) == (fresh.crossing.begunMs != 0) &&
-                          old.cancelled == fresh.crossing.ended;
-        if (was != is || !held || oldWords != newWords)
-        {
-            Differ(
-                elsewhere && newWords.find("cross_cut") != std::string::npos ? Kind::JudgedAtNextStop : Kind::Unnamed,
-                seed, "get-off", now, std::to_string(static_cast<int>(was)) + " " + oldWords,
-                std::to_string(static_cast<int>(is)) + " " + newWords);
-            break;
-        }
-        noted = old.transportNotes.size();
-        if (was == OffStep::Off || was == OffStep::Lost || was == OffStep::GiveUp)
-            break;
-    }
-    Count("get-off", old.transportNotes);
 }
 
 // The leader: a bot on a transport leg from the first stop to the second, or a player
@@ -864,11 +640,7 @@ long Compare(unsigned first, unsigned count)
 {
     differences.clear();
     for (unsigned seed = first; seed < first + count; ++seed)
-    {
-        RunTrip(seed);
-        RunGetOff(seed);
         RunFollower(seed);
-    }
     return differences[Kind::Unnamed];
 }
 
@@ -970,6 +742,20 @@ void Direct()
     Check(step().word == CrossWord::None, "no edge, no step: nothing");
 }
 
+// The checks of Direct() that fail under the wrong rule set now
+int WrongAnswers()
+{
+    int const passedBefore = passed;
+    int const failedBefore = failed;
+    quiet = true;
+    Direct();
+    quiet = false;
+    int const wrong = failed - failedBefore;
+    passed = passedBefore;
+    failed = failedBefore;
+    return wrong;
+}
+
 constexpr char const* MUTANTS[] = {"no slack for the step",
                                    "the stop's pose is enough",
                                    "a car stands at the first look",
@@ -995,29 +781,26 @@ int main(int argc, char** argv)
     loud = true;
     long const unnamed = Compare(1, count);
     loud = false;
-    std::printf("%u dockings of each owner, %ld turns\n", count, turns);
+    std::printf("%u dockings, %ld turns\n", count, turns);
     for (auto const& [word, times] : seenWords)
         std::printf("  %-32s %ld\n", word.c_str(), times);
     std::printf(
-        "differences: a follower's cut step taken for a failed row %ld, a get-off's %ld, a car taken for "
-        "standing at a follower's first look %ld, unnamed %ld\n",
-        differences[Kind::PosedStepCut], differences[Kind::JudgedAtNextStop], differences[Kind::CarNotSeenYet],
-        unnamed);
+        "differences: a cut step taken for a failed row %ld, a car taken for standing at a first look %ld, "
+        "unnamed %ld\n",
+        differences[Kind::PosedStepCut], differences[Kind::CarNotSeenYet], unnamed);
     Check(unnamed == 0, "no difference without a name");
-    for (char const* const word :
-         {"trip crossed", "trip cross_failed", "trip cross_cut", "trip missed", "trip stuck_aboard", "trip no_exit",
-          "trip back", "trip let_go", "get-off crossed", "get-off cross_failed", "get-off cross_cut",
-          "get-off stuck_aboard", "follower crossed", "follower cross_failed", "follower cross_cut",
-          "follower follow_timeout", "follower turns owing a ride"})
+    for (char const* const word : {"follower crossed", "follower cross_failed", "follower cross_cut",
+                                   "follower follow_timeout", "follower turns owing a ride"})
         Check(seenWords[word] >= 20, std::string("the dockings hold enough of: ") + word);
 
     int missed = 0;
     for (std::size_t m = 0; m < std::size(MUTANTS); ++m)
     {
         TravelLegs::crossMutant = static_cast<CrossMutant>(m + 1);
+        int const answers = WrongAnswers();
         long const found = Compare(1, count / 4);
-        std::printf("mutant \"%s\": %ld\n", MUTANTS[m], found);
-        missed += found == 0;
+        std::printf("mutant \"%s\": %d answers, %ld dockings\n", MUTANTS[m], answers, found);
+        missed += !answers && !found;
     }
     TravelLegs::crossMutant = CrossMutant::None;
     std::printf("mutants missed: %d\n", missed);

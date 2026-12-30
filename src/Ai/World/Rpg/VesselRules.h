@@ -121,7 +121,7 @@ inline std::uint32_t TransportRideMs(Trip const& trip, Leg const& leg)
 // - a ship or zeppelin is inside the stop's window of its period: the time left there decides whether a crossing may
 //   still start;
 // - a car without a window (one that waits for a state change) was at that pose on the scan before as well
-//   (Trip::posedMs); a looping car has its window from the load, as a ship has.
+//   (Crossing::standsMs); a looping car has its window from the load, as a ship has.
 inline TravelLifecycle::DockPose PoseOf(TravelCrossing::Stop const& stop) { return {{stop.x, stop.y, stop.z}, stop.o}; }
 
 inline TravelLifecycle::DockPose PoseOf(TransportSight const& sight)
@@ -134,31 +134,23 @@ inline bool PosedAt(TransportSight const& sight, TravelCrossing::Stop const& sto
     return sight.found && sight.at.mapId == stop.mapId && TravelLifecycle::SameDock(PoseOf(stop), PoseOf(sight));
 }
 
-// A scan (once a TRANSPORT_SCAN_MS; between scans the trip keeps the last one): the vessel's pose and period, when it
-// was taken, and since which scan the vessel has kept the pose of one of the observation's stops (posedMs; 0: it is at
-// neither)
-inline void NoteScan(Trip& trip, Observation const& seen)
+// A scan (once a TRANSPORT_SCAN_MS; between scans the trip keeps the last one): the vessel's pose and period, and when
+// it was taken. True: the vessel is not where the scan before saw it
+inline bool NoteScan(Trip& trip, Observation const& seen)
 {
     TransportSight const& sight = seen.transport;
-    bool const posed =
-        (seen.boardAt && PosedAt(sight, *seen.boardAt)) || (seen.leaveAt && PosedAt(sight, *seen.leaveAt));
-    bool const unmoved = trip.sight.found && trip.sight.guid == sight.guid && trip.sight.at.mapId == sight.at.mapId &&
-                         TravelLifecycle::SameDock(PoseOf(trip.sight), PoseOf(sight));
-    std::uint32_t const scanMs = std::max<std::uint32_t>(seen.nowMs, 1);
-    if (!posed)
-        trip.posedMs = 0;
-    else if (!trip.posedMs || !unmoved)
-        trip.posedMs = scanMs;
+    TransportSight const& last = trip.sight;
+    bool const moved = !last.found || last.guid != sight.guid || last.at.mapId != sight.at.mapId ||
+                       !TravelLifecycle::SameDock(PoseOf(last), PoseOf(sight));
     if (sight.periodMs)
         trip.periodMs = sight.periodMs;
     trip.sight = sight;
-    trip.sightMs = scanMs;
+    trip.sightMs = std::max<std::uint32_t>(seen.nowMs, 1);
+    return moved;
 }
 
-// The ms the vessel still stands at the stop, by the last scan and the time since: negative when it does not stand
-// there (not at the pose; a ship at the pose outside the stop's window is under way; a car seen there by one scan
-// only), NO_DEADLINE for a car that stands (it has no window). A window may wrap its period's end
-// The ms of a stop's window left at progressMs of the vessel's period; negative outside the window
+// The ms of a stop's window left at progressMs of the vessel's period; negative outside the
+// window, which may wrap its period's end
 inline std::int64_t WindowLeftMs(TravelCrossing::Stop const& stop, std::uint32_t progressMs)
 {
     std::uint32_t const period = stop.periodMs;
@@ -166,22 +158,6 @@ inline std::int64_t WindowLeftMs(TravelCrossing::Stop const& stop, std::uint32_t
     std::uint32_t const length = (stop.departMs % period + period - arrive) % period;
     std::uint32_t const in = (progressMs % period + period - arrive) % period;
     return in > length ? -1 : static_cast<std::int64_t>(length - in);
-}
-
-inline std::int64_t StandLeftMs(Trip const& trip, TravelCrossing::Stop const& stop, std::uint32_t nowMs)
-{
-    if (!PosedAt(trip.sight, stop))
-        return -1;
-    if (!stop.hasWindow || !stop.periodMs)
-        return trip.posedMs && trip.sightMs != trip.posedMs ? NO_DEADLINE : -1;
-    std::int64_t const left = WindowLeftMs(stop, trip.sight.progressMs);
-    return left < 0 ? -1 : left - static_cast<std::int64_t>(nowMs - trip.sightMs);
-}
-
-// The last scan saw the vessel standing at the stop (whatever time has passed since)
-inline bool Stood(Trip const& trip, TravelCrossing::Stop const& stop)
-{
-    return StandLeftMs(trip, stop, trip.sightMs) >= 0;
 }
 
 // Milliseconds until the vessel docks at the stop, by the stop's window and the vessel's place in its period now: 0
@@ -230,13 +206,300 @@ inline DeckLead DeckLeadOf(std::int64_t docksInMs, TravelLifecycle::Point const&
     return OffsetYards(offset, row.deck) > DECK_REACH_YARDS ? DeckLead::Walk : DeckLead::OnPoint;
 }
 
-// A crossing starts only if the stop has the crossing's own time plus CROSS_SLACK_MS left
-inline bool HasTimeFor(Trip const& trip, TravelCrossing::Stop const& stop, TravelCrossing::Move const& move,
-                       std::uint32_t nowMs)
+// ---- The crossing in hand: one rule for a vessel's edge (consolidation 5, CN.110) ----
+// The trip, the get-off and the follower each say which stop, which direction and what comes next. StepCrossing says
+// what the bot does at that edge. The trip and the get-off ask it (StepTransport, StepOffFirst); the follower still has
+// rules of its own (FollowStep), which tests/vessel-crossing-selftest.cpp compares with it
+
+// One wrong rule at a time, for the selftest; the server builds with none
+enum class CrossMutant : std::uint8_t
 {
-    std::int64_t const needMs = static_cast<std::int64_t>(std::ceil(move.seconds * 1000.0f)) + CROSS_SLACK_MS;
-    return StandLeftMs(trip, stop, nowMs) >= needMs;
+    None,
+    NoSlack,
+    PoseIsEnough,
+    CarAtFirstLook,
+    CreepIgnored,
+    AgeIgnored,
+    OldLookJudges,
+    CutSpendsRow,
+    CutForgetsRow,
+    NoLongestStep,
+    SpentRowAgain,
+    RowsKeptAtNextStop,
+    DeckAtAnyTime,
+    DeckOnlyAtStop,
+    DockReachWide,
+    WalkedAgainForEver,
+    Count
+};
+
+#ifdef CROSSING_MUTANTS
+inline CrossMutant crossMutant = CrossMutant::None;
+inline bool Wrong(CrossMutant which) { return crossMutant == which; }
+#else
+constexpr bool Wrong(CrossMutant) { return false; }
+#endif
+
+// What the owner of a crossing asks, and what the bot sees
+struct CrossView
+{
+    std::uint32_t nowMs{0};
+    CrossFor who{CrossFor::Trip};
+    // The edge: the stop's record and its index. Null: none now, a step that began is only seen to its end
+    TravelCrossing::Stop const* stop{nullptr};
+    std::uint32_t stopIndex{TravelCrossing::NO_STOP};
+    TravelCrossing::Direction direction{TravelCrossing::Direction::Board};
+    // The last look at the vessel: when, whether it is new with this view, the stop whose pose the vessel had (NO_STOP:
+    // none), whether it had moved since the look before, and its place in its period then
+    std::uint32_t lookMs{0};
+    bool looked{false};
+    std::uint32_t at{TravelCrossing::NO_STOP};
+    bool moved{false};
+    bool found{false};
+    std::uint32_t progressMs{0};
+    TravelRoute::Point bot;
+    TravelLifecycle::Point offset;  // aboard
+    // The passenger check's verdict on the step, where the owner takes it for this vessel
+    std::optional<TravelLifecycle::Outcome> outcome;
+    // Aboard the bot walks to its row while the vessel stands, and from this long before it docks. -1: not before;
+    // NO_DEADLINE: at any time
+    std::int64_t leadMs{-1};
+};
+
+enum class CrossWord : std::uint8_t
+{
+    None,      // no edge asked, and no step under way
+    Walk,      // to the row's dock point
+    Deck,      // on the deck to the row's deck point
+    Wait,      // for the vessel, or (Crossing::ended) for the look that judges the step
+    Cross,     // now, by the row (CrossBegun once it is issued)
+    UnderWay,  // the step runs
+    Across,
+    CutOff,  // the vessel left during the step; the row stays
+    NoRow    // every row of the edge is spent, or it has none
+};
+
+struct CrossAnswer
+{
+    CrossWord word{CrossWord::None};
+    TravelCrossing::Row const* row{nullptr};  // Walk, Deck, Wait, Cross
+    TravelCrossing::Move move;                // Cross: as the stand test timed it
+    bool stands{false};                       // the last look saw the vessel stand at the stop
+};
+
+// The bot turns to an edge: another one than before has every row, and nothing was seen there yet
+inline void TurnTo(Crossing& crossing, CrossFor who, std::uint32_t stopIndex, TravelCrossing::Direction direction)
+{
+    if (crossing.who == who && crossing.stop == stopIndex && crossing.direction == direction)
+        return;
+    std::uint8_t const row = Wrong(CrossMutant::RowsKeptAtNextStop) ? crossing.row : 0;
+    crossing = {};
+    crossing.who = who;
+    crossing.stop = stopIndex;
+    crossing.direction = direction;
+    crossing.row = row;
 }
+
+// A look at the vessel, also on a turn on which the owner asks nothing else
+inline void SeeVessel(Crossing& crossing, CrossView const& view)
+{
+    if (view.stop && !crossing.begunMs && !crossing.ended)
+        TurnTo(crossing, view.who, view.stopIndex, view.direction);
+    if (!view.looked)
+        return;
+    if (crossing.stop == TravelCrossing::NO_STOP || view.at != crossing.stop)
+        crossing.standsMs = 0;
+    else if (!crossing.standsMs || (view.moved && !Wrong(CrossMutant::CreepIgnored)))
+        crossing.standsMs = std::max<std::uint32_t>(view.lookMs, 1);
+}
+
+// The ms the vessel still stood at the edge's stop at the last look, negative when it did not: a stop's window says it;
+// a car without one stands once two looks TRANSPORT_SCAN_MS apart saw it there, and then for NO_DEADLINE
+inline std::int64_t StoodMs(Crossing const& crossing, CrossView const& view, TravelCrossing::Stop const& stop)
+{
+    if (crossing.stop == TravelCrossing::NO_STOP || view.at != crossing.stop)
+        return -1;
+    if (Wrong(CrossMutant::PoseIsEnough))
+        return NO_DEADLINE;
+    if (stop.hasWindow && stop.periodMs)
+        return WindowLeftMs(stop, view.progressMs);
+    bool const twice = crossing.standsMs && view.lookMs - crossing.standsMs >= TRANSPORT_SCAN_MS;
+    return twice || (crossing.standsMs && Wrong(CrossMutant::CarAtFirstLook)) ? NO_DEADLINE : -1;
+}
+
+// The row in use failed: cross_failed with its amount, and the next one is taken
+inline void SpendCrossRow(Crossing& crossing, std::uint32_t entry, std::uint32_t amount,
+                          std::vector<TransportNote>& notes)
+{
+    notes.push_back({TransportEvent::CrossFailed, entry, amount});
+    if (!Wrong(CrossMutant::SpentRowAgain))
+        ++crossing.row;
+    crossing.walkYards = 0.0f;
+    crossing.walkLaunch = 0;
+}
+
+inline TravelCrossing::Row const* CrossRow(Crossing const& crossing, TravelCrossing::Stop const& stop)
+{
+    std::span<TravelCrossing::Row const> const rows = stop.Rows(crossing.direction);
+    return crossing.row < rows.size() ? &rows[crossing.row] : nullptr;
+}
+
+// One turn at a vessel's edge. A step that began is seen to its end first, on the edge it began at: across; or it
+// ended without success (cancelled, or CROSS_MAX_MS passed), and a look taken since then says whether the row failed
+// (the vessel stands: the row is spent) or the vessel left under it (cut off: the row stays). Then the edge the owner
+// asks: to the row's point, and across once the vessel stands long enough for the row's move and CROSS_SLACK_MS
+inline CrossAnswer StepCrossing(Crossing& crossing, CrossView const& view, std::vector<TransportNote>& notes)
+{
+    using TravelCrossing::Direction;
+    using TravelLifecycle::Outcome;
+    CrossAnswer answer;
+    if (crossing.begunMs)
+    {
+        if (view.outcome == Outcome::Boarded || view.outcome == Outcome::Exited)
+        {
+            notes.push_back({TransportEvent::Crossed, crossing.entry, crossing.amount});
+            crossing = {};
+            answer.word = CrossWord::Across;
+            return answer;
+        }
+        bool const failed = view.outcome == Outcome::Cancelled || view.outcome == Outcome::Lost;
+        bool const longest = view.nowMs - crossing.begunMs >= CROSS_MAX_MS && !Wrong(CrossMutant::NoLongestStep);
+        if (!failed && !longest)
+        {
+            SeeVessel(crossing, view);
+            answer.word = CrossWord::UnderWay;
+            return answer;
+        }
+        crossing.begunMs = 0;
+        crossing.ended = true;
+    }
+    if (crossing.ended)
+    {
+        if (!view.looked && !Wrong(CrossMutant::OldLookJudges))
+        {
+            answer.word = CrossWord::Wait;
+            return answer;
+        }
+        crossing.ended = false;
+        if (view.at == crossing.stop || Wrong(CrossMutant::CutSpendsRow))
+            SpendCrossRow(crossing, crossing.entry, crossing.amount, notes);
+        else
+        {
+            notes.push_back({TransportEvent::CrossCut, crossing.entry, crossing.amount});
+            if (Wrong(CrossMutant::CutForgetsRow))
+                crossing.row = 0;
+            SeeVessel(crossing, view);
+            answer.word = CrossWord::CutOff;
+            return answer;
+        }
+    }
+    SeeVessel(crossing, view);
+    if (!view.stop)
+        return answer;
+    TravelCrossing::Stop const& stop = *view.stop;
+    std::int64_t const stoodMs = StoodMs(crossing, view, stop);
+    std::uint32_t const ageMs = Wrong(CrossMutant::AgeIgnored) ? 0 : view.nowMs - view.lookMs;
+    answer.stands = stoodMs >= 0;
+    answer.row = CrossRow(crossing, stop);
+    if (!answer.row)
+    {
+        answer.word = CrossWord::NoRow;
+        return answer;
+    }
+    float startYards = 0.0f;
+    if (view.direction == Direction::Board)
+    {
+        TravelRoute::Point const dock{stop.mapId, answer.row->dock.x, answer.row->dock.y, answer.row->dock.z};
+        float const reach = Wrong(CrossMutant::DockReachWide) ? 2.0f * DOCK_REACH_YARDS : DOCK_REACH_YARDS;
+        startYards = view.bot.mapId == dock.mapId ? TravelRoute::Distance(view.bot, dock) : reach + 1.0f;
+        if (startYards > reach)
+        {
+            answer.word = CrossWord::Walk;
+            return answer;
+        }
+    }
+    else
+    {
+        startYards = OffsetYards(view.offset, answer.row->deck);
+        if (startYards > DECK_REACH_YARDS)
+        {
+            std::uint32_t const period = std::max<std::uint32_t>(stop.periodMs, 1);
+            std::int64_t const docksInMs =
+                view.found ? DocksInMs(stop, view.progressMs % period + ageMs % period) : NO_DEADLINE;
+            bool const early = docksInMs <= view.leadMs && !Wrong(CrossMutant::DeckOnlyAtStop);
+            answer.word =
+                answer.stands || early || Wrong(CrossMutant::DeckAtAnyTime) ? CrossWord::Deck : CrossWord::Wait;
+            return answer;
+        }
+    }
+    answer.move = TravelCrossing::MoveOf(*answer.row, view.direction, startYards);
+    std::int64_t const needMs = static_cast<std::int64_t>(std::ceil(answer.move.seconds * 1000.0f)) +
+                                (Wrong(CrossMutant::NoSlack) ? 0 : CROSS_SLACK_MS);
+    answer.word = answer.stands && stoodMs - ageMs >= needMs ? CrossWord::Cross : CrossWord::Wait;
+    return answer;
+}
+
+// The owner's glue launched the step by the row in use: `cross`, seen to its end from here
+inline void CrossBegun(Crossing& crossing, TravelCrossing::Stop const& stop, std::uint32_t nowMs,
+                       std::vector<TransportNote>& notes)
+{
+    TravelCrossing::Row const* const row = CrossRow(crossing, stop);
+    if (!row)
+        return;
+    crossing.begunMs = std::max<std::uint32_t>(nowMs, 1);
+    crossing.entry = stop.entry;
+    crossing.amount = TravelCrossing::EventAmount(stop.stop, crossing.direction, row->seq);
+    notes.push_back({TransportEvent::Cross, crossing.entry, crossing.amount});
+}
+
+// No way to the point of the row in use (the walk to its dock point given up, its deck path refused): the row is
+// spent. Not while a step is under way or judged. False: nothing was spent
+inline bool CrossRowRefused(Crossing& crossing, TravelCrossing::Stop const& stop, std::vector<TransportNote>& notes)
+{
+    TravelCrossing::Row const* const row = CrossRow(crossing, stop);
+    if (crossing.begunMs || crossing.ended || !row)
+        return false;
+    SpendCrossRow(crossing, stop.entry, TravelCrossing::EventAmount(stop.stop, crossing.direction, row->seq), notes);
+    return true;
+}
+
+// The walk to the dock point of the row in use was ordered from `yards` away
+inline void CrossWalkBegun(Crossing& crossing, float yards, std::uint32_t launch)
+{
+    crossing.walkYards = std::max(yards, 0.01f);
+    crossing.walkLaunch = launch;
+}
+
+// That walk ended `yards` short of the point. One that came at least DOCK_REACH_YARDS nearer is ordered again (true);
+// one that did not spends the row
+inline bool CrossWalkEnded(Crossing& crossing, TravelCrossing::Stop const& stop, float yards,
+                           std::vector<TransportNote>& notes)
+{
+    if (crossing.walkYards <= 0.0f || crossing.walkYards - yards >= DOCK_REACH_YARDS ||
+        Wrong(CrossMutant::WalkedAgainForEver))
+    {
+        crossing.walkYards = 0.0f;
+        crossing.walkLaunch = 0;
+        return true;
+    }
+    CrossRowRefused(crossing, stop, notes);
+    return false;
+}
+
+// The ms the vessel still stands at the stop of the trip's edge, by the last scan and the time since: negative when it
+// does not stand there, NO_DEADLINE for a car that stands. For the debug lines
+inline std::int64_t StandLeftMs(Trip const& trip, TravelCrossing::Stop const& stop, std::uint32_t nowMs)
+{
+    CrossView view;
+    view.lookMs = trip.sightMs;
+    view.at = PosedAt(trip.sight, stop) ? trip.crossing.stop : TravelCrossing::NO_STOP;
+    view.progressMs = trip.sight.progressMs;
+    std::int64_t const stoodMs = StoodMs(trip.crossing, view, stop);
+    return stoodMs < 0 || stoodMs == NO_DEADLINE ? stoodMs : stoodMs - static_cast<std::int64_t>(nowMs - trip.sightMs);
+}
+
+// A step of the trip or its get-off is under way, or ended without success and its verdict is pending
+inline bool CrossOpen(Trip const& trip) { return trip.crossing.begunMs || trip.crossing.ended; }
 
 // A follower at its master's vessel (WT70d, PLAN 3.21 (8)): the master stands on a vessel and the bot does not (Board),
 // or the other way (Leave). What the glue read this tick: the record of the stop the vessel stands at (StopStoodAt;
@@ -649,7 +912,7 @@ inline TravelCrossing::Stop const* PacedStop(Trip const& trip, TravelCrossing::S
         case Boarding::Board:
             return boardAt;
         case Boarding::Ride:
-            return !leaveAt || trip.leaveSpent >= leaveAt->leaveCount ? boardAt : leaveAt;
+            return !leaveAt || trip.farSpent ? boardAt : leaveAt;
         default:
             return nullptr;
     }
@@ -664,7 +927,7 @@ inline TravelCrossing::Stop const* PacedStop(Trip const& trip, TravelCrossing::S
 inline std::uint32_t ScanPaceMs(Trip const& trip, TravelCrossing::Stop const* boardAt,
                                 TravelCrossing::Stop const* leaveAt, std::uint32_t mapId, std::uint32_t nowMs)
 {
-    if (trip.offFirst.sinceMs || trip.crossMs || trip.cancelled)
+    if (trip.offFirst.sinceMs || CrossOpen(trip))
         return TRANSPORT_SCAN_MS;
     if (!PacesFollowers(trip))
         return TRANSPORT_SLOW_SCAN_MS;
@@ -704,7 +967,7 @@ inline std::uint32_t CheckPaceMs(Trip const& trip, TravelCrossing::Stop const* b
 {
     std::uint32_t const paceMs = ScanPaceMs(trip, boardAt, leaveAt, mapId, nowMs);
     TravelCrossing::Stop const* const needs = PacedStop(trip, boardAt, leaveAt);
-    if (paceMs != TRANSPORT_SCAN_MS || !needs || trip.offFirst.sinceMs || trip.crossMs || trip.cancelled)
+    if (paceMs != TRANSPORT_SCAN_MS || !needs || trip.offFirst.sinceMs || CrossOpen(trip))
         return paceMs;
     return AimedPaceMs(paceMs, DocksInMs(trip, *needs, nowMs), staggerMs);
 }
@@ -757,7 +1020,7 @@ inline void FollowWalkIssued(FollowCrossing& follow, float yards, std::uint32_t 
 // The follower's walk to the dock point ended short of it, the bot `yards` away, or was refused for lack of a path
 // (refused). A walk that brought the bot at least DOCK_REACH_YARDS nearer is walked again (true); one that did not,
 // or a refused one, gives the dock point up: the row is spent and the next row is walked to, as the leg's rider
-// spends a row whose dock point its mover gave up (DockPointGivenUp, RowRefused). No walk issued on this row: walk
+// spends a row whose dock point its mover gave up (DockPointGivenUp, NoWayToRow). No walk issued on this row: walk
 inline bool FollowWalkEnded(FollowCrossing& follow, TravelCrossing::Stop const& stop, float yards, bool refused,
                             std::vector<TransportNote>& notes)
 {
@@ -799,10 +1062,9 @@ inline void FollowRowRefused(FollowCrossing& follow, TravelCrossing::Stop const&
         FollowSpend(follow, stop.entry, TravelCrossing::EventAmount(stop.stop, direction, row->seq), notes);
 }
 
-// The stored row a transport leg (or the get-off) works with now: the from-stop's boarding row in use before the ride
-// (the rows before it are spent), the far stop's first unspent leaving row in Leave, the from-stop's in Back, and for
-// the get-off the first unspent leaving row of the stop the vessel stands at (Observation::leaveAt). The follower reads
-// its crossing's points from it; the rules name none
+// The stored row a transport leg (or the get-off) works with now: the crossing's row in use, at the leg's two stops or,
+// for the get-off, at the stop the vessel stands at (Observation::leaveAt). The follower reads its crossing's points
+// from it; the rules name none
 struct RowRef
 {
     TravelCrossing::Stop const* stop{nullptr};
@@ -828,100 +1090,69 @@ struct RowRef
     }
 };
 
-// Riding: the row the bot leaves by next, the far stop's while a leaving row is left there, else the from-stop's (the
-// way back); its Get() is null when none is left
-inline RowRef RideExitRow(Trip const& trip, Observation const& seen)
-{
-    using TravelCrossing::Direction;
-    if (seen.leaveAt && trip.leaveSpent < seen.leaveAt->leaveCount)
-        return {seen.leaveAt, Direction::Leave, trip.leaveSpent};
-    return {seen.boardAt, Direction::Leave, trip.backSpent};
-}
-
 inline RowRef RowNow(Trip const& trip, Observation const& seen)
 {
-    using TravelCrossing::Direction;
+    Crossing const& crossing = trip.crossing;
     if (trip.offFirst.sinceMs)
-        return {seen.leaveAt, Direction::Leave, trip.offFirst.spent};
-    switch (trip.boarding)
-    {
-        case Boarding::Ride:
-            return RideExitRow(trip, seen);
-        case Boarding::Leave:
-            return {seen.leaveAt, Direction::Leave, trip.leaveSpent};
-        case Boarding::Back:
-            return {seen.boardAt, Direction::Leave, trip.backSpent};
-        default:
-            return {seen.boardAt, Direction::Board, trip.row};
-    }
+        return {seen.leaveAt, crossing.direction, crossing.row};
+    if (crossing.stop == TravelCrossing::NO_STOP || trip.legIdx >= trip.legs.size())
+        return {};
+    bool const atFar = crossing.stop == trip.legs[trip.legIdx].crossTo;
+    return {atFar ? seen.leaveAt : seen.boardAt, crossing.direction, crossing.row};
 }
 
 // The follower issued the crossing by the current row (its one crossing function launched the spline): `cross`. The
 // move is tracked from here until its outcome, at most CROSS_MAX_MS
 inline void CrossIssued(Trip& trip, Observation const& seen)
 {
-    RowRef const ref = RowNow(trip, seen);
-    if (!ref.Get())
-        return;
-    trip.crossMs = std::max<std::uint32_t>(seen.nowMs, 1);
-    trip.crossAmount = ref.Amount();
-    trip.cancelled = false;
-    trip.transportNotes.push_back({TransportEvent::Cross, ref.stop->entry, trip.crossAmount});
+    if (TravelCrossing::Stop const* const stop = RowNow(trip, seen).stop)
+        CrossBegun(trip.crossing, *stop, seen.nowMs, trip.transportNotes);
 }
 
 // A crossing is tracked. The follower issues none meanwhile, and discards a move of its own that the rules no longer
 // track (CROSS_MAX_MS passed, the get-off began, the leg ended)
-inline bool CrossUnderWay(Trip const& trip) { return trip.crossMs != 0; }
+inline bool CrossUnderWay(Trip const& trip) { return trip.crossing.begunMs != 0; }
 
-// The current row is spent (WT.53: a row that failed is not tried again on the leg): cross_failed with its amount. A
-// boarding row: back to the approach, for the next row. The far stop's last leaving row: no_exit (the leg rides back,
-// Boarding::Back)
-inline void SpendRow(Trip& trip, Observation const& seen)
+// No leaving row is left at the far stop: `no_exit`, the leg rides back (Boarding::Back)
+inline void SpendFarStop(Trip& trip, std::uint32_t entry)
 {
-    RowRef const ref = RowNow(trip, seen);
-    bool const getOff = trip.offFirst.sinceMs != 0;
-    if (!ref.Get() || (!getOff && trip.boarding == Boarding::Ride))
-        return;
-    trip.transportNotes.push_back({TransportEvent::CrossFailed, ref.stop->entry, ref.Amount()});
-    if (getOff)
-    {
-        ++trip.offFirst.spent;
-        return;
-    }
-    switch (trip.boarding)
-    {
-        case Boarding::Leave:
-            if (++trip.leaveSpent >= ref.stop->leaveCount)
-                trip.transportNotes.push_back({TransportEvent::NoExit, ref.stop->entry, 0});
-            break;
-        case Boarding::Back:
-            ++trip.backSpent;
-            break;
-        default:
-            ++trip.row;
-            trip.boarding = Boarding::Approach;
-            trip.stateMs = seen.nowMs;
-            break;
-    }
+    trip.farSpent = true;
+    trip.transportNotes.push_back({TransportEvent::NoExit, entry, 0});
 }
 
 // The follower could not use the current row: the mover gave its dock point up (the approach), or the vessel's path
-// finder refused the deck path to its deck point (Leave, Back, the get-off). The row is spent; the next step takes the
-// next one or ends as the state table says. Not while a crossing is tracked (its outcome decides)
-inline void RowRefused(Trip& trip, Observation const& seen)
+// finder refused the deck path to its deck point (Leave, Back, the get-off). The row is spent (WT.53: not tried again
+// on the leg; the get-off's until the next stop); the next step takes the next one or ends as the state table says.
+// Not while a crossing is tracked (its outcome decides)
+inline void NoWayToRow(Trip& trip, Observation const& seen)
 {
-    if (trip.crossMs || trip.cancelled)
+    bool const getOff = trip.offFirst.sinceMs != 0;
+    if (!getOff && trip.boarding == Boarding::Ride)
+    {
+        // The walk ahead of the docking: not asked again on this ride; at the stop the row is tried as ever
+        if (!CrossOpen(trip))
+            trip.aheadRefused = true;
         return;
-    RowRef const ref = RowNow(trip, seen);
-    // The walk ahead of the docking (riding): not asked again on this ride; at the stop the row is tried as ever
-    if (trip.boarding == Boarding::Ride && !trip.offFirst.sinceMs)
-        trip.aheadRefused = true;
-    else
-        SpendRow(trip, seen);
-    // PA76: a get-off's stop whose rows were all refused so (OffFirst::boxed)
-    OffFirst& off = trip.offFirst;
-    if (off.sinceMs && ref.Get() && ++off.refused >= ref.stop->leaveCount)
-        ++off.boxed;
+    }
+    TravelCrossing::Stop const* const stop = RowNow(trip, seen).stop;
+    if (!stop || !CrossRowRefused(trip.crossing, *stop, trip.transportNotes))
+        return;
+    if (getOff)
+    {
+        // PA76: a get-off's stop whose rows were all refused so (OffFirst::boxed)
+        if (++trip.offFirst.refused >= stop->leaveCount)
+            ++trip.offFirst.boxed;
+    }
+    else if (trip.boarding == Boarding::Leave)
+    {
+        if (trip.crossing.row >= stop->leaveCount)
+            SpendFarStop(trip, stop->entry);
+    }
+    else if (trip.boarding != Boarding::Back)
+    {
+        trip.boarding = Boarding::Approach;
+        trip.stateMs = seen.nowMs;
+    }
 }
 
 // The follower's one try for a place aboard (Act::Stand): taken (a complete deck path to the drawn deck point), or the
@@ -934,42 +1165,19 @@ inline void NotePlace(Trip& trip, bool taken)
     trip.transportNotes.push_back({TransportEvent::Place, trip.legs[trip.legIdx].object, taken ? 1u : 0u});
 }
 
-enum class CrossState : std::uint8_t
+// What the trip and its get-off see of the vessel by the last scan (moved: NoteScan's, on this turn)
+inline CrossView CrossViewOf(Trip const& trip, Observation const& seen, bool moved)
 {
-    None,      // no crossing is tracked
-    UnderWay,  // issued, no outcome yet
-    Pending,   // it ended without success; the next scan says whether the vessel still stands
-    Failed,    // the vessel stood: cross_failed, the row is spent (SpendRow)
-    Cut        // the vessel had left: cross_cut, the row stays
-};
-
-// A tracked crossing that did not succeed: the passenger check cancelled it, or it has no outcome CROSS_MAX_MS after
-// its issue. Whether the row failed or the vessel left under it is read from a scan taken at or after that moment,
-// never from an older one (a departure between two scans would spend a good row)
-inline CrossState SettleCrossing(Trip& trip, Observation const& seen, TravelCrossing::Stop const* stop,
-                                 std::uint32_t entry)
-{
-    using TravelLifecycle::Outcome;
-    bool const cancelled = seen.passengerOutcome == Outcome::Cancelled || seen.passengerOutcome == Outcome::Lost;
-    if (trip.crossMs && (cancelled || seen.nowMs - trip.crossMs >= CROSS_MAX_MS))
-    {
-        trip.crossMs = 0;
-        trip.cancelled = true;
-    }
-    if (trip.crossMs)
-        return CrossState::UnderWay;
-    if (!trip.cancelled)
-        return CrossState::None;
-    if (!seen.transport.scanned)
-        return CrossState::Pending;
-    trip.cancelled = false;
-    if (stop && PosedAt(trip.sight, *stop))
-    {
-        SpendRow(trip, seen);
-        return CrossState::Failed;
-    }
-    trip.transportNotes.push_back({TransportEvent::CrossCut, entry, trip.crossAmount});
-    return CrossState::Cut;
+    CrossView view;
+    view.nowMs = seen.nowMs;
+    view.lookMs = trip.sightMs;
+    view.looked = seen.transport.scanned;
+    view.moved = moved;
+    view.found = trip.sight.found;
+    view.progressMs = trip.sight.progressMs;
+    view.bot = seen.bot;
+    view.offset = seen.offset;
+    return view;
 }
 
 // The leg's combat time so far (ended stretches and the running one)
@@ -991,7 +1199,8 @@ inline void NoteFight(Trip& trip, std::uint32_t entry, std::uint32_t nowMs)
         trip.transportNotes.push_back({TransportEvent::Fight, entry, aboardMs / 1000});
 }
 
-// A transport leg by stored crossings (WT70c, WT.53; PLAN 3.21 (3)): no search, no ray cast, no hop, no teleport.
+// A transport leg by stored crossings (WT70c, WT.53; PLAN 3.21 (3)): no search, no ray cast, no hop, no teleport. The
+// step across an edge, its verdict and the rows are StepCrossing's; the leg says which of its two stops and what next.
 // - Approach: walk on the world mesh to the current boarding row's dock point; within DOCK_REACH_YARDS `attempt` (once
 //   per leg) and Wait. No boarding row, no leaving row at the far stop, or a seen vessel without a mesh: `no_crossing`
 //   at once, before any walk.
@@ -1004,10 +1213,10 @@ inline void NoteFight(Trip& trip, std::uint32_t entry, std::uint32_t nowMs)
 // - Ride: take a place once (Act::Stand, NotePlace), then stay; from DECK_LEAD_MS before the docking at the stop it
 //   leaves by (by that stop's window) on the leaving row's deck point (Act::Deck). The vessel stands at the far stop:
 //   `leave`, Leave. The
-//   far stop's leaving rows spent and it stands at the from-stop: Back.
+//   far stop's leaving rows spent (Trip::farSpent) and it stands at the from-stop: Back.
 // - Leave: walk the deck to the leaving row's deck point (Act::Deck), then cross by the row (Act::Disembark). Exited:
 //   `crossed`, `arrived`, done. The vessel leaves first: `stuck_aboard`, Ride (the round trip brings it back). The deck
-//   path refused (RowRefused) or the crossing cancelled while it stands: the row is spent, the next; none: `no_exit`,
+//   path refused (NoWayToRow) or the crossing cancelled while it stands: the row is spent, the next; none: `no_exit`,
 //   Ride.
 // - Back: as Leave, at the from-stop by that stop's leaving rows. Exited: `back`, the leg fails no_exit. No row works:
 //   Ride.
@@ -1022,6 +1231,7 @@ inline Decision StepTransport(Trip& trip, Observation const& seen)
     std::uint32_t const nowMs = seen.nowMs;
     TravelCrossing::Stop const* const boardAt = seen.boardAt;
     TravelCrossing::Stop const* const leaveAt = seen.leaveAt;
+    Crossing& crossing = trip.crossing;
     auto const enter = [&trip, nowMs](Boarding state)
     {
         trip.boarding = state;
@@ -1033,8 +1243,7 @@ inline Decision StepTransport(Trip& trip, Observation const& seen)
     // The leg's end: no crossing is tracked any more, and a fight aboard is reported
     auto const end = [&trip, &leg, nowMs](Act act, FailReason reason)
     {
-        trip.crossMs = 0;
-        trip.cancelled = false;
+        trip.crossing = {};
         NoteFight(trip, leg.object, nowMs);
         return Decision{act, act == Act::Done ? leg.to : Point{}, reason};
     };
@@ -1044,25 +1253,49 @@ inline Decision StepTransport(Trip& trip, Observation const& seen)
 
     if (!seen.membershipAvailable)
         return {Act::Wait, leg.to, FailReason::None};
-    if (seen.transport.scanned)
-        NoteScan(trip, seen);
+    bool const moved = seen.transport.scanned && NoteScan(trip, seen);
+    CrossView view = CrossViewOf(trip, seen, moved);
+    if (boardAt && PosedAt(trip.sight, *boardAt))
+        view.at = leg.crossFrom;
+    else if (leaveAt && PosedAt(trip.sight, *leaveAt))
+        view.at = leg.crossTo;
+    // The edge the leg works at: aboard, off at the far stop while a leaving row is left there, else at the from-stop
+    auto const turn = [&view, &leg, boardAt, leaveAt](Direction direction, bool farStop)
+    {
+        view.stop = farStop ? leaveAt : boardAt;
+        view.stopIndex = farStop ? leg.crossTo : leg.crossFrom;
+        view.direction = direction;
+    };
+    auto const cross = [&crossing, &view, &trip] { return StepCrossing(crossing, view, trip.transportNotes); };
+    if (trip.passengerGuid)
+        turn(Direction::Leave, trip.boarding == Boarding::Leave || (trip.boarding != Boarding::Back && !trip.farSpent));
+    else
+        turn(Direction::Board, false);
+    SeeVessel(crossing, view);
     // Boarded: by the crossing's outcome, or the leg's vessel docked under the bot and the passenger check attached it
     bool const crossed = trip.boarding == Boarding::Board && seen.passengerOutcome == Outcome::Boarded;
     if (!trip.passengerGuid && seen.aboardGuid &&
         ((crossed && seen.aboard == leg.object) || (!seen.boardMotion && BoardedByIntent(trip, seen.aboardGuid))))
     {
         if (crossed)
-            note(TransportEvent::Crossed, trip.crossAmount);
+        {
+            view.outcome = Outcome::Boarded;
+            cross();  // across
+            view.outcome.reset();
+        }
+        crossing = {};
         note(TransportEvent::Boarded, seconds(trip.waitSinceMs));
         trip.passengerGuid = seen.aboardGuid;
         trip.boardedMs = nowMs;
-        trip.crossMs = 0;
-        trip.cancelled = false;
         trip.placed = false;
         trip.aheadRefused = false;
         trip.boardCombatMs = CombatMs(trip, nowMs);
         enter(Boarding::Ride);
+        turn(Direction::Leave, !trip.farSpent);
     }
+    // A boarding's verdict is taken above, for the leg's own vessel only
+    if (seen.passengerOutcome != Outcome::Boarded)
+        view.outcome = seen.passengerOutcome;
     if (trip.passengerGuid)
     {
         bool const back = trip.boarding == Boarding::Back;
@@ -1071,7 +1304,7 @@ inline Decision StepTransport(Trip& trip, Observation const& seen)
         {
             if (!seen.aboardGuid && leaving && seen.passengerOutcome == Outcome::Exited)
             {
-                note(TransportEvent::Crossed, trip.crossAmount);
+                cross();  // across
                 note(back ? TransportEvent::Back : TransportEvent::Arrived, seconds(trip.boardedMs));
                 // Back ashore where it boarded: the leg failed, the replan leaves this link out (FailureOf)
                 return back ? fail(FailReason::NoExit) : end(Act::Done, FailReason::None);
@@ -1083,60 +1316,59 @@ inline Decision StepTransport(Trip& trip, Observation const& seen)
             return fail(FailReason::Timeout);
         if (seen.bot.mapId != leg.from.mapId && seen.bot.mapId != leg.to.mapId)
             return fail(FailReason::WrongMap);
-        TravelCrossing::Stop const* const exitAt = back ? boardAt : leaveAt;
-        if (leaving)
+        CrossAnswer answer = cross();
+        if (answer.word == CrossWord::UnderWay)
+            return {Act::Disembark, leg.to, FailReason::None};
+        if (crossing.ended)
+            return {Act::Wait, leg.to, FailReason::None};
+        view.outcome.reset();
+        if (answer.word == CrossWord::CutOff)
+            answer = cross();
+        bool const stoodThere = answer.stands;  // at the stop it was leaving at, before it turns to the other
+        if (answer.word == CrossWord::NoRow && !back)
         {
-            CrossState const crossing = SettleCrossing(trip, seen, exitAt, leg.object);
-            if (crossing == CrossState::UnderWay)
-                return {Act::Disembark, leg.to, FailReason::None};
-            if (crossing == CrossState::Pending)
-                return {Act::Wait, leg.to, FailReason::None};
+            if (!trip.farSpent)
+                SpendFarStop(trip, leaveAt->entry);
+            turn(Direction::Leave, false);
+            answer = cross();
         }
-        // Where it leaves now: the far stop while a leaving row is left there; with those spent, the from-stop
-        bool const exitless = !leaveAt || trip.leaveSpent >= leaveAt->leaveCount;
-        TravelCrossing::Stop const* by = nullptr;
-        if (!exitless && Stood(trip, *leaveAt))
-            by = leaveAt;
-        else if (exitless && boardAt && trip.backSpent < boardAt->leaveCount && Stood(trip, *boardAt))
-            by = boardAt;
-        if (by)
+        if (answer.stands && answer.row)
         {
-            Boarding const state = by == leaveAt ? Boarding::Leave : Boarding::Back;
+            Boarding const state = trip.farSpent ? Boarding::Back : Boarding::Leave;
             if (trip.boarding != state)
             {
                 if (state == Boarding::Leave)
                     note(TransportEvent::Leave, seconds(trip.boardedMs));
                 enter(state);
             }
-            TravelCrossing::Row const& row = by->leave[state == Boarding::Leave ? trip.leaveSpent : trip.backSpent];
-            Point const dock = dockOf(*by, row);
-            float const away = OffsetYards(seen.offset, row.deck);
-            if (away > DECK_REACH_YARDS)
-                return {Act::Deck, dock, FailReason::None};
-            // Too late for the row at this docking: it leaves with the bot (stuck_aboard) and comes round again
-            if (!HasTimeFor(trip, *by, TravelCrossing::MoveOf(row, Direction::Leave, away), nowMs))
-                return {Act::Wait, dock, FailReason::None};
-            return {Act::Disembark, dock, FailReason::None};
+            // Wait: too late for the row at this docking: it leaves with the bot (stuck_aboard) and comes round again
+            Act const act = answer.word == CrossWord::Deck    ? Act::Deck
+                            : answer.word == CrossWord::Cross ? Act::Disembark
+                                                              : Act::Wait;
+            return {act, dockOf(*view.stop, *answer.row), FailReason::None};
         }
         if (leaving)
         {
             // It left with the bot (stuck_aboard), or the stop's rows are spent while it stands: the ride goes on
-            if (!exitAt || !Stood(trip, *exitAt))
+            if (!stoodThere)
                 note(TransportEvent::StuckAboard, seconds(trip.stateMs));
             enter(Boarding::Ride);
         }
         // Ahead of the docking (WT70d-b): placed, the rider walks to the row it leaves by once the vessel docks at that
         // stop within DECK_LEAD_MS by its window, so a short stand holds only the crossing. A docking that cannot be
         // foreseen (no window) is walked at the stop, as above
-        RowRef const ahead = RideExitRow(trip, seen);
-        std::int64_t const docksInMs = ahead.Get() ? DocksInMs(trip, *ahead.stop, nowMs) : NO_DEADLINE;
+        std::int64_t const docksInMs = answer.row ? DocksInMs(trip, *view.stop, nowMs) : NO_DEADLINE;
         // No place within the lead (WT70e, PLAN 3.21 (6)): a rider whose far docking is that near at its boarding takes
         // none (place:0) and walks to the leaving row at once: no two walks in a ride of a few seconds
         if (!trip.placed && docksInMs <= static_cast<std::int64_t>(DECK_LEAD_MS))
             NotePlace(trip, false);
-        if (trip.placed && !trip.aheadRefused && ahead.Get() &&
-            DeckLeadOf(docksInMs, seen.offset, *ahead.Get()) == DeckLead::Walk)
-            return {Act::Deck, dockOf(*ahead.stop, *ahead.Get()), FailReason::None};
+        if (trip.placed && !trip.aheadRefused && answer.row)
+        {
+            view.leadMs = DECK_LEAD_MS;
+            answer = cross();
+            if (answer.word == CrossWord::Deck)
+                return {Act::Deck, dockOf(*view.stop, *answer.row), FailReason::None};
+        }
         return {trip.placed ? Act::Wait : Act::Stand, leg.to, FailReason::None};
     }
 
@@ -1145,12 +1377,19 @@ inline Decision StepTransport(Trip& trip, Observation const& seen)
     // Aboard a vessel that is not this leg's ride (yet): the passenger check settles it, the wait clock bounds it
     if (seen.aboardGuid)
         return {Act::Wait, leg.to, FailReason::None};
-    CrossState const crossing = SettleCrossing(trip, seen, boardAt, leg.object);
+    std::uint8_t const rowBefore = crossing.row;
+    CrossAnswer answer = cross();
+    bool const cut = answer.word == CrossWord::CutOff;
+    view.outcome.reset();
+    if (cut)
+        answer = cross();
+    if (crossing.row != rowBefore)  // the step failed: back to the approach, for the next row
+        enter(Boarding::Approach);
     // No crossing, no ride (WT.53): every boarding row failed while the vessel stood; or the stop has no boarding row,
     // the far stop no leaving row, or the vessel seen holds no mesh. Before any walk, and never a fallback
-    if (boardAt && boardAt->boardCount && trip.row >= boardAt->boardCount)
+    if (answer.word == CrossWord::NoRow && boardAt->boardCount)
         return fail(FailReason::CrossingFailed);
-    RowRef const board{boardAt, Direction::Board, trip.row};
+    RowRef const board{boardAt, Direction::Board, crossing.row};
     if (!board.Get() || !leaveAt || !leaveAt->leaveCount || (trip.sight.found && !trip.sight.mesh))
     {
         note(TransportEvent::NoCrossing, board.Amount());
@@ -1158,18 +1397,17 @@ inline Decision StepTransport(Trip& trip, Observation const& seen)
     }
     if (seen.bot.mapId != leg.from.mapId)
         return fail(FailReason::WrongMap);
-    TravelCrossing::Row const& row = *board.Get();
-    Point const dock = dockOf(*boardAt, row);
-    if (crossing == CrossState::UnderWay)
+    Point const dock = dockOf(*boardAt, *board.Get());
+    if (answer.word == CrossWord::UnderWay)
         return {Act::Board, dock, FailReason::None};
-    if (crossing == CrossState::Pending)
+    if (crossing.ended)
         return {Act::Wait, dock, FailReason::None};
-    if (crossing == CrossState::Cut)
+    if (cut)
     {
         trip.departed = true;
         trip.departedMs = nowMs;
     }
-    bool const atDock = seen.bot.mapId == dock.mapId && Distance(seen.bot, dock) <= DOCK_REACH_YARDS;
+    bool const atDock = answer.word != CrossWord::Walk;
     if (trip.boarding == Boarding::Approach)
     {
         if (!atDock)
@@ -1182,9 +1420,7 @@ inline Decision StepTransport(Trip& trip, Observation const& seen)
         }
         enter(Boarding::Wait);
     }
-    bool const ready =
-        atDock &&
-        HasTimeFor(trip, *boardAt, TravelCrossing::MoveOf(row, Direction::Board, Distance(seen.bot, dock)), nowMs);
+    bool const ready = answer.word == CrossWord::Cross;
     if (trip.boarding == Boarding::Wait)
     {
         if (!atDock)
@@ -1214,7 +1450,7 @@ inline Decision StepTransport(Trip& trip, Observation const& seen)
         enter(Boarding::Board);
     }
     // Board: the follower issues the crossing by the row once the bot is ready for it (its readiness gate)
-    if (Stood(trip, *boardAt))
+    if (answer.stands)
     {
         trip.departed = false;
         return {ready ? Act::Board : Act::Wait, dock, FailReason::None};
@@ -1250,17 +1486,13 @@ inline bool BeginOffFirst(Trip& trip, std::uint32_t shipEntry, std::uint64_t gui
     off.why = why;
     off.source = source;
     off.outcome = outcome;
-    off.stop = TravelCrossing::NO_STOP;
-    off.spent = 0;
     off.refused = 0;
     off.boxed = 0;
     off.crossed = false;
     // The scans start anew, and a crossing of the leg is tracked no more (the follower discards its move)
     trip.sight = {};
     trip.sightMs = 0;
-    trip.posedMs = 0;
-    trip.crossMs = 0;
-    trip.cancelled = false;
+    trip.crossing = {};
     trip.transportNotes.push_back({TransportEvent::OffFirst, shipEntry, off.boundMs / 1000});
     return true;
 }
@@ -1343,7 +1575,7 @@ inline bool HoldsUpkeep(Trip const* trip, std::int64_t docksInMs)
         return true;
     if (trip->legIdx >= trip->legs.size() || trip->legs[trip->legIdx].type != TravelRoute::LegType::Transport)
         return false;
-    if (trip->crossMs || trip->cancelled)
+    if (CrossOpen(*trip))
         return true;
     if (trip->boarding != Boarding::Wait && trip->boarding != Boarding::Ride)
         return true;
@@ -1367,27 +1599,39 @@ enum class OffStep : std::uint8_t
 };
 
 // One tick of the get-off (seen.aboard; seen.transport: the ridden vessel's scan, once a TRANSPORT_SCAN_MS;
-// seen.leaveAt: the stop record the vessel stands at, null at none). It leaves by that stop's leaving rows under the
-// leg's stand test; a stop without rows, or with its rows spent, is waited out. Off and GiveUp end it (sinceMs 0;
-// off.end and its words stay for the follower)
+// seen.leaveAt: the stop record the vessel stands at, null at none). It leaves by that stop's leaving rows, across as
+// the leg is (StepCrossing); a stop without rows, or with its rows spent, is waited out. Off and GiveUp end it (sinceMs
+// 0; off.end and its words stay for the follower)
 inline OffStep StepOffFirst(Trip& trip, Observation const& seen)
 {
+    using TravelLifecycle::Outcome;
     OffFirst& off = trip.offFirst;
-    if (seen.transport.scanned)
-        NoteScan(trip, seen);
+    Crossing& crossing = trip.crossing;
+    bool const moved = seen.transport.scanned && NoteScan(trip, seen);
+    CrossView view = CrossViewOf(trip, seen, moved);
+    view.who = CrossFor::GetOff;
+    view.stop = seen.leaveAt;
+    view.stopIndex = seen.leaveIndex;
+    view.direction = TravelCrossing::Direction::Leave;
+    if (seen.leaveAt && PosedAt(trip.sight, *seen.leaveAt))
+        view.at = seen.leaveIndex;
+    std::uint32_t const stopBefore = crossing.stop;
+    SeeVessel(crossing, view);
+    if (crossing.stop != stopBefore)
+        off.refused = 0;
     if (!seen.membershipAvailable)
         return OffStep::Wait;
-    auto const close = [&trip, &off]
+    auto const close = [&off, &crossing]
     {
         off.sinceMs = 0;
-        trip.crossMs = 0;
-        trip.cancelled = false;
+        crossing = {};
     };
+    view.outcome = seen.passengerOutcome;
     if (seen.aboardGuid != off.guid)
     {
-        bool const exited = !seen.aboardGuid && seen.passengerOutcome == TravelLifecycle::Outcome::Exited;
-        if (exited && trip.crossMs)
-            trip.transportNotes.push_back({TransportEvent::Crossed, off.entry, trip.crossAmount});
+        bool const exited = !seen.aboardGuid && seen.passengerOutcome == Outcome::Exited;
+        if (exited)
+            StepCrossing(crossing, view, trip.transportNotes);  // across
         close();
         if (exited)
             return OffStep::Off;
@@ -1402,30 +1646,18 @@ inline OffStep StepOffFirst(Trip& trip, Observation const& seen)
         off.gaveUp = true;
         return OffStep::GiveUp;
     }
-    TravelCrossing::Stop const* const stop = seen.leaveAt;
-    // Another stop: its rows are all unspent
-    if (stop && stop->stop != off.stop && !trip.crossMs && !trip.cancelled)
+    switch (StepCrossing(crossing, view, trip.transportNotes).word)
     {
-        off.stop = stop->stop;
-        off.spent = 0;
-        off.refused = 0;
+        case CrossWord::UnderWay:
+            return OffStep::Disembark;
+        case CrossWord::Deck:
+            return OffStep::Deck;
+        case CrossWord::Cross:
+            off.crossed = true;
+            return OffStep::Disembark;
+        default:
+            return OffStep::Wait;
     }
-    CrossState const crossing = SettleCrossing(trip, seen, stop, off.entry);
-    if (crossing == CrossState::UnderWay)
-        return OffStep::Disembark;
-    if (crossing == CrossState::Pending)
-        return OffStep::Wait;
-    if (!stop || off.spent >= stop->leaveCount || !Stood(trip, *stop))
-        return OffStep::Wait;
-    TravelCrossing::Row const& row = stop->leave[off.spent];
-    float const away = OffsetYards(seen.offset, row.deck);
-    if (away > DECK_REACH_YARDS)
-        return OffStep::Deck;
-    TravelCrossing::Move const move = TravelCrossing::MoveOf(row, TravelCrossing::Direction::Leave, away);
-    if (!HasTimeFor(trip, *stop, move, seen.nowMs))
-        return OffStep::Wait;
-    off.crossed = true;
-    return OffStep::Disembark;
 }
 
 // PA76 (G414): the bound of a rider that cannot get off. A get-off given up after every leaving row of a stop was
@@ -1466,286 +1698,6 @@ inline void NoteStrandedExit(Trip& trip, Stranded& stranded, bool cast)
         return;
     stranded.told = stranded.told || !cast;
     trip.transportNotes.push_back({TransportEvent::StrandedHearth, trip.offFirst.entry, cast ? 1u : 0u});
-}
-
-// ---- The crossing in hand: one rule for a vessel's edge (consolidation 5, CN.110) ----
-// The trip, the get-off and the follower each say which stop, which direction and what comes next. StepCrossing says
-// what the bot does at that edge. Until they ask it, only tests/vessel-crossing-selftest.cpp calls it, which compares
-// it with StepTransport, StepOffFirst and FollowStep
-
-// One wrong rule at a time, for the selftest; the server builds with none
-enum class CrossMutant : std::uint8_t
-{
-    None,
-    NoSlack,
-    PoseIsEnough,
-    CarAtFirstLook,
-    CreepIgnored,
-    AgeIgnored,
-    OldLookJudges,
-    CutSpendsRow,
-    CutForgetsRow,
-    NoLongestStep,
-    SpentRowAgain,
-    RowsKeptAtNextStop,
-    DeckAtAnyTime,
-    DeckOnlyAtStop,
-    DockReachWide,
-    WalkedAgainForEver,
-    Count
-};
-
-#ifdef CROSSING_MUTANTS
-inline CrossMutant crossMutant = CrossMutant::None;
-inline bool Wrong(CrossMutant which) { return crossMutant == which; }
-#else
-constexpr bool Wrong(CrossMutant) { return false; }
-#endif
-
-// What the owner of a crossing asks, and what the bot sees
-struct CrossView
-{
-    std::uint32_t nowMs{0};
-    CrossFor who{CrossFor::Trip};
-    // The edge: the stop's record and its index. Null: none now, a step that began is only seen to its end
-    TravelCrossing::Stop const* stop{nullptr};
-    std::uint32_t stopIndex{TravelCrossing::NO_STOP};
-    TravelCrossing::Direction direction{TravelCrossing::Direction::Board};
-    // The last look at the vessel: when, whether it is new with this view, the stop whose pose the vessel had (NO_STOP:
-    // none), whether it had moved since the look before, and its place in its period then
-    std::uint32_t lookMs{0};
-    bool looked{false};
-    std::uint32_t at{TravelCrossing::NO_STOP};
-    bool moved{false};
-    bool found{false};
-    std::uint32_t progressMs{0};
-    TravelRoute::Point bot;
-    TravelLifecycle::Point offset;  // aboard
-    // The passenger check's verdict on the step, where the owner takes it for this vessel
-    std::optional<TravelLifecycle::Outcome> outcome;
-    // Aboard the bot walks to its row while the vessel stands, and from this long before it docks. -1: not before;
-    // NO_DEADLINE: at any time
-    std::int64_t leadMs{-1};
-};
-
-enum class CrossWord : std::uint8_t
-{
-    None,      // no edge asked, and no step under way
-    Walk,      // to the row's dock point
-    Deck,      // on the deck to the row's deck point
-    Wait,      // for the vessel, or (Crossing::ended) for the look that judges the step
-    Cross,     // now, by the row (CrossBegun once it is issued)
-    UnderWay,  // the step runs
-    Across,
-    CutOff,  // the vessel left during the step; the row stays
-    NoRow    // every row of the edge is spent, or it has none
-};
-
-struct CrossAnswer
-{
-    CrossWord word{CrossWord::None};
-    TravelCrossing::Row const* row{nullptr};  // Walk, Deck, Wait, Cross
-    TravelCrossing::Move move;                // Cross: as the stand test timed it
-    bool stands{false};                       // the last look saw the vessel stand at the stop
-};
-
-// The bot turns to an edge: another one than before has every row, and nothing was seen there yet
-inline void TurnTo(Crossing& crossing, CrossFor who, std::uint32_t stopIndex, TravelCrossing::Direction direction)
-{
-    if (crossing.who == who && crossing.stop == stopIndex && crossing.direction == direction)
-        return;
-    std::uint8_t const row = Wrong(CrossMutant::RowsKeptAtNextStop) ? crossing.row : 0;
-    crossing = {};
-    crossing.who = who;
-    crossing.stop = stopIndex;
-    crossing.direction = direction;
-    crossing.row = row;
-}
-
-// A look at the vessel, also on a turn on which the owner asks nothing else
-inline void SeeVessel(Crossing& crossing, CrossView const& view)
-{
-    if (view.stop && !crossing.begunMs && !crossing.ended)
-        TurnTo(crossing, view.who, view.stopIndex, view.direction);
-    if (!view.looked)
-        return;
-    if (crossing.stop == TravelCrossing::NO_STOP || view.at != crossing.stop)
-        crossing.standsMs = 0;
-    else if (!crossing.standsMs || (view.moved && !Wrong(CrossMutant::CreepIgnored)))
-        crossing.standsMs = std::max<std::uint32_t>(view.lookMs, 1);
-}
-
-// The ms the vessel still stood at the edge's stop at the last look, negative when it did not: a stop's window says it;
-// a car without one stands once two looks TRANSPORT_SCAN_MS apart saw it there, and then for NO_DEADLINE
-inline std::int64_t StoodMs(Crossing const& crossing, CrossView const& view, TravelCrossing::Stop const& stop)
-{
-    if (crossing.stop == TravelCrossing::NO_STOP || view.at != crossing.stop)
-        return -1;
-    if (Wrong(CrossMutant::PoseIsEnough))
-        return NO_DEADLINE;
-    if (stop.hasWindow && stop.periodMs)
-        return WindowLeftMs(stop, view.progressMs);
-    bool const twice = crossing.standsMs && view.lookMs - crossing.standsMs >= TRANSPORT_SCAN_MS;
-    return twice || (crossing.standsMs && Wrong(CrossMutant::CarAtFirstLook)) ? NO_DEADLINE : -1;
-}
-
-// The row in use failed: cross_failed with its amount, and the next one is taken
-inline void SpendCrossRow(Crossing& crossing, std::uint32_t entry, std::uint32_t amount,
-                          std::vector<TransportNote>& notes)
-{
-    notes.push_back({TransportEvent::CrossFailed, entry, amount});
-    if (!Wrong(CrossMutant::SpentRowAgain))
-        ++crossing.row;
-    crossing.walkYards = 0.0f;
-    crossing.walkLaunch = 0;
-}
-
-inline TravelCrossing::Row const* CrossRow(Crossing const& crossing, TravelCrossing::Stop const& stop)
-{
-    std::span<TravelCrossing::Row const> const rows = stop.Rows(crossing.direction);
-    return crossing.row < rows.size() ? &rows[crossing.row] : nullptr;
-}
-
-// One turn at a vessel's edge. A step that began is seen to its end first, on the edge it began at: across; or it
-// ended without success (cancelled, or CROSS_MAX_MS passed), and a look taken since then says whether the row failed
-// (the vessel stands: the row is spent) or the vessel left under it (cut off: the row stays). Then the edge the owner
-// asks: to the row's point, and across once the vessel stands long enough for the row's move and CROSS_SLACK_MS
-inline CrossAnswer StepCrossing(Crossing& crossing, CrossView const& view, std::vector<TransportNote>& notes)
-{
-    using TravelCrossing::Direction;
-    using TravelLifecycle::Outcome;
-    CrossAnswer answer;
-    if (crossing.begunMs)
-    {
-        if (view.outcome == Outcome::Boarded || view.outcome == Outcome::Exited)
-        {
-            notes.push_back({TransportEvent::Crossed, crossing.entry, crossing.amount});
-            crossing = {};
-            answer.word = CrossWord::Across;
-            return answer;
-        }
-        bool const failed = view.outcome == Outcome::Cancelled || view.outcome == Outcome::Lost;
-        bool const longest = view.nowMs - crossing.begunMs >= CROSS_MAX_MS && !Wrong(CrossMutant::NoLongestStep);
-        if (!failed && !longest)
-        {
-            SeeVessel(crossing, view);
-            answer.word = CrossWord::UnderWay;
-            return answer;
-        }
-        crossing.begunMs = 0;
-        crossing.ended = true;
-    }
-    if (crossing.ended)
-    {
-        if (!view.looked && !Wrong(CrossMutant::OldLookJudges))
-        {
-            answer.word = CrossWord::Wait;
-            return answer;
-        }
-        crossing.ended = false;
-        if (view.at == crossing.stop || Wrong(CrossMutant::CutSpendsRow))
-            SpendCrossRow(crossing, crossing.entry, crossing.amount, notes);
-        else
-        {
-            notes.push_back({TransportEvent::CrossCut, crossing.entry, crossing.amount});
-            if (Wrong(CrossMutant::CutForgetsRow))
-                crossing.row = 0;
-            SeeVessel(crossing, view);
-            answer.word = CrossWord::CutOff;
-            return answer;
-        }
-    }
-    SeeVessel(crossing, view);
-    if (!view.stop)
-        return answer;
-    TravelCrossing::Stop const& stop = *view.stop;
-    std::int64_t const stoodMs = StoodMs(crossing, view, stop);
-    std::uint32_t const ageMs = Wrong(CrossMutant::AgeIgnored) ? 0 : view.nowMs - view.lookMs;
-    answer.stands = stoodMs >= 0;
-    answer.row = CrossRow(crossing, stop);
-    if (!answer.row)
-    {
-        answer.word = CrossWord::NoRow;
-        return answer;
-    }
-    float startYards = 0.0f;
-    if (view.direction == Direction::Board)
-    {
-        TravelRoute::Point const dock{stop.mapId, answer.row->dock.x, answer.row->dock.y, answer.row->dock.z};
-        float const reach = Wrong(CrossMutant::DockReachWide) ? 2.0f * DOCK_REACH_YARDS : DOCK_REACH_YARDS;
-        startYards = view.bot.mapId == dock.mapId ? TravelRoute::Distance(view.bot, dock) : reach + 1.0f;
-        if (startYards > reach)
-        {
-            answer.word = CrossWord::Walk;
-            return answer;
-        }
-    }
-    else
-    {
-        startYards = OffsetYards(view.offset, answer.row->deck);
-        if (startYards > DECK_REACH_YARDS)
-        {
-            std::uint32_t const period = std::max<std::uint32_t>(stop.periodMs, 1);
-            std::int64_t const docksInMs =
-                view.found ? DocksInMs(stop, view.progressMs % period + ageMs % period) : NO_DEADLINE;
-            bool const early = docksInMs <= view.leadMs && !Wrong(CrossMutant::DeckOnlyAtStop);
-            answer.word =
-                answer.stands || early || Wrong(CrossMutant::DeckAtAnyTime) ? CrossWord::Deck : CrossWord::Wait;
-            return answer;
-        }
-    }
-    answer.move = TravelCrossing::MoveOf(*answer.row, view.direction, startYards);
-    std::int64_t const needMs = static_cast<std::int64_t>(std::ceil(answer.move.seconds * 1000.0f)) +
-                                (Wrong(CrossMutant::NoSlack) ? 0 : CROSS_SLACK_MS);
-    answer.word = answer.stands && stoodMs - ageMs >= needMs ? CrossWord::Cross : CrossWord::Wait;
-    return answer;
-}
-
-// The owner's glue launched the step by the row in use: `cross`, seen to its end from here
-inline void CrossBegun(Crossing& crossing, TravelCrossing::Stop const& stop, std::uint32_t nowMs,
-                       std::vector<TransportNote>& notes)
-{
-    TravelCrossing::Row const* const row = CrossRow(crossing, stop);
-    if (!row)
-        return;
-    crossing.begunMs = std::max<std::uint32_t>(nowMs, 1);
-    crossing.entry = stop.entry;
-    crossing.amount = TravelCrossing::EventAmount(stop.stop, crossing.direction, row->seq);
-    notes.push_back({TransportEvent::Cross, crossing.entry, crossing.amount});
-}
-
-// No way to the point of the row in use (the walk to its dock point given up, its deck path refused): the row is
-// spent. Not while a step is under way or judged. False: nothing was spent
-inline bool CrossRowRefused(Crossing& crossing, TravelCrossing::Stop const& stop, std::vector<TransportNote>& notes)
-{
-    TravelCrossing::Row const* const row = CrossRow(crossing, stop);
-    if (crossing.begunMs || crossing.ended || !row)
-        return false;
-    SpendCrossRow(crossing, stop.entry, TravelCrossing::EventAmount(stop.stop, crossing.direction, row->seq), notes);
-    return true;
-}
-
-// The walk to the dock point of the row in use was ordered from `yards` away
-inline void CrossWalkBegun(Crossing& crossing, float yards, std::uint32_t launch)
-{
-    crossing.walkYards = std::max(yards, 0.01f);
-    crossing.walkLaunch = launch;
-}
-
-// That walk ended `yards` short of the point. One that came at least DOCK_REACH_YARDS nearer is ordered again (true);
-// one that did not spends the row
-inline bool CrossWalkEnded(Crossing& crossing, TravelCrossing::Stop const& stop, float yards,
-                           std::vector<TransportNote>& notes)
-{
-    if (crossing.walkYards <= 0.0f || crossing.walkYards - yards >= DOCK_REACH_YARDS ||
-        Wrong(CrossMutant::WalkedAgainForEver))
-    {
-        crossing.walkYards = 0.0f;
-        crossing.walkLaunch = 0;
-        return true;
-    }
-    CrossRowRefused(crossing, stop, notes);
-    return false;
 }
 }  // namespace TravelLegs
 

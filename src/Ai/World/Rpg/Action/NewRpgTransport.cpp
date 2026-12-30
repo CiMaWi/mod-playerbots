@@ -574,7 +574,7 @@ bool DockPointGivenUp(Player* bot, HeldTrip& data)
               bot->GetGUID().GetCounter(), data.tripId, trip.legIdx, ref.stop->entry, ref.Amount(), bot->GetPositionX(),
               bot->GetPositionY(), bot->GetPositionZ(), row->dock.x, row->dock.y, row->dock.z,
               bot->GetExactDist(row->dock.x, row->dock.y, row->dock.z));
-    TravelLegs::RowRefused(trip, seen);
+    TravelLegs::NoWayToRow(trip, seen);
     SendTransportNotes(bot, trip);
     data.progress.Recover();
     return true;
@@ -616,7 +616,7 @@ void CrossByRow(Player* bot, HeldTrip& data, Transport& transport, TravelLegs::O
 }
 
 // Act::Deck and the get-off's deck step: aboard, the walk on the deck to the current leaving row's deck point. A path
-// the vessel's path finder refuses spends the row (RowRefused); a bot that is not ready is asked again
+// the vessel's path finder refuses spends the row (NoWayToRow); a bot that is not ready is asked again
 void WalkDeckToRow(PlayerbotAI* botAI, Player* bot, HeldTrip& data, TravelLegs::Observation const& seen)
 {
     Transport const* const ridden = bot->GetTransport();
@@ -624,7 +624,7 @@ void WalkDeckToRow(PlayerbotAI* botAI, Player* bot, HeldTrip& data, TravelLegs::
     if (!ridden || !row || data.passengerMotion || !PrepareTransportMove(*bot))
         return;
     if (!DeckMove(botAI, *bot, &data, *ridden, row->deck, "exit"))
-        TravelLegs::RowRefused(data.trip, seen);
+        TravelLegs::NoWayToRow(data.trip, seen);
 }
 
 // Act::Stand: the bot's place aboard, once per boarding (PLAN 3.21 (6)): a random deck point within
@@ -812,22 +812,22 @@ void LogAboardScan(Player* bot, TravelLegs::Trip const& trip, TravelLegs::Observ
                             : -1.0f;
     float away = -1.0f;
     int64 needMs = -1;
-    if (stop && trip.leaveSpent < stop->leaveCount)
+    TravelLegs::RowRef const ref = TravelLegs::RowNow(trip, seen);
+    if (TravelCrossing::Row const* const row = ref.stop == stop ? ref.Get() : nullptr)
     {
-        TravelCrossing::Row const& row = stop->leave[trip.leaveSpent];
-        away = TravelLegs::OffsetYards(seen.offset, row.deck);
-        TravelCrossing::Move const move = TravelCrossing::MoveOf(row, TravelCrossing::Direction::Leave, away);
+        away = TravelLegs::OffsetYards(seen.offset, row->deck);
+        TravelCrossing::Move const move = TravelCrossing::MoveOf(*row, ref.direction, away);
         needMs = static_cast<int64>(std::ceil(move.seconds * 1000.0f)) + TravelLegs::CROSS_SLACK_MS;
     }
     LOG_DEBUG("playerbots",
               "[Route] {} aboard {} on map {}: {:.1f} yd from the far stop's pose on map {} (-1: another map), o "
-              "{:.3f} against {:.3f}, at a stop's pose since {} (0: at none), progress {} of {} ms, mesh {}; "
+              "{:.3f} against {:.3f}, at the edge's stop since {} (0: not), progress {} of {} ms, mesh {}; "
               "boarding {} scan {} now {} window {}-{} ({}) stand_left {} away {:.2f} need {} act {}",
               bot->GetName(), leg.object, sight.at.mapId, yards, leg.to.mapId, sight.o, stop ? stop->o : 0.0f,
-              trip.posedMs, sight.progressMs, sight.periodMs, sight.mesh ? 1 : 0, static_cast<int>(trip.boarding),
-              trip.sightMs, seen.nowMs, stop ? stop->arriveMs : 0, stop ? stop->departMs : 0,
-              stop && stop->hasWindow ? 1 : 0, stop ? TravelLegs::StandLeftMs(trip, *stop, seen.nowMs) : -1, away,
-              needMs, static_cast<int>(act));
+              trip.crossing.standsMs, sight.progressMs, sight.periodMs, sight.mesh ? 1 : 0,
+              static_cast<int>(trip.boarding), trip.sightMs, seen.nowMs, stop ? stop->arriveMs : 0,
+              stop ? stop->departMs : 0, stop && stop->hasWindow ? 1 : 0,
+              stop ? TravelLegs::StandLeftMs(trip, *stop, seen.nowMs) : -1, away, needMs, static_cast<int>(act));
 }
 
 // A miss this tick, for the debug log: whether the bot stood over the hull (the passenger check's test) or beside it
@@ -948,8 +948,9 @@ void LeaveStranded(PlayerbotAI* botAI, Player* bot, TravelLegs::Trip& trip, Trav
     Stone stone = Stone::Missing;
     if (!ends && TestConstraints::HearthAllowed(botAI->testConstraints) &&
         bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false))
-        stone =
-            bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_SPELL) || bot->IsNonMeleeSpellCast(false) ? Stone::Cooling : Stone::Ready;
+        stone = bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_SPELL) || bot->IsNonMeleeSpellCast(false)
+                    ? Stone::Cooling
+                    : Stone::Ready;
     TravelLegs::Stranded& stranded = botAI->GetTravel().StrandedRider();
     TravelLegs::StrandedExit const exit =
         TravelLegs::StrandedStep(stranded, trip.offFirst, step, boxed, seen.offset, stone);
@@ -982,6 +983,8 @@ TravelLegs::OffStep GetOffFirst(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
     {
         seen.offset = OffsetOf(*bot);
         seen.leaveAt = StopStoodAt(*ridden);
+        if (seen.leaveAt)
+            seen.leaveIndex = TravelGraph::Instance().Crossings().IndexOf(*seen.leaveAt);
     }
     WatchDeckMove(bot, data);
     // A scan also on the tick a crossing's outcome is taken: its verdict is read from a scan at or after it
@@ -1030,18 +1033,19 @@ void TraceVesselLeave(PlayerbotAI* botAI, Player* bot, HeldTrip const& off, Trav
         return;
     trace.key = key;
     float away = -1.0f;
-    if (at && trip.offFirst.spent < at->leaveCount)
-        away = TravelLegs::OffsetYards(OffsetOf(*bot), at->leave[trip.offFirst.spent].deck);
+    TravelLegs::Crossing const& crossing = trip.crossing;
+    if (TravelCrossing::Row const* const row = at ? TravelLegs::CrossRow(crossing, *at) : nullptr)
+        away = TravelLegs::OffsetYards(OffsetOf(*bot), row->deck);
     std::optional<uint32> const pace = botAI->GetTravel().PaceMs();
     LOG_DEBUG("playerbots",
               "[Route] pa39b_step bot={} step={} gap_ms={} map={} avail={} aboard={} ridden={} at_stop={} rows={} "
-              "off_stop={} spent={} stood={} stand_left={} sight_age={} away={:.1f} cross={} pace={} since_s={}",
+              "off_index={} spent={} stood={} stand_left={} sight_age={} away={:.1f} cross={} pace={} since_s={}",
               bot->GetName(), static_cast<uint32>(step), gap, bot->GetMapId(), membership.Available, aboard,
               ridden ? ridden->GetEntry() : 0, at ? static_cast<int32>(at->stop) : -1,
-              at ? static_cast<uint32>(at->leaveCount) : 0, trip.offFirst.stop,
-              static_cast<uint32>(trip.offFirst.spent), at ? TravelLegs::Stood(trip, *at) : false,
+              at ? static_cast<uint32>(at->leaveCount) : 0, crossing.stop, static_cast<uint32>(crossing.row),
+              at ? TravelLegs::StandLeftMs(trip, *at, trip.sightMs) >= 0 : false,
               at ? TravelLegs::StandLeftMs(trip, *at, now) : -1, trip.sightMs ? getMSTimeDiff(trip.sightMs, now) : 0,
-              away, trip.crossMs != 0, pace ? *pace : 0,
+              away, crossing.begunMs != 0, pace ? *pace : 0,
               trip.offFirst.sinceMs ? getMSTimeDiff(trip.offFirst.sinceMs, now) / 1000 : 0);
 }
 }  // namespace
