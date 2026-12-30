@@ -294,6 +294,47 @@ void TestChosenOutOfWay()
           "walk blocked: in combat no");
 }
 
+// dungeons-5 DN11: in an instance a chosen creature nobody fights is let go too; everything else there is the driver's
+void TestChosenInInstance()
+{
+    Facts chosen;
+    chosen.instanced = true;
+    chosen.engineInCombat = true;
+    chosen.victim = true;
+    chosen.victimCreature = true;
+    chosen.victimStillMs = VICTIM_MS;
+    auto const next = [&chosen](auto change)
+    {
+        Memory memory;
+        Facts facts = chosen;
+        change(facts);
+        return Next(facts, memory, 0);
+    };
+    auto const drops = [&next](auto change) { return next(change).act == Act::Drop; };
+    Decision const d = next([](Facts&) {});
+    Check(d.step == Step::Drop && d.act == Act::Drop && d.unit == VICTIM && d.row && d.valueMs == VICTIM_MS,
+          "instance: a chosen creature nobody fights is dropped at 30 s");
+    Check(!d.wayClosed, "instance: dropped for no progress");
+    Check(!drops([](Facts& f) { f.victimStillMs = VICTIM_MS - 1; }), "instance: 29,999 ms no");
+    Check(!drops([](Facts& f) { f.flag = true; }), "instance: in combat no");
+    Check(!drops([](Facts& f) { f.victimFought = true; }), "instance: a creature that fights a member no");
+    Check(!drops([](Facts& f) { f.victimCreature = false; }), "instance: a player no");
+    Check(!drops([](Facts& f) { f.victim = false; }), "instance: nothing chosen no");
+    Check(!drops([](Facts& f) { f.engineInCombat = false; }),
+          "instance: a walk up or a pull's shot (no combat engine) no");
+    Check(!drops([](Facts& f) { f.pulls = true; }), "instance: a pull under way no");
+    Check(!drops([](Facts& f) { f.waits = true; }), "instance: told to wait or a neighbour held first no");
+    Check(!drops([](Facts& f) { f.stealthed = true; }), "instance: a stealthed bot no");
+    Check(!drops([](Facts& f) { f.held = Held::Order; }), "instance: a held bot no");
+    Check(!drops([](Facts& f) { f.cast.state = CastState::Preparing, f.cast.msLeft = 1000; }),
+          "instance: a cast under way no");
+    Check(!drops([](Facts& f) { f.cast.state = CastState::Running; }), "instance: a channel under way no");
+    Check(!drops([](Facts& f) { f.wayClosed = true, f.victimStillMs = BEGIN_MS; }), "instance: a closed way at 5 s no");
+    Check(!drops([](Facts& f) { f.walkBlocked = true, f.victimStillMs = 0; }), "instance: a blocked walk no");
+    Check(drops([](Facts& f) { f.instanced = false, f.pulls = true; }),
+          "open world: the 30 s ask for no more than before");
+}
+
 // When the rule is asked (CNL8): a give-up is held for one turn of the AI, so it does not wait for the regular ask
 void TestAskNow()
 {
@@ -455,7 +496,8 @@ void Cases()
         Check(Next(facts, memory, 3 * SEC).act == Act::Enter, std::string("held ") + Word(held) + " ends: enter");
     }
 
-    // An instanced map: nothing but steps 1 and 2 (I8)
+    // An instanced map: nothing but steps 1 and 2 (I8) and the drop of a chosen creature nobody fights (DN11,
+    // TestChosenInInstance)
     {
         Memory memory;
         Facts facts = Attacked({A(Refusal::None, 5.0f)});
@@ -488,7 +530,7 @@ void Cases()
         Check(Next(facts, memory, 2 * SEC).act == Act::Nothing, "I3: a player victim is not dropped");
         facts.victimCreature = true;
         facts.instanced = true;
-        Check(Next(facts, memory, 3 * SEC).act == Act::Nothing, "I3: open world only");
+        Check(Next(facts, memory, 3 * SEC).act == Act::Nothing, "I3: in combat open world only");
     }
 
     // I4: a fightable attacker on the bot is not left
@@ -1273,6 +1315,7 @@ void Monitor(World const& w, Facts const& facts, Decision const& d, std::uint64_
     watch.prevHeld = Held::None;
     if (w.instanced)
     {
+        // Here the combat engine always runs under the flag (Settle), so DN11's drop has no place either
         Expect(watch, d.act == Act::Nothing && d.step == Step::None, "I8: acted on an instanced map");
         watch.inT = false;
         return;
@@ -1719,6 +1762,7 @@ int main()
     TestChosenNotBegun();
     TestStillForAir();
     TestChosenOutOfWay();
+    TestChosenInInstance();
     TestAskNow();
     ControlCases();
     Search();

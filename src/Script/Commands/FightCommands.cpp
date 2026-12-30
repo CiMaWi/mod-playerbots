@@ -6,6 +6,7 @@
 
 #include <string_view>
 
+#include "AiObjectContext.h"
 #include "Chat.h"
 #include "ChatCommandTags.h"
 #include "CommandShared.h"
@@ -29,13 +30,14 @@ public:
         // World PvP (WP23): enthusiasm shows a bot's value and thresholds and sets the value. list (VW5): who is in a
         // bot's fight, with the names of players around it, so it is for game masters. flag (WP58): the bot's PvP flag
         // and why; it also raises the flag for a test, and the bot's own choice (WP59). threats (WP66): which enemy
-        // players around the bot it keeps away from
+        // players around the bot it keeps away from. choose (dungeons-5 DN11): a chosen fight that has not begun
         static ChatCommandTable playerbotsFightCommandTable = {
             {"enthusiasm", HandleFightEnthusiasmCommand, SEC_GAMEMASTER, Console::Yes},
             {"list", HandleFightListCommand, SEC_GAMEMASTER, Console::Yes},
             {"flag", HandleFightFlagCommand, SEC_GAMEMASTER, Console::Yes},
             {"threats", HandleFightThreatsCommand, SEC_GAMEMASTER, Console::Yes},
             {"place", HandleFightPlaceCommand, SEC_PLAYER, Console::Yes},
+            {"choose", HandleFightChooseCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsCommandTable = {
@@ -86,6 +88,31 @@ public:
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         return botAI && WorldPvp::HandlePlaceCommand(handler, botAI, std::string_view(rest));
+    }
+
+    // `playerbots fight choose <bot> <entry>` (a test's fixture, dungeons-5 DN11): the nearest living creature of the
+    // entry within 60 yd becomes the bot's victim and its combat engine starts, no blow struck and nobody in combat:
+    // the state a dungeon tank's walk-in leaves when the creature then fights nobody
+    static bool HandleFightChooseCommand(ChatHandler* handler, PlayerIdentifier target, uint32 entry)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        Player* const bot = botAI->GetBot();
+        Creature* const creature = bot->FindNearestCreature(entry, 60.0f);
+        if (!creature || !bot->IsValidAttackTarget(creature))
+        {
+            handler->SendErrorMessage("FIGHT choose {}: no creature {} to attack within 60 yd", bot->GetName(), entry);
+            return false;
+        }
+        bot->SetSelection(creature->GetGUID());
+        botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Set(creature);
+        bool const attacks = bot->Attack(creature, PlayerbotAI::IsMelee(bot));
+        botAI->ChangeEngine(BOT_STATE_COMBAT);
+        handler->PSendSysMessage("FIGHT choose {}: {}, {:.1f} yd, combat {}", bot->GetName(),
+                                 attacks ? "ok" : "error, no attack", bot->GetDistance(creature),
+                                 bot->IsInCombat() ? 1 : 0);
+        return true;
     }
 };
 
