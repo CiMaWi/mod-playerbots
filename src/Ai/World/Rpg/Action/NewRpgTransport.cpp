@@ -337,8 +337,8 @@ PassengerMotion Intent(Player const& bot, Transport const& transport, MotionKind
 // while the vessel stands), aboard they become offsets and the move rides with the vessel (a leaving ends on the dock
 // point). A walk runs the path at the bot's run speed. A jump is the same spline at the speed that covers the crossing
 // in the jump's time, with the player's parabola over the crossing's share of it; never MoveJump, which the core's
-// motion master runs in the world's frame. The motion goes into its owner's slot: the leg's, or a follower's
-void IssueTransportMove(Player& bot, std::optional<PassengerMotion>& slot, PassengerMotion motion, Point const& first,
+// motion master runs in the world's frame. The motion is the bot's step in hand from then on (BotTravel::StepInHand)
+void IssueTransportMove(Player& bot, TravelLegs::CrossFor owner, PassengerMotion motion, Point const& first,
                         TravelCrossing::Move const& move)
 {
     if (Steering::Refuses(&bot))
@@ -366,14 +366,15 @@ void IssueTransportMove(Player& bot, std::optional<PassengerMotion>& slot, Passe
     }
     if (init.Launch() <= 0)
         return;
-    NoteDeckGlide(GET_PLAYERBOT_AI(&bot), bot, end);
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(&bot);
+    NoteDeckGlide(botAI, bot, end);
     motion.Spline = bot.movespline->GetId();
-    slot = motion;
+    botAI->GetTravel().StepInHand() = {motion, owner};
 }
 
 // The crossing by a row of the stop the vessel stands at: onto it from the row's dock point, or off it from its deck
-// point, issued into the slot. What the leg's debug line reads: the bot's start, the two points and the move
-CrossingPlan IssueCrossing(Player& bot, std::optional<PassengerMotion>& slot, Transport const& transport,
+// point, as its owner's step. What the leg's debug line reads: the bot's start, the two points and the move
+CrossingPlan IssueCrossing(Player& bot, TravelLegs::CrossFor owner, Transport const& transport,
                            TravelCrossing::Row const& row, TravelCrossing::Direction direction)
 {
     bool const boarding = direction == TravelCrossing::Direction::Board;
@@ -387,7 +388,7 @@ CrossingPlan IssueCrossing(Player& bot, std::optional<PassengerMotion>& slot, Tr
     plan.move = TravelCrossing::MoveOf(row, direction, plan.startYards);
     PassengerMotion motion = Intent(bot, transport, boarding ? MotionKind::Board : MotionKind::Exit, plan.end);
     motion.Jump = plan.move.jump;
-    IssueTransportMove(bot, slot, motion, plan.first, plan.move);
+    IssueTransportMove(bot, owner, motion, plan.first, plan.move);
     return plan;
 }
 
@@ -475,15 +476,15 @@ void PlaceAboard(PlayerbotAI* botAI, Player* bot, uint32 entry, TravelCrossing::
     botAI->GetTravel().BeginAboard(entry, transport->GetGUID().GetRawValue());
 }
 
-std::optional<Outcome> TakePassengerOutcome(Player& bot, HeldTrip& data)
+std::optional<Outcome> TakePassengerOutcome(Player& bot, TravelLegs::CrossFor owner)
 {
-    if (!data.passengerMotion)
+    BotTravel& travel = GET_PLAYERBOT_AI(&bot)->GetTravel();
+    PassengerMotion const* const motion = travel.StepInHand().Of(owner);
+    if (!motion)
         return std::nullopt;
-    auto const result =
-        TravelLifecycle::PassengerOutcome(*data.passengerMotion, TransportGeometry::ReadMembership(bot));
-    if (!result)
-        return std::nullopt;
-    TransportGeometry::DiscardMotion(bot, data.passengerMotion);
+    auto const result = TravelLifecycle::PassengerOutcome(*motion, TransportGeometry::ReadMembership(bot));
+    if (result)
+        travel.DiscardStep(owner);
     return result;
 }
 
@@ -591,12 +592,14 @@ void CrossByRow(Player* bot, HeldTrip& data, Transport& transport, TravelLegs::O
     TravelLegs::Trip& trip = data.trip;
     TravelLegs::RowRef const ref = TravelLegs::RowNow(trip, seen);
     TravelCrossing::Row const* const row = ref.Get();
-    if (!row || TravelLegs::CrossUnderWay(trip) || data.passengerMotion || !PrepareTransportMove(*bot))
+    BotTravel const& travel = GET_PLAYERBOT_AI(bot)->GetTravel();
+    TravelLegs::CrossFor const owner = travel.OwnerOf(data);
+    if (!row || TravelLegs::CrossUnderWay(trip) || travel.StepInHand().Of(owner) || !PrepareTransportMove(*bot))
         return;
     if (!TransportGeometry::Available(*bot, transport) || !StandsAt(transport, *ref.stop))
         return;
-    CrossingPlan const plan = IssueCrossing(*bot, data.passengerMotion, transport, *row, ref.direction);
-    if (!data.passengerMotion)
+    CrossingPlan const plan = IssueCrossing(*bot, owner, transport, *row, ref.direction);
+    if (!travel.StepInHand().Of(owner))
         return;
     TravelLegs::CrossIssued(trip, seen);
     bool const boarding = ref.direction == Direction::Board;
@@ -621,7 +624,8 @@ void WalkDeckToRow(PlayerbotAI* botAI, Player* bot, HeldTrip& data, TravelLegs::
 {
     Transport const* const ridden = bot->GetTransport();
     TravelCrossing::Row const* const row = TravelLegs::RowNow(data.trip, seen).Get();
-    if (!ridden || !row || data.passengerMotion || !PrepareTransportMove(*bot))
+    BotTravel const& travel = botAI->GetTravel();
+    if (!ridden || !row || travel.StepInHand().Of(travel.OwnerOf(data)) || !PrepareTransportMove(*bot))
         return;
     if (!DeckMove(botAI, *bot, &data, *ridden, row->deck, "exit"))
         TravelLegs::NoWayToRow(data.trip, seen);
@@ -921,7 +925,8 @@ bool OffFirstBegins(Player* bot, HeldTrip& data, TravelLegs::OffFirstEnd end, ch
     if (!TravelLegs::BeginOffFirst(trip, ridden->GetEntry(), ridden->GetGUID().GetRawValue(), period, getMSTime(), end,
                                    why, source, outcome))
         return false;
-    TransportGeometry::DiscardMotion(*bot, data.passengerMotion);
+    BotTravel& travel = GET_PLAYERBOT_AI(bot)->GetTravel();
+    travel.DiscardStep(travel.OwnerOf(data));
     SendTransportNotes(bot, trip);
     char const* const waiting = end == TravelLegs::OffFirstEnd::Arrive  ? "arrival"
                                 : end == TravelLegs::OffFirstEnd::Abort ? "abort"
@@ -968,6 +973,8 @@ void LeaveStranded(PlayerbotAI* botAI, Player* bot, TravelLegs::Trip& trip, Trav
 // stop the vessel stands at (StopStoodAt; a stop without rows is waited out), under the same stand test
 TravelLegs::OffStep GetOffFirst(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
 {
+    BotTravel& travel = botAI->GetTravel();
+    TravelLegs::CrossFor const owner = travel.OwnerOf(data);
     TravelLegs::Trip& trip = data.trip;
     Transport* const ridden = bot->GetTransport();
     TravelLegs::Observation seen;
@@ -977,7 +984,7 @@ TravelLegs::OffStep GetOffFirst(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
     seen.aboardGuid = membership.Guid;
     seen.membershipAvailable = membership.Available;
     if (membership.Available)
-        seen.passengerOutcome = TakePassengerOutcome(*bot, data);
+        seen.passengerOutcome = TakePassengerOutcome(*bot, owner);
     bool const rides = ridden && membership.Available && membership.Guid == trip.offFirst.guid;
     if (rides)
     {
@@ -997,8 +1004,8 @@ TravelLegs::OffStep GetOffFirst(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
     }
     uint8 const boxed = trip.offFirst.boxed;
     TravelLegs::OffStep const step = TravelLegs::StepOffFirst(trip, seen);
-    if (data.passengerMotion && !TravelLegs::CrossUnderWay(trip))
-        TransportGeometry::DiscardMotion(*bot, data.passengerMotion);
+    if (!TravelLegs::CrossUnderWay(trip))
+        travel.DiscardStep(owner);
     if (rides && step == TravelLegs::OffStep::Deck)
         WalkDeckToRow(botAI, bot, data, seen);
     else if (rides && step == TravelLegs::OffStep::Disembark)
@@ -1078,9 +1085,9 @@ bool VesselLeaveStep(PlayerbotAI* botAI, Player* bot)
     TravelLegs::VesselLeave const act = TravelLegs::DecideVesselLeave(facts);
     if (act == TravelLegs::VesselLeave::None)
     {
-        if (sinceMs || off.passengerMotion)
+        if (sinceMs || travel.StepInHand().Of(TravelLegs::CrossFor::GetOff))
         {
-            TransportGeometry::DiscardMotion(*bot, off.passengerMotion);
+            travel.DiscardStep(TravelLegs::CrossFor::GetOff);
             off = HeldTrip{};
         }
         return false;
@@ -1140,10 +1147,8 @@ static int32 CrossingLeftMs(Player const& bot, std::optional<TravelLifecycle::Pa
 // BotTravel::PaceMs's scan part (WT70e, PLAN 3.21 (13)): a transport leg or the get-off by ScanPaceMs; a follower whose
 // own step is around a docking, or whose master is on a transport leg, by the same rule; an errand's tame or stable
 // stop (TravelKeepsOnFoot; upkeep's WU21) at the pace it had before WT70d. None: not the scan's to set. The bot's own
-// crossing in flight, the leg's or the follower's (followMotion), holds the next check until its end
-// (TravelLegs::CrossingPaceMs, WT70e-b3)
-std::optional<uint32> TravelScanPaceMs(PlayerbotAI* botAI, Player* bot, TravelLegs::FollowCrossing const& follow,
-                                       std::optional<TravelLifecycle::PassengerMotion> const& followMotion)
+// crossing in flight, whoever began it, holds the next check until its end (TravelLegs::CrossingPaceMs, WT70e-b3)
+std::optional<uint32> TravelScanPaceMs(PlayerbotAI* botAI, Player* bot)
 {
     auto const* const travel = botAI->GetTravel().Trip();
     HeldTrip const& vesselOff = botAI->GetTravel().VesselOff();
@@ -1152,15 +1157,11 @@ std::optional<uint32> TravelScanPaceMs(PlayerbotAI* botAI, Player* bot, TravelLe
         paceMs = TransportLegPaceMs(*bot, travel->trip, botAI->GetBotSkill().GetCheckStaggerMs());
     else if (vesselOff.trip.offFirst.sinceMs)
         paceMs = TransportLegPaceMs(*bot, vesselOff.trip, botAI->GetBotSkill().GetCheckStaggerMs());
-    else if (std::optional<uint32> const followMs = FollowAboardPaceMs(botAI, bot, follow))
+    else if (std::optional<uint32> const followMs = FollowAboardPaceMs(botAI, bot, botAI->GetTravel().FollowState()))
         paceMs = followMs;
     else if (TravelKeepsOnFoot(botAI))
         paceMs = TravelLegs::TRANSPORT_SLOW_SCAN_MS;
-    std::optional<TravelLifecycle::PassengerMotion> const& own = travel && travel->passengerMotion
-                                                                     ? travel->passengerMotion
-                                                                 : vesselOff.passengerMotion ? vesselOff.passengerMotion
-                                                                                             : followMotion;
-    return TravelLegs::CrossingPaceMs(paceMs, CrossingLeftMs(*bot, own));
+    return TravelLegs::CrossingPaceMs(paceMs, CrossingLeftMs(*bot, botAI->GetTravel().StepInHand().motion));
 }
 
 // The 'lost while leaving' class (WT70e-b): at the passenger sample that ends a crossing without success, the spline
@@ -1213,11 +1214,12 @@ void WakeFollowers(Player* bot, TravelLegs::Trip& trip)
                   trip.legIdx, woken);
 }
 
-bool PassengerOwnsTravel(Player const& bot, HeldTrip const& data)
+bool PassengerOwnsTravel(BotTravel const& travel, Player const& bot, HeldTrip const& data)
 {
     TravelLegs::Aboard const ride{bot.GetTransport() || bot.HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT),
                                   bot.IsInFlight(), bot.GetVehicle() != nullptr};
-    return TravelLegs::OwnerOf(data.trip, data.passengerMotion.has_value(), ride) == TravelLegs::TravelOwner::Passenger;
+    bool const crosses = travel.StepInHand().Of(TravelLegs::CrossFor::Trip) != nullptr;
+    return TravelLegs::OwnerOf(data.trip, crosses, ride) == TravelLegs::TravelOwner::Passenger;
 }
 
 }  // namespace NewRpgInternal

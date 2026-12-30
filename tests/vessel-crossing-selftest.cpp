@@ -4,44 +4,29 @@
  * or (at your option) any later version.
  */
 
-// The crossing in hand (TravelLegs::StepCrossing, src/Ai/World/Rpg/VesselRules.h): its answers one by one, and against
-// the rule it is to replace, FollowStep. The trip and its get-off ask it already: travel-legs-selftest.cpp drives them.
-//
-// The invariant of the comparison: a random docking is driven by the rules in use; beside them runs the same follower
-// asking StepCrossing (VesselCrossingOwners.h), which sees the same and is told the same (step issued, path refused,
-// walk ended), and keeps its own record. On every turn the two say the same act with the same row, write the same event
-// words with the same amounts, and hold the same state. A turn on which they do not is a difference: it is counted by
-// its kind and ends that docking. Only the named kinds below (Kind) may occur.
-//
-// The dockings: ships with a window, looping cars with one, cars without; followers that come early, late or with
-// little of the stand left; rows whose dock point, deck path or step fails, or whose step never reports; vessels that
-// leave under a step; a master that sails without the bot, comes back or gets off elsewhere. Then the wrong rules
-// (CrossMutant), one at a time: the single answers or the comparison find each.
+// The crossing in hand (TravelLegs::StepCrossing, src/Ai/World/Rpg/VesselRules.h): its answers one by one. Then the
+// wrong rules (CrossMutant), one at a time: the answers find each. Its owners (StepTransport, StepOffFirst, FollowStep)
+// are driven by travel-legs-selftest.cpp
 
 #define CROSSING_MUTANTS
 
-#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
-#include <map>
-#include <optional>
-#include <random>
 #include <string>
 #include <vector>
 
-#include "VesselCrossingOwners.h"
+#include "TravelLegRules.h"
 
 namespace
 {
-using namespace CrossingOwners;
+using namespace TravelLegs;
+using TravelCrossing::Direction;
+using TravelCrossing::NO_STOP;
 using TravelCrossing::Row;
 using TravelCrossing::Stop;
-using TravelLegs::CrossMutant;
-using TravelLegs::FollowAct;
-using TravelLegs::TransportSight;
-using Offset = TravelLifecycle::Point;
+using TravelLifecycle::Outcome;
 
 int passed = 0;
 int failed = 0;
@@ -55,606 +40,41 @@ void Check(bool condition, std::string const& name)
         std::printf("FAIL: %s\n", name.c_str());
 }
 
-constexpr std::uint32_t ENTRY = 5000;
-constexpr std::uint64_t VESSEL = 77;
-constexpr std::uint32_t FROM = 0;  // the stops' indices
-constexpr std::uint32_t TO = 1;
-constexpr float APART = 400.0f;
-
-// The kinds a difference may have; in each the rule in use reads the vessel wrongly
-enum class Kind : std::uint8_t
+// A stop of a vessel that stands 20 s of its period of 100 s, over the period's end; two rows each way
+Stop MakeStop()
 {
-    // A failed step's verdict: the stop its leader waits at counts as the vessel standing there. The new one says cut
-    // off, the row stays
-    PosedStepCut,
-    // The stand test: a follower on its way to a leader's stop counts a car without a window as standing there from
-    // before it came, and steps on at its first look. The new one waits for the second
-    CarNotSeenYet,
-    Unnamed
-};
-std::map<Kind, long> differences;
-std::map<std::string, long> seenWords;
-long turns = 0;
-bool loud = false;
-
-struct Random
-{
-    std::mt19937 engine;
-    int Whole(int low, int high) { return std::uniform_int_distribution<int>(low, high)(engine); }
-    float Real(float low, float high) { return low + (high - low) * static_cast<float>(Whole(0, 10000)) / 10000.0f; }
-    bool Chance(int percent) { return Whole(1, 100) <= percent; }
-};
-
-enum class Fault : std::uint8_t
-{
-    None,
-    PointRefused,  // the dock point has no path, or the deck path is refused
-    PointShort,    // the walk to the dock point ends short of it
-    StepFails,     // cancelled while the vessel stands
-    StepSilent     // never an outcome
-};
-
-struct Vessel
-{
-    Stop stops[2];
-    Fault board[2][TravelCrossing::MAX_ROWS]{};
-    Fault leave[2][TravelCrossing::MAX_ROWS]{};
-    std::uint32_t periodMs{0};
-    std::uint32_t stands[2]{};
-    std::uint32_t half{0};  // the second stand's start
-    std::uint32_t phase{0};
-    std::uint32_t shift{0};  // of the period's count against its first stand
-    bool window{false};
-    bool creeps{false};  // a car that shifts a little during its stand
-
-    std::uint32_t Local(std::uint32_t now) const { return (now + phase) % periodMs; }
-    std::uint32_t Progress(std::uint32_t now) const { return (Local(now) + shift) % periodMs; }
-
-    // Its yards along the way from the first stop to the second
-    float Along(std::uint32_t now) const
+    Stop stop;
+    stop.entry = 5000;
+    stop.stop = 1;
+    stop.x = 1000.0f;
+    stop.hasWindow = true;
+    stop.periodMs = 100000;
+    stop.arriveMs = 90000;
+    stop.departMs = 10000;
+    stop.boardCount = stop.leaveCount = 2;
+    for (std::uint8_t r = 0; r < 2; ++r)
     {
-        std::uint32_t const at = Local(now);
-        auto const eased = [](std::uint32_t in, std::uint32_t length)
+        auto const make = [&](float side)
         {
-            float const u = static_cast<float>(in) / static_cast<float>(length);
-            return u * u * (3.0f - 2.0f * u) * APART;
+            Row row;
+            row.seq = r;
+            row.kind = TravelCrossing::Kind::Walk;
+            row.gap = 2.0f;
+            row.rise = 0.5f;
+            row.deck = {-10.0f, side + 4.0f * r, 1.0f};
+            row.dock = {stop.x - 12.0f, side + 4.0f * r, 0.5f};
+            return row;
         };
-        if (at < stands[0])
-            return creeps && at > stands[0] / 2 ? 0.19f : creeps ? -0.19f : 0.0f;
-        if (at < half)
-            return eased(at - stands[0], half - stands[0]);
-        if (at < half + stands[1])
-            return APART;
-        return APART - eased(at - half - stands[1], periodMs - half - stands[1]);
+        stop.board[r] = make(3.0f);
+        stop.leave[r] = make(-12.0f);
     }
-
-    Point At(std::uint32_t now) const
-    {
-        float const along = Along(now);
-        std::uint32_t const map = along < APART / 2.0f ? stops[0].mapId : stops[1].mapId;
-        return {map, stops[0].x + along, stops[0].y, stops[0].z};
-    }
-
-    TransportSight See(std::uint32_t now, std::uint32_t map) const
-    {
-        TransportSight sight;
-        sight.scanned = true;
-        sight.at = At(now);
-        sight.found = sight.at.mapId == map;
-        if (!sight.found)
-            return sight;
-        sight.guid = VESSEL;
-        sight.o = stops[0].o;
-        sight.mesh = true;
-        sight.periodMs = periodMs;
-        sight.progressMs = window ? Progress(now) : 0;
-        return sight;
-    }
-
-    std::uint32_t Docked(std::uint32_t now) const
-    {
-        TransportSight const sight = See(now, At(now).mapId);
-        return TravelLegs::PosedAt(sight, stops[0]) ? FROM : TravelLegs::PosedAt(sight, stops[1]) ? TO : NO_STOP;
-    }
-    Stop const* Record(std::uint32_t index) const { return index == NO_STOP ? nullptr : &stops[index]; }
-};
-
-Vessel MakeVessel(Random& random, bool maybeNoExit)
-{
-    Vessel vessel;
-    int const kind = random.Whole(0, 2);  // ship, looping car, car without a window
-    vessel.window = kind < 2;
-    vessel.creeps = kind == 2 && random.Chance(15);
-    for (std::uint32_t& stand : vessel.stands)
-        stand = kind == 0 ? random.Whole(5000, 60000) : random.Whole(1300, 8000);
-    std::uint32_t const legA = kind == 0 ? random.Whole(15000, 60000) : random.Whole(3000, 15000);
-    std::uint32_t const legB = kind == 0 ? random.Whole(15000, 60000) : random.Whole(3000, 15000);
-    vessel.half = vessel.stands[0] + legA;
-    vessel.periodMs = vessel.half + vessel.stands[1] + legB;
-    vessel.phase = random.Whole(0, vessel.periodMs - 1);
-    vessel.shift = random.Whole(0, vessel.periodMs - 1);
-    bool const apart = kind == 0 && random.Chance(60);
-    int const faults = random.Chance(50) ? random.Whole(10, 60) : 0;
-    for (std::uint32_t i = 0; i < 2; ++i)
-    {
-        Stop& stop = vessel.stops[i];
-        stop.entry = ENTRY;
-        stop.stop = i + 1;
-        stop.mapId = i && apart ? 1 : 0;
-        stop.x = 1000.0f + (i ? APART : 0.0f);
-        stop.o = 0.5f;
-        stop.hasWindow = vessel.window;
-        std::uint32_t const arrive = i ? vessel.half : 0;
-        stop.arriveMs = vessel.window ? (arrive + vessel.shift) % vessel.periodMs : 0;
-        stop.departMs = vessel.window ? (arrive + vessel.stands[i] + vessel.shift) % vessel.periodMs : 0;
-        stop.periodMs = vessel.window ? vessel.periodMs : 0;
-        stop.boardCount = static_cast<std::uint8_t>(random.Whole(1, 3));
-        stop.leaveCount = static_cast<std::uint8_t>(random.Whole(maybeNoExit ? 0 : 1, 3));
-        for (std::uint8_t r = 0; r < TravelCrossing::MAX_ROWS; ++r)
-        {
-            auto const make = [&](float side)
-            {
-                Row row;
-                row.seq = r;
-                row.kind = random.Chance(30) ? TravelCrossing::Kind::Jump : TravelCrossing::Kind::Walk;
-                row.gap = random.Real(1.0f, 4.0f);
-                row.rise = random.Real(-1.0f, 1.0f);
-                row.deck = {-10.0f, side + 4.0f * r, 1.0f};
-                row.dock = {stop.x - 10.0f - row.gap, side + 4.0f * r, 1.0f - row.rise};
-                return row;
-            };
-            stop.board[r] = make(3.0f);
-            stop.leave[r] = make(-12.0f);
-            auto const fault = [&](int first)
-            { return random.Chance(faults) ? static_cast<Fault>(random.Whole(first, 4)) : Fault::None; };
-            vessel.board[i][r] = fault(1);
-            vessel.leave[i][r] = fault(1);
-        }
-    }
-    return vessel;
-}
-
-// The bot and what it does, by the clock
-struct Bot
-{
-    bool aboard{false};
-    Point at;       // ashore
-    Offset offset;  // aboard
-
-    struct Step
-    {
-        std::uint32_t endMs{0};
-        std::uint32_t stop{0};
-        bool boards{false};
-        Fault fault{Fault::None};
-        bool silentCut{false};
-        Row row;
-    };
-    std::optional<Step> step;
-
-    struct Move
-    {
-        std::uint32_t startMs{0};
-        std::uint32_t endMs{0};
-        Point from;
-        Point to;
-        Offset deckFrom;
-        Offset deckTo;
-        std::uint32_t mark{0};
-    };
-    std::optional<Move> move;
-    std::uint32_t marks{0};
-
-    Point Where(Vessel const& vessel, std::uint32_t now) const
-    {
-        if (!aboard)
-            return at;
-        Point where = vessel.At(now);
-        return {where.mapId, where.x + offset.X, where.y + offset.Y, where.z + offset.Z};
-    }
-
-    void Walk(std::uint32_t now)
-    {
-        if (!move)
-            return;
-        float const length = static_cast<float>(std::max<std::uint32_t>(move->endMs - move->startMs, 1));
-        float const u = std::min(1.0f, static_cast<float>(now - move->startMs) / length);
-        auto const mix = [u](float a, float b) { return u >= 1.0f ? b : a + (b - a) * u; };
-        if (aboard)
-            offset = {mix(move->deckFrom.X, move->deckTo.X), mix(move->deckFrom.Y, move->deckTo.Y),
-                      mix(move->deckFrom.Z, move->deckTo.Z)};
-        else
-            at = {at.mapId, mix(move->from.x, move->to.x), mix(move->from.y, move->to.y),
-                  mix(move->from.z, move->to.z)};
-        if (u >= 1.0f)
-            move.reset();
-    }
-
-    void GoTo(Point const& to, std::uint32_t now)
-    {
-        move = Move{
-            now,    now + static_cast<std::uint32_t>(TravelRoute::Distance(at, to) / 7.0f * 1000.0f), at, to, {}, {},
-            ++marks};
-    }
-
-    void GoOnDeck(Offset const& to, std::uint32_t now)
-    {
-        float const yards = std::sqrt(TravelLifecycle::DistanceSquared(offset, to));
-        move = Move{now, now + static_cast<std::uint32_t>(yards / 7.0f * 1000.0f), {}, {}, offset, to, ++marks};
-    }
-
-    void Begin(Random& random, Vessel const& vessel, std::uint32_t stop, bool boards, Row const& row, std::uint32_t now)
-    {
-        float const start = boards ? TravelRoute::Distance(at, {at.mapId, row.dock.x, row.dock.y, row.dock.z})
-                                   : TravelLegs::OffsetYards(offset, row.deck);
-        TravelCrossing::Move const plan =
-            TravelCrossing::MoveOf(row, boards ? Direction::Board : Direction::Leave, start);
-        std::uint32_t lastMs = static_cast<std::uint32_t>(plan.seconds * 1000.0f) + random.Whole(0, 600);
-        if (random.Chance(8))
-            lastMs += random.Whole(1000, 3500);
-        Fault const fault = (boards ? vessel.board : vessel.leave)[stop][row.seq];
-        if (fault == Fault::StepFails)
-            lastMs = random.Whole(50, 1200);
-        step = Step{now + lastMs, stop, boards, fault, random.Chance(30), row};
-        move.reset();
-    }
-
-    // The passenger check's verdict on the step, once
-    std::optional<Outcome> Settle(Random& random, Vessel const& vessel, std::uint32_t now)
-    {
-        if (!step || step->fault == Fault::StepSilent)
-            return std::nullopt;
-        std::optional<Outcome> outcome;
-        if (now >= step->endMs && vessel.Docked(step->endMs) == step->stop)
-            outcome = step->fault == Fault::StepFails ? Outcome::Cancelled
-                      : step->boards                  ? Outcome::Boarded
-                                                      : Outcome::Exited;
-        else if (vessel.Docked(now) != step->stop && !step->silentCut)
-            outcome = step->boards && random.Chance(10) ? Outcome::Lost : Outcome::Cancelled;
-        if (!outcome)
-            return std::nullopt;
-        Row const& row = step->row;
-        if (outcome == Outcome::Boarded)
-        {
-            aboard = true;
-            offset = {row.deck.x, row.deck.y, row.deck.z};
-        }
-        else if (outcome == Outcome::Exited)
-        {
-            aboard = false;
-            at = {vessel.stops[step->stop].mapId, row.dock.x, row.dock.y, row.dock.z};
-        }
-        else if (step->boards && random.Chance(50))
-            at.x += random.Real(-3.0f, 3.0f);  // it fell back beside the edge
-        step.reset();
-        return outcome;
-    }
-};
-
-std::string Notes(std::vector<TransportNote> const& notes, std::size_t from)
-{
-    std::string words;
-    for (std::size_t i = from; i < notes.size(); ++i)
-        words += std::string(TravelLegs::TransportSource(notes[i].event)) + ":" + std::to_string(notes[i].entry) + ":" +
-                 std::to_string(notes[i].amount) + " ";
-    return words;
-}
-
-void Differ(Kind kind, unsigned seed, char const* who, std::uint32_t now, std::string const& old,
-            std::string const& fresh)
-{
-    long& count = differences[kind];
-    if (++count <= 6 && loud)
-        std::printf("  kind %d, %s, seed %u, at %u: in use [%s], new [%s]\n", static_cast<int>(kind), who, seed, now,
-                    old.c_str(), fresh.c_str());
-}
-
-void Count(std::string const& who, std::vector<TransportNote> const& notes)
-{
-    if (TravelLegs::crossMutant == CrossMutant::None)
-        for (TransportNote const& note : notes)
-            ++seenWords[who + " " + TravelLegs::TransportSource(note.event)];
-}
-
-// The rule in use says the row failed, the new one that the vessel left
-bool CutNotFailed(std::string const& old, std::string const& fresh)
-{
-    return old.find("cross_failed") != std::string::npos && fresh.find("cross_cut") != std::string::npos;
-}
-
-std::uint32_t LateStart(Random& random, Vessel& vessel, std::uint32_t now)
-{
-    // A third of the bots come while the vessel stands with little of its stand left
-    if (random.Chance(33))
-        vessel.phase =
-            (vessel.stands[0] - random.Whole(0, 4000) + 4 * vessel.periodMs - now % vessel.periodMs) % vessel.periodMs;
-    return now;
-}
-
-// The leader: a bot on a transport leg from the first stop to the second, or a player
-struct Master
-{
-    bool isBot{true};
-    bool aboard{false};
-    std::uint32_t side{FROM};  // ashore: at which stop
-    bool crossing{false};      // a bot about to step aboard (Boarding::Board)
-    std::uint32_t actMs{0};    // its next act
-    std::uint32_t boards{0};
-
-    void Turn(Random& random, Vessel const& vessel, std::uint32_t now)
-    {
-        std::uint32_t const docked = vessel.Docked(now);
-        if (docked == NO_STOP)
-        {
-            crossing = false;
-            actMs = 0;
-            if (!aboard && random.Chance(1) && random.Chance(10))
-                side = side == FROM && vessel.stops[0].mapId == vessel.stops[1].mapId ? TO : FROM;  // by its own way
-            return;
-        }
-        if (!actMs)
-            actMs = now + random.Whole(200, 5000);
-        if (now < actMs)
-            return;
-        actMs = now + random.Whole(500, 6000);
-        if (aboard)
-        {
-            if (random.Chance(docked == TO ? 80 : 15))
-            {
-                aboard = false;
-                side = docked;
-            }
-        }
-        else if (docked == side && (crossing || !isBot))
-        {
-            aboard = random.Chance(85);
-            crossing = false;
-            boards += aboard;
-        }
-        else if (docked == side && (side == FROM || random.Chance(20)))
-        {
-            crossing = true;
-            actMs = now + random.Whole(100, 1500);
-        }
-    }
-
-    Point At(Vessel const& vessel, std::uint32_t now) const
-    {
-        if (aboard)
-            return vessel.At(now);
-        TravelCrossing::Spot const& dock = side == FROM ? vessel.stops[0].board[0].dock : vessel.stops[1].leave[0].dock;
-        return {vessel.stops[side].mapId, dock.x, dock.y + 1.0f, dock.z};
-    }
-};
-
-// What FollowVessel reads (NewRpgFollow.cpp)
-FollowOwner::View Look(Vessel const& vessel, Bot const& bot, Master const& master,
-                       TravelLegs::FollowCrossing::OwedRide const& owed, std::uint32_t now)
-{
-    FollowOwner::View view;
-    view.nowMs = now;
-    view.bot = bot.Where(vessel, now);
-    view.offset = bot.offset;
-    std::uint32_t const docked = vessel.Docked(now);
-    std::uint32_t const progress = vessel.window ? vessel.Progress(now) : 0;
-    if (bot.aboard && master.aboard)
-    {
-        view.vessel = VESSEL;
-        view.entry = ENTRY;
-        view.aboard = view.masterAboard = true;
-        view.ahead = master.isBot ? &vessel.stops[TO] : nullptr;
-        view.progressMs = progress;
-        return view;
-    }
-    Point const leader = master.At(vessel, now);
-    bool const here = vessel.At(now).mapId == view.bot.mapId;
-    bool const vesselSeen = here && (owed.vessel || master.aboard || bot.aboard);
-    if (owed.vessel)
-    {
-        view.owedStop = vessel.Record(owed.from);
-        view.owedLeave = vessel.Record(owed.to);
-        view.masterBack = !master.aboard && view.owedStop && master.side == owed.from;
-    }
-    if (!vesselSeen)
-    {
-        if (owed.vessel || bot.aboard || master.aboard || master.side != FROM)
-            return view;
-        if (!TravelLegs::NearStop(vessel.stops[FROM], view.bot))
-            return view;
-        view.stop = &vessel.stops[FROM];
-        view.stopIndex = FROM;
-        view.posed = true;
-        if (!master.isBot || docked != FROM)
-            return view;
-        view.posed = !master.crossing;
-        view.vessel = VESSEL;
-        view.entry = ENTRY;
-        view.progressMs = progress;
-        view.periodMs = vessel.periodMs;
-        return view;
-    }
-    view.vessel = VESSEL;
-    view.entry = ENTRY;
-    view.aboard = bot.aboard;
-    view.masterAboard = master.aboard;
-    if (view.aboard)
-        view.direction = Direction::Leave;
-    view.progressMs = progress;
-    view.periodMs = vessel.periodMs;
-    view.stop = vessel.Record(docked);
-    view.stopIndex = docked;
-    if (owed.vessel && owed.to == NO_STOP && !master.aboard && view.stop && docked != owed.from &&
-        TravelLegs::NearStopRows(*view.stop, leader, Direction::Leave, TravelLegs::PLAYER_STOP_YARDS))
-        view.masterOffAt = docked;
-    if (master.aboard && master.isBot)
-    {
-        view.masterFrom = FROM;
-        view.masterTo = TO;
-    }
-    view.hold = view.aboard && !master.aboard && view.stop && !owed.vessel && master.isBot && master.crossing &&
-                docked == master.side && docked == FROM;
-    return view;
-}
-
-void RunFollower(unsigned seed)
-{
-    Random random{std::mt19937(seed)};
-    Vessel vessel = MakeVessel(random, false);
-    std::uint32_t now = LateStart(random, vessel, random.Whole(2000, 900000));
-    Master master;
-    master.isBot = random.Chance(50);
-    Bot bot;
-    Row const& first = vessel.stops[0].board[0];
-    bot.at = {vessel.stops[0].mapId, first.dock.x - random.Real(0.0f, 50.0f), first.dock.y, first.dock.z};
-    if (random.Chance(25))
-    {
-        bot.aboard = master.aboard = true;
-        bot.offset = {random.Real(-10.0f, 0.0f), random.Real(-12.0f, 3.0f), 1.0f};
-    }
-    TravelLegs::FollowCrossing old;
-    FollowOwner fresh;
-    std::vector<TransportNote> oldNotes;
-    std::vector<TransportNote> newNotes;
-    std::size_t noted = 0;
-    int const tick = random.Whole(40, 500);
-    // Some long enough for an owed ride's clock to run out, twice
-    std::uint32_t const untilMs =
-        now + 30000 + (random.Chance(20) ? 14 * vessel.periodMs + 120000 : 5 * vessel.periodMs);
-    bool same = true;
-    while (now < untilMs && same)
-    {
-        now += random.Chance(2) ? random.Whole(500, 3000) : random.Whole(tick / 2, tick * 3 / 2);
-        ++turns;
-        bot.Walk(now);
-        master.Turn(random, vessel, now);
-        // Another map than its master's: the step has no work, the passenger check goes on
-        if (master.At(vessel, now).mapId != bot.Where(vessel, now).mapId)
-            continue;
-        std::optional<Outcome> outcome = bot.Settle(random, vessel, now);
-        for (int pass = 0; pass < 8 && same; ++pass)
-        {
-            FollowOwner::View view = Look(vessel, bot, master, old.owed, now);
-            view.outcome = outcome;
-            outcome.reset();
-            std::uint32_t const workedAt = old.stop;
-            bool const judged = old.crossMs != 0;
-            FollowOwner::Answer const was = FollowStep(old, view, oldNotes);
-            FollowOwner::Answer const is = fresh.Step(view, TO, newNotes);
-            if (bot.step && !old.crossMs)
-                bot.step.reset();
-            same = was.act == is.act && was.row == is.row &&
-                   (was.act != FollowAct::Cross || std::fabs(was.move.seconds - is.move.seconds) < 0.001f);
-            bool again = false;
-            if (same && was.act == FollowAct::Walk)
-            {
-                Stop const& stop = *(view.stop ? view.stop : view.owedStop);
-                std::uint32_t const index = view.stop ? view.stopIndex : old.owed.from;
-                Point const dock{stop.mapId, was.row->dock.x, was.row->dock.y, was.row->dock.z};
-                float const yards = TravelRoute::Distance(bot.at, dock);
-                bool const ours = old.walkMark && old.walkMark == bot.marks;
-                Fault const fault = vessel.board[index][was.row->seq];
-                if (!bot.move && !bot.step && !bot.aboard)
-                {
-                    if (ours)
-                    {
-                        bool const more = FollowWalkEnded(old, stop, yards, false, oldNotes);
-                        same = more == CrossWalkEnded(fresh.crossing, stop, yards, newNotes);
-                        again = !more;
-                    }
-                    if (same && !again && fault == Fault::PointRefused)
-                    {
-                        FollowWalkEnded(old, stop, yards, true, oldNotes);
-                        CrossRowRefused(fresh.crossing, stop, newNotes);
-                        again = true;
-                    }
-                    else if (same && !again)
-                    {
-                        Point to = dock;
-                        if (fault == Fault::PointShort)
-                        {
-                            float const share = yards > 6.0f ? 1.0f - 4.0f / yards : 0.0f;
-                            to = {bot.at.mapId, bot.at.x + (dock.x - bot.at.x) * share,
-                                  bot.at.y + (dock.y - bot.at.y) * share, bot.at.z + (dock.z - bot.at.z) * share};
-                        }
-                        bot.GoTo(to, now);
-                        FollowWalkIssued(old, yards, bot.marks);
-                        CrossWalkBegun(fresh.crossing, yards, bot.marks);
-                    }
-                }
-            }
-            else if (same && was.act == FollowAct::Deck && !bot.step && !bot.move && random.Chance(90))
-            {
-                std::uint32_t const index = view.stop ? view.stopIndex : TO;
-                if (vessel.leave[index][was.row->seq] != Fault::PointRefused)
-                    bot.GoOnDeck({was.row->deck.x, was.row->deck.y, was.row->deck.z}, now);
-                else if (view.stop)
-                {
-                    FollowRowRefused(old, *view.stop, view.direction, oldNotes);
-                    CrossRowRefused(fresh.crossing, *view.stop, newNotes);
-                }
-                else
-                {
-                    FollowAheadRefused(old);
-                    fresh.aheadRefused = true;
-                }
-            }
-            else if (same && was.act == FollowAct::Cross && !bot.step && !bot.move && random.Chance(90))
-            {
-                bot.Begin(random, vessel, view.stopIndex, view.direction == Direction::Board, *was.row, now);
-                FollowCrossIssued(old, *view.stop, view.direction, now, oldNotes);
-                CrossBegun(fresh.crossing, *view.stop, now, newNotes);
-            }
-            std::string const oldWords = Notes(oldNotes, noted);
-            std::string const newWords = Notes(newNotes, noted);
-            TravelLegs::FollowCrossing::OwedRide const& a = old.owed;
-            TravelLegs::FollowCrossing::OwedRide const& b = fresh.owed;
-            bool const held = a.vessel == b.vessel && a.from == b.from && a.to == b.to && a.sinceMs == b.sinceMs &&
-                              a.boundMs == b.boundMs && a.aboard == b.aboard &&
-                              old.aheadRefused == fresh.aheadRefused &&
-                              (old.crossMs != 0) == (fresh.crossing.begunMs != 0);
-            if (!same || !held || oldWords != newWords)
-            {
-                same = false;
-                bool const posedCut = judged && view.posed && !view.vessel && workedAt == view.stopIndex &&
-                                      CutNotFailed(oldWords, newWords);
-                bool const unseen = !vessel.window && was.act == FollowAct::Cross && is.act == FollowAct::Wait &&
-                                    now - fresh.crossing.standsMs < TravelLegs::TRANSPORT_SCAN_MS &&
-                                    old.posedMs < fresh.crossing.standsMs;
-                Differ(posedCut ? Kind::PosedStepCut
-                       : unseen ? Kind::CarNotSeenYet
-                                : Kind::Unnamed,
-                       seed, "follower", now, std::to_string(static_cast<int>(was.act)) + " " + oldWords,
-                       std::to_string(static_cast<int>(is.act)) + " " + newWords);
-            }
-            noted = oldNotes.size();
-            if (TravelLegs::crossMutant == CrossMutant::None && old.owed.vessel && !a.aboard)
-                ++seenWords["follower turns owing a ride"];
-            if (!again)
-                break;
-        }
-    }
-    Count("follower", oldNotes);
-}
-
-long Compare(unsigned first, unsigned count)
-{
-    differences.clear();
-    for (unsigned seed = first; seed < first + count; ++seed)
-        RunFollower(seed);
-    return differences[Kind::Unnamed];
+    return stop;
 }
 
 // The answers one by one
 void Direct()
 {
-    Random random{std::mt19937(7)};
-    Vessel vessel = MakeVessel(random, false);
-    Stop stop = vessel.stops[0];
-    stop.hasWindow = true;
-    stop.periodMs = 100000;
-    stop.arriveMs = 90000;
-    stop.departMs = 10000;  // over the period's end
-    stop.boardCount = stop.leaveCount = 2;
+    Stop stop = MakeStop();
     std::vector<TransportNote> notes;
     Crossing crossing;
     CrossView view;
@@ -669,10 +89,19 @@ void Direct()
     auto const step = [&] { return StepCrossing(crossing, view, notes); };
     view.bot = dockAt(0, 5.0f);
     Check(step().word == CrossWord::Walk, "off the dock point: walk");
+    view.bot = dockAt(0, 1.5f);
+    Check(step().word == CrossWord::Walk, "1.5 yards off it: still walk");
     view.bot = dockAt(0, 0.0f);
     CrossAnswer answer = step();
     Check(answer.word == CrossWord::Cross && answer.stands && answer.row == &stop.board[0],
           "on it, in the window: cross");
+    // The move and the slack end with the window, and 1 ms after it
+    std::uint32_t const needMs = static_cast<std::uint32_t>(std::ceil(answer.move.seconds * 1000.0f)) + CROSS_SLACK_MS;
+    view.progressMs = stop.departMs - needMs;
+    Check(step().word == CrossWord::Cross, "just time for the move and its slack: cross");
+    ++view.progressMs;
+    Check(step().word == CrossWord::Wait, "a millisecond of the slack missing: wait");
+    view.progressMs = 95000;
     view.nowMs = 15900;
     Check(step().word == CrossWord::Wait, "a look 14.9 s old with 15 s left then: too late");
     view.nowMs = 1000;
@@ -774,35 +203,18 @@ constexpr char const* MUTANTS[] = {"no slack for the step",
 static_assert(std::size(MUTANTS) + 1 == static_cast<std::size_t>(CrossMutant::Count), "a name for each wrong rule");
 }  // namespace
 
-int main(int argc, char** argv)
+int main()
 {
-    unsigned const count = argc > 1 ? static_cast<unsigned>(std::stoul(argv[1])) : 4000;
     Direct();
-    loud = true;
-    long const unnamed = Compare(1, count);
-    loud = false;
-    std::printf("%u dockings, %ld turns\n", count, turns);
-    for (auto const& [word, times] : seenWords)
-        std::printf("  %-32s %ld\n", word.c_str(), times);
-    std::printf(
-        "differences: a cut step taken for a failed row %ld, a car taken for standing at a first look %ld, "
-        "unnamed %ld\n",
-        differences[Kind::PosedStepCut], differences[Kind::CarNotSeenYet], unnamed);
-    Check(unnamed == 0, "no difference without a name");
-    for (char const* const word : {"follower crossed", "follower cross_failed", "follower cross_cut",
-                                   "follower follow_timeout", "follower turns owing a ride"})
-        Check(seenWords[word] >= 20, std::string("the dockings hold enough of: ") + word);
-
     int missed = 0;
     for (std::size_t m = 0; m < std::size(MUTANTS); ++m)
     {
-        TravelLegs::crossMutant = static_cast<CrossMutant>(m + 1);
+        crossMutant = static_cast<CrossMutant>(m + 1);
         int const answers = WrongAnswers();
-        long const found = Compare(1, count / 4);
-        std::printf("mutant \"%s\": %d answers, %ld dockings\n", MUTANTS[m], answers, found);
-        missed += !answers && !found;
+        std::printf("mutant \"%s\": %d answers\n", MUTANTS[m], answers);
+        missed += !answers;
     }
-    TravelLegs::crossMutant = CrossMutant::None;
+    crossMutant = CrossMutant::None;
     std::printf("mutants missed: %d\n", missed);
     Check(missed == 0, "every wrong rule is found");
     std::printf("vessel-crossing: %d passed, %d failed\n", passed, failed);

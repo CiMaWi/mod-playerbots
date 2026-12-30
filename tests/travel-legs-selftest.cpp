@@ -3672,12 +3672,13 @@ void CheckFollowAboard()
     TravelLegs::FollowDecision const cross = FollowStep(follow, FollowAt(&STOP_TOP, on, 3000, dock), notes);
     Check(cross.act == FollowAct::Cross && cross.row == &STOP_TOP.board[0] && !cross.move.jump,
           "case 15: at the pose for a scan's time: crosses by row 0");
-    TravelLegs::FollowCrossIssued(follow, STOP_TOP, on, 3000, notes);
+    TravelLegs::CrossBegun(follow.crossing, STOP_TOP, 3000, notes);
     Check(last(notes, TransportEvent::Cross, 100) &&
               FollowStep(follow, FollowAt(&STOP_TOP, on, 3200, dock), notes).act == FollowAct::UnderWay,
           "case 15: cross (stop 1, boarding, row 0), under way");
     Check(FollowStep(follow, FollowAt(nullptr, on, 3500, dock, {}, Passenger::Boarded), notes).act == FollowAct::None &&
-              last(notes, TransportEvent::Crossed, 100) && follow.stop == TC::NO_STOP && !follow.crossMs,
+              last(notes, TransportEvent::Crossed, 100) && follow.crossing.stop == TC::NO_STOP &&
+              !follow.crossing.begunMs,
           "case 15: boarded: crossed, the follow code goes on aboard");
 
     // Off by the leaving rows of the stop the car stands at
@@ -3691,7 +3692,7 @@ void CheckFollowAboard()
           "case 15: on the deck point, the car at the pose for half a scan's time: waits");
     Check(FollowStep(follow, FollowAt(&STOP_BOTTOM, off, 21000, dock, deck), notes).act == FollowAct::Cross,
           "case 15: crosses off by the leaving row");
-    TravelLegs::FollowCrossIssued(follow, STOP_BOTTOM, off, 21000, notes);
+    TravelLegs::CrossBegun(follow.crossing, STOP_BOTTOM, 21000, notes);
     Check(FollowStep(follow, FollowAt(&STOP_BOTTOM, off, 21500, dock, deck, Passenger::Exited), notes).act ==
                   FollowAct::None &&
               last(notes, TransportEvent::Crossed, 210),
@@ -3703,7 +3704,7 @@ void CheckFollowAboard()
     FollowStep(failing, FollowAt(&STOP_TOP, on, 30000, dock), notes);
     Check(FollowStep(failing, FollowAt(&STOP_TOP, on, 31000, dock), notes).act == FollowAct::Cross,
           "case 15: a second follower crosses");
-    TravelLegs::FollowCrossIssued(failing, STOP_TOP, on, 31000, notes);
+    TravelLegs::CrossBegun(failing.crossing, STOP_TOP, 31000, notes);
     Check(FollowStep(failing, FollowAt(&STOP_TOP, on, 31500, dock, {}, Passenger::Cancelled), notes).act ==
                   FollowAct::None &&
               last(notes, TransportEvent::CrossFailed, 100),
@@ -3716,22 +3717,22 @@ void CheckFollowAboard()
           "case 15: the car left and stands there again: row 0 anew");
 
     // The vessel leaves under a crossing without an outcome: cut by the bound, the row kept; and the walk ends
-    TravelLegs::FollowCrossIssued(failing, STOP_TOP, on, 45000, notes);
+    TravelLegs::CrossBegun(failing.crossing, STOP_TOP, 45000, notes);
     Check(FollowStep(failing, FollowAt(nullptr, on, 49000, dock), notes).act == FollowAct::UnderWay,
           "case 15: no outcome yet within the bound: under way");
     Check(FollowStep(failing, FollowAt(nullptr, on, 50000, dock), notes).act == FollowAct::None &&
-              last(notes, TransportEvent::CrossCut, 100) && !failing.crossMs,
+              last(notes, TransportEvent::CrossCut, 100) && !failing.crossing.begunMs,
           "case 15: no outcome after 5 s and the car gone: cross_cut, nothing to do");
     TravelLegs::FollowCrossing walker;
     FollowStep(walker, FollowAt(&STOP_TOP, on, 60000, away), notes);
     Check(FollowStep(walker, FollowAt(nullptr, on, 61000, away), notes).act == FollowAct::None &&
-              walker.stop == TC::NO_STOP,
+              walker.crossing.stop == TC::NO_STOP,
           "case 15: the car left during the walk to the dock point: nothing to do, the follow code goes on");
 
     // A refused deck path spends the row; a stop with a window decides by the vessel's progress
     TravelLegs::FollowCrossing refused;
     FollowStep(refused, FollowAt(&STOP_BOTTOM, off, 70000, dock, {1.0f, 0.0f, 0.0f}), notes);
-    TravelLegs::FollowRowRefused(refused, STOP_BOTTOM, off, notes);
+    TravelLegs::CrossRowRefused(refused.crossing, STOP_BOTTOM, notes);
     Check(last(notes, TransportEvent::CrossFailed, 210) &&
               FollowStep(refused, FollowAt(&STOP_BOTTOM, off, 70500, dock, deck), notes).act == FollowAct::None,
           "case 15: the deck path refused: cross_failed, no leaving row left at this docking");
@@ -3757,6 +3758,7 @@ void CheckFollowAboard()
     {
         TravelLegs::FollowView view = FollowAt(nullptr, TC::Direction::Board, nowMs, dock, offset);
         view.ahead = ahead ? ahead : &windowed;
+        view.aheadIndex = view.ahead->stop;
         view.progressMs = progressMs;
         return view;
     };
@@ -3780,7 +3782,7 @@ void CheckFollowAboard()
           "case 15: the master off, the follower on its deck point: crosses at once by row 0");
     TravelLegs::FollowCrossing aheadRefused;
     FollowStep(aheadRefused, riding(101500, 15500, place), notes);
-    TravelLegs::FollowAheadRefused(aheadRefused);
+    aheadRefused.aheadRefused = true;
     Check(notes.empty() && FollowStep(aheadRefused, riding(102000, 16000, place), notes).act == FollowAct::None &&
               !TravelLegs::FollowDue(aheadRefused, riding(102000, 16000, place)),
           "case 15: the walk ahead refused: no row spent, not asked again on this ride");
@@ -3803,12 +3805,32 @@ void CheckFollowAboard()
     FollowStep(near, FollowAt(&STOP_TOP, on, 90000, dock), notes);
     Check(FollowDue(near, FollowAt(&STOP_TOP, on, 90500, dock)), "case 15: waiting for the stand: still due");
     FollowStep(near, FollowAt(&STOP_TOP, on, 91000, dock), notes);
-    TravelLegs::FollowCrossIssued(near, STOP_TOP, on, 91000, notes);
+    TravelLegs::CrossBegun(near.crossing, STOP_TOP, 91000, notes);
     Check(FollowDue(near, FollowAt(nullptr, on, 91500, dock)), "case 15: a crossing under way: due, the car gone too");
     FollowStep(near, FollowAt(&STOP_TOP, on, 92000, dock, {}, Passenger::Cancelled), notes);
     Check(!FollowDue(near, FollowAt(&STOP_TOP, on, 92500, dock)), "case 15: the stop's rows spent: not due");
     Check(FollowDue(near, FollowAt(&STOP_BOTTOM, off, 93000, dock, deck)),
           "case 15: aboard at another stop with a leaving row: due");
+
+    // At the stop its leader waits at (posed), no vessel standing there: the bot waits on the dock point. A car without
+    // a window counts as standing from the second look at it, however long the bot was there; and a step the vessel
+    // left under is cut off, though the leader's stop is still asked
+    TravelLegs::FollowCrossing atLeaders;
+    TravelLegs::FollowView posed = FollowAt(&STOP_TOP, on, 94000, dock);
+    posed.posed = true;
+    Check(FollowStep(atLeaders, posed, notes).act == FollowAct::Wait, "case 15: at its leader's stop, no car: waits");
+    TravelLegs::FollowView car = FollowAt(&STOP_TOP, on, 95000, dock);
+    car.vessel = VESSEL;
+    bool const firstLook = FollowStep(atLeaders, car, notes).act == FollowAct::Wait;
+    car.nowMs = 95000 + TravelLegs::TRANSPORT_SCAN_MS;
+    Check(firstLook && FollowStep(atLeaders, car, notes).act == FollowAct::Cross,
+          "case 15: the car came: crosses at the second look, not at the first");
+    TravelLegs::CrossBegun(atLeaders.crossing, STOP_TOP, car.nowMs, notes);
+    posed.nowMs = 96000;
+    posed.outcome = Passenger::Cancelled;
+    Check(FollowStep(atLeaders, posed, notes).act == FollowAct::Wait && last(notes, TransportEvent::CrossCut, 100) &&
+              atLeaders.crossing.row == 0,
+          "case 15: the car left under the step, the leader ashore: cross_cut, the row stays");
 
     // The walk to the dock point (WT70d-b replay 6): a walk the navmesh did not carry the bot on (its move ended
     // without bringing it a reach nearer) or refused for lack of a path gives the dock point up: the row is spent and
@@ -3819,19 +3841,21 @@ void CheckFollowAboard()
     TravelLegs::FollowCrossing walking;
     notes.clear();
     Check(FollowStep(walking, atPier, notes).act == FollowAct::Walk &&
-              TravelLegs::FollowWalkEnded(walking, STOP_A, 20.0f, false, notes) && notes.empty(),
+              TravelLegs::CrossWalkEnded(walking.crossing, STOP_A, 20.0f, notes) && notes.empty(),
           "case 15: 20 yd from row 0's dock point and no walk issued yet: walks");
-    TravelLegs::FollowWalkIssued(walking, 20.0f, 1);
-    Check(TravelLegs::FollowWalkEnded(walking, STOP_A, 12.0f, false, notes) && notes.empty() && walking.spent == 0,
+    TravelLegs::CrossWalkBegun(walking.crossing, 20.0f, 1);
+    Check(TravelLegs::CrossWalkEnded(walking.crossing, STOP_A, 12.0f, notes) && notes.empty() &&
+              walking.crossing.row == 0,
           "case 15: the walk ended 8 yd nearer: walked again, no row spent");
-    TravelLegs::FollowWalkIssued(walking, 12.0f, 2);
-    bool const walkAgain = TravelLegs::FollowWalkEnded(walking, STOP_A, 12.5f, false, notes);
+    TravelLegs::CrossWalkBegun(walking.crossing, 12.0f, 2);
+    bool const walkAgain = TravelLegs::CrossWalkEnded(walking.crossing, STOP_A, 12.5f, notes);
     TravelLegs::FollowDecision const nextRow = FollowStep(walking, atPier, notes);
-    Check(!walkAgain && walking.spent == 1 && !notes.empty() && notes.back().event == TransportEvent::CrossFailed &&
-              nextRow.act == FollowAct::Walk && nextRow.row == &STOP_A.board[1],
+    Check(!walkAgain && walking.crossing.row == 1 && !notes.empty() &&
+              notes.back().event == TransportEvent::CrossFailed && nextRow.act == FollowAct::Walk &&
+              nextRow.row == &STOP_A.board[1],
           "case 15: the walk ended no nearer: cross_failed, the next row's dock point is walked to");
-    TravelLegs::FollowWalkIssued(walking, 20.0f, 3);
-    Check(!TravelLegs::FollowWalkEnded(walking, STOP_A, 20.0f, true, notes) && walking.spent == 2 &&
+    TravelLegs::CrossWalkBegun(walking.crossing, 20.0f, 3);
+    Check(TravelLegs::CrossRowRefused(walking.crossing, STOP_A, notes) && walking.crossing.row == 2 &&
               FollowStep(walking, atPier, notes).act == FollowAct::None,
           "case 15: the walk refused for lack of a path: the row spent, no row left at this docking");
 
@@ -4625,7 +4649,7 @@ void CheckFollowerOwesRide()
     TravelLegs::FollowDecision const cross = FollowStep(follow, view(&STOP_TOP, on, 21000, dock, false), notes);
     Check(cross.act == FollowAct::Cross && cross.row == &STOP_TOP.board[0],
           "case 19: boards at the next docking by the row");
-    TravelLegs::FollowCrossIssued(follow, STOP_TOP, on, 21000, notes);
+    TravelLegs::CrossBegun(follow.crossing, STOP_TOP, 21000, notes);
     Check(FollowStep(follow, view(&STOP_TOP, off, 21500, dock, false, place, Passenger::Boarded), notes).act ==
                   FollowAct::Wait &&
               follow.owed.aboard && notes.back().event == TransportEvent::Crossed,
@@ -4639,7 +4663,7 @@ void CheckFollowerOwesRide()
           "case 19: at the next stop: the deck walk to its leaving row");
     Check(FollowStep(follow, view(&STOP_BOTTOM, off, 31000, dock, false, deck), notes).act == FollowAct::Cross,
           "case 19: on the deck point a scan later: crosses off");
-    TravelLegs::FollowCrossIssued(follow, STOP_BOTTOM, off, 31000, notes);
+    TravelLegs::CrossBegun(follow.crossing, STOP_BOTTOM, 31000, notes);
     FollowStep(follow, view(&STOP_BOTTOM, off, 31500, dock, false, deck, Passenger::Exited), notes);
     Check(!follow.owed.vessel && notes.back().event == TransportEvent::Crossed &&
               !TravelLegs::FollowDue(follow, FollowAt(nullptr, on, 32000, away)),
@@ -4722,15 +4746,37 @@ void CheckFollowerOwesRide()
     FollowStep(ownWay, view(nullptr, on, 3000, away, true), notes);
     bool const owing = ownWay.owed.vessel != 0;
     TravelLegs::FollowOwnWay(ownWay);
-    Check(owing && !ownWay.owed.vessel && ownWay.stop == TravelCrossing::NO_STOP &&
+    Check(owing && !ownWay.owed.vessel && ownWay.crossing.stop == TravelCrossing::NO_STOP &&
               FollowStep(ownWay, view(nullptr, on, 9000, away, false), notes).act == FollowAct::None,
           "case 19: a trip of its own ends the debt");
+    // In mid-step the debt ends, and the step is still seen to its end
+    TravelLegs::FollowCrossing midStep;
+    owingFrom(midStep);
+    FollowStep(midStep, view(&STOP_TOP, on, 20000, dock, false), notes);
+    FollowStep(midStep, view(&STOP_TOP, on, 21000, dock, false), notes);
+    TravelLegs::CrossBegun(midStep.crossing, STOP_TOP, 21000, notes);
+    TravelLegs::FollowOwnWay(midStep);
+    Check(!midStep.owed.vessel &&
+              FollowStep(midStep, view(&STOP_TOP, on, 21200, dock, false), notes).act == FollowAct::UnderWay &&
+              FollowStep(midStep, view(&STOP_TOP, off, 21500, dock, false, place, Passenger::Boarded), notes).act ==
+                  FollowAct::None &&
+              notes.back().event == TransportEvent::Crossed && !midStep.owed.vessel,
+          "case 19: a trip of its own in mid-step: no debt, the step is seen to its end");
+    // Put ashore by something else than its own step: a leaving row spent aboard counts for no boarding row
+    TravelLegs::FollowCrossing thrown;
+    owingFrom(thrown);
+    thrown.owed.aboard = true;
+    FollowStep(thrown, view(&STOP_BOTTOM, off, 9000, dock, false, place), notes);
+    bool const rowSpent = TravelLegs::CrossRowRefused(thrown.crossing, STOP_BOTTOM, notes);
+    TravelLegs::FollowDecision const ashoreAgain = FollowStep(thrown, view(nullptr, on, 12000, away, false), notes);
+    Check(rowSpent && ashoreAgain.act == FollowAct::Walk && ashoreAgain.row == &STOP_TOP.board[0] && thrown.owed.vessel,
+          "case 19: put ashore with a leaving row spent: every boarding row of the owed stop is there");
     TravelLegs::FollowCrossing spent;
     FollowStep(spent, view(&STOP_TOP, on, 2000, away, true), notes);
     FollowStep(spent, view(nullptr, on, 3000, away, true), notes);
     FollowStep(spent, view(&STOP_TOP, on, 20000, dock, false), notes);
     FollowStep(spent, view(&STOP_TOP, on, 21000, dock, false), notes);
-    TravelLegs::FollowCrossIssued(spent, STOP_TOP, on, 21000, notes);
+    TravelLegs::CrossBegun(spent.crossing, STOP_TOP, 21000, notes);
     FollowStep(spent, view(&STOP_TOP, on, 21500, dock, false, {}, Passenger::Cancelled), notes);
     Check(!spent.owed.vessel && !TravelLegs::FollowDue(spent, view(nullptr, on, 22000, dock, false)),
           "case 19: the stop's only row failed while the car stood: no usable row, the debt ends");

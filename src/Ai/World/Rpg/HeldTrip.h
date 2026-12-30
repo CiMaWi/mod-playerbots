@@ -7,7 +7,6 @@
 #ifndef PLAYERBOTS_HELD_TRIP_H
 #define PLAYERBOTS_HELD_TRIP_H
 
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,7 +14,6 @@
 #include "Define.h"
 #include "ObjectGuid.h"
 #include "TravelLegTypes.h"
-#include "TravelLifecycleTypes.h"
 #include "TravelMgr.h"
 #include "TravelProgressState.h"
 #include "WalkWatch.h"
@@ -52,7 +50,6 @@ struct HeldTrip
     bool aside{false};        // QT38: the follower turned aside to a quest giver in reach; its clocks pause meanwhile
     // A refusal of the follower's judged order (NewRpgTravelWalk.cpp, WT64g), which MoveFarTo ends the leg with
     TravelLegs::FailReason walkRefused{TravelLegs::FailReason::None};
-    std::optional<TravelLifecycle::PassengerMotion> passengerMotion;
     // The last route request's goal nodes by walked yards (its EndChoice: graph index, yards; empty where the mesh
     // said nothing): the walk from the route's last node to the goal in a leave's rest (PA117c, TakeShortcut)
     std::vector<std::pair<uint32, float>> goalWalks;

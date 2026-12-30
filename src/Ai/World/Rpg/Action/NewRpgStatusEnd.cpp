@@ -76,8 +76,8 @@ struct RpgStatusCore
     static void Replace(PlayerbotAI* botAI, NewRpgInfo& info, NewRpgInfo::RpgData next, StatusEnd::TripEnd end)
     {
         StatusEnd::TripHold<HeldTrip>& hold = Hold(botAI->GetTravel());
-        if (HeldTrip* const trip = hold.Held(); trip && botAI->GetBot())
-            TravelTransportGeometry::DiscardMotion(*botAI->GetBot(), trip->passengerMotion);
+        if (hold.Held() && botAI->GetBot())
+            botAI->GetTravel().DiscardStep(TravelLegs::CrossFor::Trip);
         hold.End(end.outcome, end.word);
         info.ReplaceStatus(std::move(next));
         info.startT = getMSTime();
@@ -342,7 +342,9 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
     if (trip && botAI->GetBot())
     {
         TravelTransportGeometry::SplineControl control{*botAI->GetBot()};
-        TravelLifecycle::ResetMotion(trip->passengerMotion, farTeleport, control);
+        TravelLegs::VesselStep& step = botAI->GetTravel().StepInHand();
+        if (step.Of(TravelLegs::CrossFor::Trip))
+            TravelLifecycle::ResetMotion(step.motion, farTeleport, control);
         trip->progress.Suspend();
         trip->walkTo = WorldPosition();
     }
@@ -468,7 +470,7 @@ void RpgStatus::TripEnded(PlayerbotAI* botAI, StatusEnd::Outcome outcome, Status
         AbortTrip(botAI, *trip, outcome, note);
         word = GoTo::CauseOf(note.source ? note.source : StatusEnd::TripAbortSource(outcome)).data();
     }
-    TravelTransportGeometry::DiscardMotion(*bot, trip->passengerMotion);
+    travel.DiscardStep(TravelLegs::CrossFor::Trip);
     LandsItsBot(botAI, *trip);
     RpgStatusCore::Hold(travel).Finish(outcome, word, bot->GetExactDist(trip->dest));
     TravelOrders::FlushWalk(botAI);

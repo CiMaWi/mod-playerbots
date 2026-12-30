@@ -22,6 +22,7 @@
 #include "NewRpgInfo.h"
 #include "ObjectGuid.h"
 #include "StatusEndRules.h"
+#include "TravelLegTypes.h"
 #include "TravelLifecycleTypes.h"
 #include "TravelProgressState.h"
 #include "WorldTravelRules.h"
@@ -53,6 +54,16 @@ public:
     // None: nothing to do; Walk: the follow action walks to walkTo (a boarding row's dock point)
     TravelLegs::FollowAct FollowAboard(Position& walkTo);
     TravelLegs::FollowCrossing& FollowState() { return followCrossing; }
+    TravelLegs::FollowCrossing const& FollowState() const { return followCrossing; }
+    // The bot's step onto or off a vessel under way, whoever began it; its owner gives it up
+    TravelLegs::VesselStep& StepInHand() { return vesselStep; }
+    TravelLegs::VesselStep const& StepInHand() const { return vesselStep; }
+    void DiscardStep(TravelLegs::CrossFor owner);
+    // Whose steps a get-off's are: the held trip's, or those of the get-off without a trip (VesselOff)
+    TravelLegs::CrossFor OwnerOf(HeldTrip const& data) const
+    {
+        return &data == &vesselOff ? TravelLegs::CrossFor::GetOff : TravelLegs::CrossFor::Trip;
+    }
     // The follow code's memory (pathing PA170, FollowRules.h): its near search's cadence
     FollowFar::Memo& FollowMemo() { return followMemo; }
     bool HasLootInteraction() const { return activeLootInteraction != nullptr; }
@@ -162,12 +173,12 @@ private:
     MeshMove::Counters meshMoves;               // the moves ordered and not carried by the navmesh since the last flush
     TravelLegs::FollowCrossing followCrossing;  // a follower's crossing at its master's vessel (FollowAboard)
     FollowFar::Memo followMemo;                 // the follow code's memory (FollowMemo)
-    std::optional<TravelLifecycle::PassengerMotion> followMotion;  // its issued move, judged by the passenger check
-    StatusEnd::TripHold<HeldTrip> hold;                            // the held trip, its holder and its last end
-    HeldTrip vesselOff;                                            // the trip-less get-off (VesselOff)
-    VesselOffTrace vesselOffTrace;                                 // its debug trace (VesselOffTraced)
-    uint32 deckRefusalTracedMs = 0;                                // DeckMove's refusal trace (DeckRefusalTracedMs)
-    TravelLegs::Stranded strandedRider;                            // StrandedRider
+    TravelLegs::VesselStep vesselStep;          // StepInHand, judged by the passenger check
+    StatusEnd::TripHold<HeldTrip> hold;         // the held trip, its holder and its last end
+    HeldTrip vesselOff;                         // the trip-less get-off (VesselOff)
+    VesselOffTrace vesselOffTrace;              // its debug trace (VesselOffTraced)
+    uint32 deckRefusalTracedMs = 0;             // DeckMove's refusal trace (DeckRefusalTracedMs)
+    TravelLegs::Stranded strandedRider;         // StrandedRider
     WorldTravel::RescueJump rescueJump;
     FailedAttempts::Record failures;  // the record of failed attempts (NoteFailure)
     BlockedWay::Notes blocked;        // NoteBlocked

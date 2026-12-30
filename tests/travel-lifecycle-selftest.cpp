@@ -484,12 +484,12 @@ void CheckIneligibleMaintenance()
 
 void CheckUnconsumedBoardTransfer()
 {
-    // The held trip's stand-in (HeldTrip: the legs and the passenger motion), held as BotTravel holds it (WT64f)
+    // The held trip's stand-in (HeldTrip: the legs), held as BotTravel holds it (WT64f), and the step beside it
     struct Trip
     {
         TravelLegs::Trip trip;
-        std::optional<PassengerMotion> passengerMotion;
     };
+    TravelLegs::VesselStep step;
     StatusEnd::TripHold<Trip> hold;
     auto& before = hold.Begin(StatusEnd::STATUS_TRAVEL, Trip{});
     TravelRoute::Leg leg;
@@ -499,50 +499,68 @@ void CheckUnconsumedBoardTransfer()
     leg.to = {MAP + 1, 100.0f, 100.0f, 8.0f};
     before.trip.legs.push_back(leg);
     before.trip.boarding = TravelLegs::Boarding::Board;
-    before.passengerMotion = Motion(MotionKind::Board, DECK);
+    step.motion = Motion(MotionKind::Board, DECK);
     Cadence cadence;
     Adapter adapter;
     adapter.Spline.Finalized = true;
     adapter.Spline.Position = DECK;
-    Maintain(cadence, 10, MAP, &*before.passengerMotion, adapter);
-    Check(before.passengerMotion->Result == Outcome::Boarded && !before.trip.passengerGuid,
+    Maintain(cadence, 10, MAP, &*step.motion, adapter);
+    Check(step.motion->Result == Outcome::Boarded && !before.trip.passengerGuid,
           "maintenance attaches while the scheduled follower has not consumed boarding");
-    ResetMotion(before.passengerMotion, true, adapter);
+    ResetMotion(step.motion, true, adapter);
     // A far teleport keeps the trip as it is with its holder (StatusEnd::KeepsStatus: RpgStatus::Reset leaves both)
     Check(hold.Reset(true) == StatusEnd::ResetEffect::Kept && hold.Held() == &before &&
               hold.Holder() == StatusEnd::STATUS_TRAVEL,
           "a far reset keeps the trip");
     auto& after = *hold.Held();
-    Check(after.passengerMotion && after.passengerMotion->Result == Outcome::Boarded,
+    Check(step.motion && step.motion->Result == Outcome::Boarded,
           "the far reset policy preserves the unconsumed boarding result with the continuing trip");
     adapter.Aboard.Available = false;
-    Check(!PassengerOutcome(*after.passengerMotion, adapter.ReadMembership()),
+    Check(!PassengerOutcome(*step.motion, adapter.ReadMembership()),
           "unavailable cross-map membership defers boarding consumption");
     adapter.Aboard.Available = true;
     adapter.Spline.Map = MAP + 1;
     adapter.Spline.Local = true;
-    Maintain(cadence, 11, MAP + 1, &*after.passengerMotion, adapter);
+    Maintain(cadence, 11, MAP + 1, &*step.motion, adapter);
     TravelLegs::Observation seen;
     seen.bot = {MAP + 1, DECK.X, DECK.Y, DECK.Z};
     seen.nowMs = 11;
     seen.aboard = adapter.Aboard.Entry;
     seen.aboardGuid = adapter.Aboard.Guid;
-    seen.passengerOutcome = PassengerOutcome(*after.passengerMotion, adapter.ReadMembership());
+    seen.passengerOutcome = PassengerOutcome(*step.motion, adapter.ReadMembership());
     Check(seen.passengerOutcome == Outcome::Boarded, "coherent destination membership revalidates the retained result");
     TravelLegs::StepLeg(after.trip, seen);
     Check(after.trip.passengerGuid == CAR && after.trip.boarding == TravelLegs::Boarding::Ride,
           "the scheduled follower consumes boarding after transfer without starting OffFirst");
-    Check(PassengerOutcome(*after.passengerMotion, {NEARER_CAR, 17, true}) == Outcome::Lost,
+    Check(PassengerOutcome(*step.motion, {NEARER_CAR, 17, true}) == Outcome::Lost,
           "a different destination passenger GUID cannot consume the retained boarding result");
-    Check(PassengerOutcome(*after.passengerMotion, {CAR, 18, true}) == Outcome::Lost,
+    Check(PassengerOutcome(*step.motion, {CAR, 18, true}) == Outcome::Lost,
           "a different destination transport entry cannot consume the retained boarding result");
-    ResetMotion(after.passengerMotion, false, adapter);
-    Check(!after.passengerMotion, "an ordinary reset discards even a confirmed boarding result");
-    after.passengerMotion = Motion(MotionKind::Exit, PLATFORM);
+    ResetMotion(step.motion, false, adapter);
+    Check(!step.motion, "an ordinary reset discards even a confirmed boarding result");
+    step.motion = Motion(MotionKind::Exit, PLATFORM);
     adapter.Spline = {MAP, SPLINE, true, false, true, DECK};
-    ResetMotion(after.passengerMotion, true, adapter);
-    Check(!after.passengerMotion && adapter.Spline.Finalized,
-          "far reset settles and discards an active old-frame crossing");
+    ResetMotion(step.motion, true, adapter);
+    Check(!step.motion && adapter.Spline.Finalized, "far reset settles and discards an active old-frame crossing");
+}
+
+// One step onto or off a vessel for the bot (BotTravel::StepInHand): an owner sees and discards its own only
+void CheckStepOwner()
+{
+    using TravelLegs::CrossFor;
+    TravelLegs::VesselStep step;
+    Adapter adapter;
+    adapter.Spline = {MAP, SPLINE, false, false, true, DECK};
+    TravelLegs::DiscardStep(step, CrossFor::Trip, adapter);
+    Check(!step.Of(CrossFor::Trip) && !adapter.Spline.Finalized, "no step: nobody has one, nothing is stopped");
+    step = {Motion(MotionKind::Board, DECK), CrossFor::Follower};
+    for (CrossFor const other : {CrossFor::Trip, CrossFor::GetOff})
+        TravelLegs::DiscardStep(step, other, adapter);
+    Check(!step.Of(CrossFor::Trip) && !step.Of(CrossFor::GetOff) && step.Of(CrossFor::Follower) &&
+              !adapter.Spline.Finalized,
+          "a trip or a get-off that ends leaves the follower's step alone");
+    TravelLegs::DiscardStep(step, CrossFor::Follower, adapter);
+    Check(!step.motion && adapter.Spline.Finalized, "its own owner stops it and gives it up");
 }
 
 // WT64f (PLAN 3.20 (3), INTERFACE 1): the trip is held in the bot's travel block, not in its status. The status core
@@ -557,15 +575,15 @@ void CheckHeldTrip()
     struct Trip
     {
         TravelLegs::Trip trip;
-        std::optional<PassengerMotion> passengerMotion;
         std::uint32_t tripId = 0;
     };
+    TravelLegs::VesselStep step;
     StatusEnd::TripHold<Trip> hold;
 
     // The stepper ahead of the holder: the follower while the status holds the trip, the holder otherwise
     Check(WhoActsFirst(hold.Held() != nullptr, hold.Holder(), STATUS_IDLE) == FirstActor::Holder,
           "no trip held: the status's own executor acts");
-    hold.Begin(STATUS_TRAVEL, Trip{{}, std::nullopt, 7});
+    hold.Begin(STATUS_TRAVEL, Trip{{}, 7});
     Check(hold.Held() && hold.Held()->tripId == 7 && hold.Holder() == STATUS_TRAVEL, "a trip begins with its holder");
     Check(WhoActsFirst(hold.Held() != nullptr, hold.Holder(), STATUS_TRAVEL) == FirstActor::Follower,
           "a held trip: the route follower steps ahead of the holder's executor");
@@ -584,16 +602,16 @@ void CheckHeldTrip()
           "after the trip's end the holder acts again");
 
     // A trip replacing a trip: the old one ends first, the new one is begun with the new holder
-    hold.Begin(STATUS_TRAVEL, Trip{{}, std::nullopt, 8});
+    hold.Begin(STATUS_TRAVEL, Trip{{}, 8});
     Check(hold.End(StatusEnd::Outcome::Interrupted, "pick") && !hold.Held(), "a replaced trip ends first");
-    hold.Begin(STATUS_TRAVEL, Trip{{}, std::nullopt, 9});
+    hold.Begin(STATUS_TRAVEL, Trip{{}, 9});
     Check(hold.Held() && hold.Held()->tripId == 9, "the replacing trip is held, not the old one");
 
     // A reset: an ordinary one ends the trip without a row, as Interrupted; with none held it changes nothing
     Adapter adapter;
-    hold.Held()->passengerMotion = Motion(MotionKind::Board, DECK);
-    ResetMotion(hold.Held()->passengerMotion, false, adapter);
-    Check(!hold.Held()->passengerMotion, "an ordinary reset discards the trip's passenger motion");
+    step.motion = Motion(MotionKind::Board, DECK);
+    ResetMotion(step.motion, false, adapter);
+    Check(!step.motion, "an ordinary reset discards the trip's passenger motion");
     Check(hold.Reset(false) == StatusEnd::ResetEffect::Fresh && !hold.Held() && hold.Holder() == STATUS_IDLE &&
               hold.LastEnd().outcome == StatusEnd::Outcome::Interrupted,
           "an ordinary reset ends the held trip with its holder");
@@ -601,17 +619,17 @@ void CheckHeldTrip()
           "a far reset with no trip held starts the status over");
 
     // A ride kept across a far teleport: the trip, its holder and its confirmed boarding go on
-    Trip& riding = hold.Begin(STATUS_TRAVEL, Trip{{}, std::nullopt, 10});
+    Trip& riding = hold.Begin(STATUS_TRAVEL, Trip{{}, 10});
     riding.trip.boarding = TravelLegs::Boarding::Ride;
     riding.trip.passengerGuid = CAR;
-    riding.passengerMotion = Motion(MotionKind::Board, DECK);
-    riding.passengerMotion->Result = Outcome::Boarded;
-    ResetMotion(riding.passengerMotion, true, adapter);
+    step.motion = Motion(MotionKind::Board, DECK);
+    step.motion->Result = Outcome::Boarded;
+    ResetMotion(step.motion, true, adapter);
     Check(hold.Reset(true) == StatusEnd::ResetEffect::Kept && hold.Held() == &riding &&
               hold.Holder() == STATUS_TRAVEL && riding.tripId == 10,
           "a far teleport keeps the ride's trip with its holder");
-    Check(riding.trip.passengerGuid == CAR && riding.trip.boarding == TravelLegs::Boarding::Ride &&
-              riding.passengerMotion && riding.passengerMotion->Result == Outcome::Boarded,
+    Check(riding.trip.passengerGuid == CAR && riding.trip.boarding == TravelLegs::Boarding::Ride && step.motion &&
+              step.motion->Result == Outcome::Boarded,
           "the kept ride keeps its passenger and its confirmed boarding");
     Check(StatusEnd::ResetOf(true, hold.Held() != nullptr).status == StatusEnd::ResetEffect::Kept,
           "the reset list keeps the holder's status with the kept trip");
@@ -1969,8 +1987,7 @@ void CheckGeometricDetoursAndBounds()
               "resume retains the thirty seconds charged before interruption");
         walk.Advance(1000);
         now += 1000;
-        Check(sample().Yards == 7.0f && state.WalkMs() == 0,
-              "only new owned movement after resume earns distance");
+        Check(sample().Yards == 7.0f && state.WalkMs() == 0, "only new owned movement after resume earns distance");
     }
 
     state = {};
@@ -2332,6 +2349,7 @@ int main()
     CheckDiscardedOwner();
     CheckIneligibleMaintenance();
     CheckUnconsumedBoardTransfer();
+    CheckStepOwner();
     CheckHeldTrip();
     CheckFollowAndNoTrip();
     CheckBoardingByIntent();

@@ -186,40 +186,6 @@ enum class FollowAct : std::uint8_t
     UnderWay
 };
 
-// What the travel block keeps of a follower's crossing: the stop record the vessel stands at (an index), the direction
-// and the rows of it spent at this docking, since when the vessel was seen there (the stand test of a car without a
-// window), and the one crossing issued (crossMs, 0: none; its entry and event amount). Riding with its master: whether
-// the vessel's path finder refused the deck walk ahead of the docking (WT70d-b; once per ride, as the leg's). The walk
-// to the current boarding row's dock point: how far the bot was when it was issued (0: none on this row) and the
-// glue's mark of that move (its last-move time; the walk is under way while that move is the bot's last and runs)
-struct FollowCrossing
-{
-    std::uint32_t stop{TravelCrossing::NO_STOP};
-    TravelCrossing::Direction direction{TravelCrossing::Direction::Board};
-    std::uint8_t spent{0};
-    bool aheadRefused{false};
-    float walkYards{0.0f};
-    std::uint32_t walkMark{0};
-    std::uint32_t posedMs{0};
-    std::uint32_t crossMs{0};
-    std::uint32_t crossEntry{0};
-    std::uint32_t crossAmount{0};
-    // The ride owed (WT70e, PLAN 3.21 (8)): the vessel its master boarded without it (guid; 0: none), the stop it
-    // boards at and the stop it leaves at (NO_STOP: the vessel's next stop other than the boarding one), since when the
-    // wait clock runs (from the debt's start; aboard, from the boarding) and its bound, and whether it is aboard
-    struct OwedRide
-    {
-        std::uint64_t vessel{0};
-        std::uint32_t entry{0};
-        std::uint32_t from{TravelCrossing::NO_STOP};
-        std::uint32_t to{TravelCrossing::NO_STOP};
-        std::uint32_t sinceMs{0};
-        std::uint32_t boundMs{0};
-        bool aboard{false};
-    };
-    OwedRide owed;
-};
-
 // Who a crossing in hand is for
 enum class CrossFor : std::uint8_t
 {
@@ -243,6 +209,43 @@ struct Crossing
     std::uint32_t entry{0};       // the step's vessel and event amount
     std::uint32_t amount{0};
     bool ended{false};  // the step ended without success; the next look says whether the vessel still stands
+};
+
+// The step onto or off a vessel under way, as the passenger check judges it: one for the bot, and whose it is. The
+// get-off of a trip counts as the trip's here; GetOff is the one without a trip. An owner sees and discards its own
+// only
+struct VesselStep
+{
+    std::optional<TravelLifecycle::PassengerMotion> motion;
+    CrossFor owner{CrossFor::Trip};
+
+    TravelLifecycle::PassengerMotion const* Of(CrossFor asker) const
+    {
+        return motion && owner == asker ? &*motion : nullptr;
+    }
+};
+
+// What the travel block keeps of a follower at its master's vessel: the crossing in hand, whether the vessel's path
+// finder refused the deck walk ahead of the docking (WT70d-b; once per ride with its master, as the leg's), and the
+// ride owed
+struct FollowCrossing
+{
+    Crossing crossing;
+    bool aheadRefused{false};
+    // The ride owed (WT70e, PLAN 3.21 (8)): the vessel its master boarded without it (guid; 0: none), the stop it
+    // boards at and the stop it leaves at (NO_STOP: the vessel's next stop other than the boarding one), since when the
+    // wait clock runs (from the debt's start; aboard, from the boarding) and its bound, and whether it is aboard
+    struct OwedRide
+    {
+        std::uint64_t vessel{0};
+        std::uint32_t entry{0};
+        std::uint32_t from{TravelCrossing::NO_STOP};
+        std::uint32_t to{TravelCrossing::NO_STOP};
+        std::uint32_t sinceMs{0};
+        std::uint32_t boundMs{0};
+        bool aboard{false};
+    };
+    OwedRide owed;
 };
 
 // What the current leg saw of the bot: follower ticks mounted, time in combat and deaths. The follower counts the

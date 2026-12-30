@@ -28,7 +28,7 @@ void ObserveTravelProgress(BotTravel& block, Player& bot, HeldTrip& travel, uint
     bool const combat = bot.IsInCombat();
     // The flight down after a failed fly leg (TravelLegs::StartDescent) counts as riding: a trip never ends in the air
     bool const external =
-        NewRpgInternal::PassengerOwnsTravel(bot, travel) || travel.route.waiting || travel.trip.descending;
+        NewRpgInternal::PassengerOwnsTravel(block, bot, travel) || travel.route.waiting || travel.trip.descending;
     // A transport leg's approach is a walk on the world mesh to a boarding row's dock point (WT70c): the walk budget
     // judges it, and the mover giving the point up spends the row (DockPointGivenUp)
     bool const approach =

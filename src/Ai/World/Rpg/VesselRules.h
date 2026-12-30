@@ -188,28 +188,9 @@ inline float OffsetYards(TravelLifecycle::Point const& offset, TravelCrossing::S
     return std::sqrt(TravelLifecycle::DistanceSquared(offset, {deck.x, deck.y, deck.z}));
 }
 
-// The deck walk ahead of the docking (WT70d-b): from DECK_LEAD_MS before the vessel docks at the stop the rider leaves
-// at (DocksInMs; 0 while it stands there) the rider walks to its leaving row's deck point (Walk) and then stays on it
-// (OnPoint), so a short stand holds only the crossing; before that it rides (Ride). The leg's ride (StepTransport)
-// and a follower riding with its master (FollowStep) share it
-enum class DeckLead : std::uint8_t
-{
-    Ride,
-    Walk,
-    OnPoint
-};
-
-inline DeckLead DeckLeadOf(std::int64_t docksInMs, TravelLifecycle::Point const& offset, TravelCrossing::Row const& row)
-{
-    if (docksInMs > static_cast<std::int64_t>(DECK_LEAD_MS))
-        return DeckLead::Ride;
-    return OffsetYards(offset, row.deck) > DECK_REACH_YARDS ? DeckLead::Walk : DeckLead::OnPoint;
-}
-
 // ---- The crossing in hand: one rule for a vessel's edge (consolidation 5, CN.110) ----
 // The trip, the get-off and the follower each say which stop, which direction and what comes next. StepCrossing says
-// what the bot does at that edge. The trip and the get-off ask it (StepTransport, StepOffFirst); the follower still has
-// rules of its own (FollowStep), which tests/vessel-crossing-selftest.cpp compares with it
+// what the bot does at that edge (StepTransport, StepOffFirst, FollowStep ask it)
 
 // One wrong rule at a time, for the selftest; the server builds with none
 enum class CrossMutant : std::uint8_t
@@ -498,6 +479,14 @@ inline std::int64_t StandLeftMs(Trip const& trip, TravelCrossing::Stop const& st
     return stoodMs < 0 || stoodMs == NO_DEADLINE ? stoodMs : stoodMs - static_cast<std::int64_t>(nowMs - trip.sightMs);
 }
 
+// An owner gives its step up: a spline of it that still runs is stopped. Another owner's step goes on
+template <class Adapter>
+void DiscardStep(VesselStep& step, CrossFor owner, Adapter& adapter)
+{
+    if (step.Of(owner))
+        TravelLifecycle::DiscardMotion(step.motion, adapter);
+}
+
 // A step of the trip or its get-off is under way, or ended without success and its verdict is pending
 inline bool CrossOpen(Trip const& trip) { return trip.crossing.begunMs || trip.crossing.ended; }
 
@@ -548,6 +537,7 @@ struct FollowView
     // The bot and its master ride the same vessel (no stop then, Board): the stop the master leaves it at (a bot
     // master's transport leg: its far stop record; null for a master without one), with progressMs the vessel's
     TravelCrossing::Stop const* ahead{nullptr};
+    std::uint32_t aheadIndex{TravelCrossing::NO_STOP};
     // The ride owed (WT70e, PLAN 3.21 (8)): the vessel the view is of (guid, entry; 0: none) and its period, whether
     // the bot and its master stand on it, a bot master's transport leg's stops (NO_STOP: none), whether the master is
     // off the vessel and nearer the bot's stop than its far stop, and the records of the owed ride's stops (the glue
@@ -580,40 +570,13 @@ struct FollowDecision
     TravelCrossing::Move move;                // Cross: the move as the stand test timed it
 };
 
-// The follower's issued crossing ended without success, or its row was refused: the row is spent for this docking
-inline void FollowSpend(FollowCrossing& follow, std::uint32_t entry, std::uint32_t amount,
-                        std::vector<TransportNote>& notes)
+// A follower riding with its master, who leaves at a stop with a window (FollowView::ahead): from DECK_LEAD_MS before
+// that docking it walks to the stop's first leaving row's deck point and stays on it, as the leg's rider does, unless
+// the walk was refused on this ride. Once the master is off, FollowStep crosses by that row at the stop (WT70d-b)
+inline bool NearsMastersStop(FollowCrossing const& follow, FollowView const& view)
 {
-    notes.push_back({TransportEvent::CrossFailed, entry, amount});
-    ++follow.spent;
-    follow.walkYards = 0.0f;
-    follow.walkMark = 0;
-}
-
-// The row the follower uses at the stop now (null: all spent)
-inline TravelCrossing::Row const* FollowRow(FollowCrossing const& follow, TravelCrossing::Stop const& stop,
-                                            TravelCrossing::Direction direction)
-{
-    std::span<TravelCrossing::Row const> const rows = stop.Rows(direction);
-    return follow.spent < rows.size() ? &rows[follow.spent] : nullptr;
-}
-
-// A follower riding with its master, who leaves at a stop with a window (FollowView::ahead): ahead of that docking it
-// walks to the stop's first leaving row's deck point and stays on it, as the leg's rider does (DeckLeadOf), unless the
-// walk was refused on this ride. Once the master is off, FollowStep crosses by that row at the stop (WT70d-b)
-inline FollowDecision FollowAhead(FollowCrossing const& follow, FollowView const& view)
-{
-    FollowDecision decision;
-    std::span<TravelCrossing::Row const> const rows =
-        view.ahead ? view.ahead->Rows(TravelCrossing::Direction::Leave) : std::span<TravelCrossing::Row const>{};
-    if (follow.aheadRefused || rows.empty())
-        return decision;
-    DeckLead const lead = DeckLeadOf(DocksInMs(*view.ahead, view.progressMs), view.offset, rows[0]);
-    if (lead == DeckLead::Ride)
-        return decision;
-    decision.row = &rows[0];
-    decision.act = lead == DeckLead::Walk ? FollowAct::Deck : FollowAct::Wait;
-    return decision;
+    return view.ahead && view.ahead->leaveCount && !follow.aheadRefused &&
+           DocksInMs(*view.ahead, view.progressMs) <= static_cast<std::int64_t>(DECK_LEAD_MS);
 }
 
 // The stop a follower owes a ride from (WT70e, PLAN 3.21 (8)): its master stands on a vessel with stop records that
@@ -623,17 +586,17 @@ inline std::uint32_t OwedFrom(FollowCrossing const& follow, FollowView const& vi
 {
     if (follow.owed.vessel || view.stop || view.aboard || !view.masterAboard || !view.vessel)
         return TravelCrossing::NO_STOP;
-    if (follow.stop != TravelCrossing::NO_STOP && follow.direction == TravelCrossing::Direction::Board)
-        return follow.stop;
+    if (follow.crossing.stop != TravelCrossing::NO_STOP &&
+        follow.crossing.direction == TravelCrossing::Direction::Board)
+        return follow.crossing.stop;
     return view.masterFrom;
 }
 
 // Forget the docking's state, keep the owed ride
 inline void FollowForget(FollowCrossing& follow)
 {
-    FollowCrossing::OwedRide const owed = follow.owed;
-    follow = {};
-    follow.owed = owed;
+    follow.crossing = {};
+    follow.aheadRefused = false;
 }
 
 // The follower goes to its master by a trip of its own (a far follow's trip): the ride it owed and the docking it
@@ -641,10 +604,54 @@ inline void FollowForget(FollowCrossing& follow)
 // outcome
 inline void FollowOwnWay(FollowCrossing& follow)
 {
-    if (follow.crossMs)
+    if (follow.crossing.begunMs)
         follow.owed = {};
     else
         follow = {};
+}
+
+// What the follower sees of the vessel now: read anew at each step, so every view is a look. The master's boarding stop
+// is asked while no vessel stands there (posed): no look saw one
+inline CrossView FollowSees(FollowView const& view)
+{
+    CrossView seen;
+    seen.nowMs = view.nowMs;
+    seen.who = CrossFor::Follower;
+    seen.lookMs = view.nowMs;
+    seen.looked = true;
+    seen.at = view.stop && !(view.posed && !view.vessel) ? view.stopIndex : TravelCrossing::NO_STOP;
+    seen.found = true;
+    seen.progressMs = view.progressMs;
+    seen.bot = view.bot;
+    seen.offset = view.offset;
+    seen.leadMs = NO_DEADLINE;  // the follower itself says when it walks ahead of a docking
+    return seen;
+}
+
+// The crossing's answer at an edge the follower asked
+inline FollowDecision FollowActOf(CrossAnswer const& answer)
+{
+    FollowDecision decision;
+    decision.row = answer.row;
+    decision.move = answer.move;
+    switch (answer.word)
+    {
+        case CrossWord::Walk:
+            decision.act = FollowAct::Walk;
+            break;
+        case CrossWord::Deck:
+            decision.act = FollowAct::Deck;
+            break;
+        case CrossWord::Cross:
+            decision.act = FollowAct::Cross;
+            break;
+        case CrossWord::NoRow:
+            decision.act = FollowAct::None;
+            break;
+        default:
+            decision.act = FollowAct::Wait;
+    }
+    return decision;
 }
 
 // A follower that owes a ride (FollowCrossing::owed). The debt ends with its master back at its stop or aboard with
@@ -674,8 +681,7 @@ inline std::optional<FollowDecision> FollowOwed(FollowCrossing& follow, FollowVi
     if (view.nowMs - owed.sinceMs >= owed.boundMs)
     {
         notes.push_back({TransportEvent::FollowTimeout, owed.entry, (view.nowMs - owed.sinceMs) / 1000});
-        owed = {};
-        FollowForget(follow);
+        follow = {};
         return decision;
     }
     decision.act = FollowAct::Wait;
@@ -690,46 +696,43 @@ inline std::optional<FollowDecision> FollowOwed(FollowCrossing& follow, FollowVi
     }
     if (view.stop && view.stopIndex == owed.from && view.direction == Direction::Board)
         return std::nullopt;
-    follow.stop = owed.from;
-    follow.direction = Direction::Board;
-    follow.posedMs = 0;
     if (!view.owedStop)
         return decision;
-    TravelCrossing::Row const* const row = FollowRow(follow, *view.owedStop, Direction::Board);
-    if (!row)
-    {
+    CrossView seen = FollowSees(view);
+    seen.stop = view.owedStop;
+    seen.stopIndex = owed.from;
+    seen.direction = Direction::Board;
+    CrossAnswer const answer = StepCrossing(follow.crossing, seen, notes);
+    if (answer.word == CrossWord::NoRow)
         owed = {};
-        decision.act = FollowAct::None;
-        return decision;
-    }
-    decision.row = row;
-    TravelRoute::Point const dock{view.owedStop->mapId, row->dock.x, row->dock.y, row->dock.z};
-    if (view.bot.mapId != dock.mapId || TravelRoute::Distance(view.bot, dock) > DOCK_REACH_YARDS)
-        decision.act = FollowAct::Walk;
-    return decision;
+    return FollowActOf(answer);
 }
 
-// One step of a follower. The issued crossing first: its outcome (crossed; cancelled or no outcome after CROSS_MAX_MS:
-// cross_failed and the row spent while the vessel still stands at that stop, else cross_cut). An owed ride next
+// One step of a follower. The step onto or off the vessel first, seen to its end (StepCrossing). An owed ride next
 // (FollowOwed); a vessel its master rides that left without the bot starts one (OwedFrom). Then it acts only while
-// the vessel stands at a stop with an unspent row of the direction: walk to the row's first point (the dock point
-// ashore, the deck point aboard; DOCK_REACH_YARDS, DECK_REACH_YARDS), wait there until the vessel stands for the row as
-// the leg's stand test says (the window's time left, or a car without one seen at the pose a scan's time), cross. The
-// vessel gone or the rows spent with no ride owed, it does nothing and forgets the stop (a new docking has every row
-// again). Riding with its master, the walk ahead of the master's docking (FollowAhead)
+// the vessel stands at a stop with an unspent row of the direction, as StepCrossing says. The vessel gone or the rows
+// spent with no ride owed, it does nothing and forgets the stop (a new docking has every row again). Riding with its
+// master, the walk ahead of the master's docking (NearsMastersStop)
 inline FollowDecision FollowStep(FollowCrossing& follow, FollowView const& view, std::vector<TransportNote>& notes)
 {
     using TravelCrossing::Direction;
     using TravelLifecycle::Outcome;
     FollowDecision decision;
-    if (follow.crossMs)
+    CrossView seen = FollowSees(view);
+    if (follow.crossing.begunMs)
     {
-        if (view.outcome == Outcome::Boarded || view.outcome == Outcome::Exited)
+        seen.outcome = view.outcome;
+        CrossWord const word = StepCrossing(follow.crossing, seen, notes).word;
+        seen.outcome.reset();
+        if (word == CrossWord::UnderWay)
         {
-            notes.push_back({TransportEvent::Crossed, follow.crossEntry, follow.crossAmount});
-            bool const owedBoard = follow.owed.vessel && view.outcome == Outcome::Boarded;
+            decision.act = FollowAct::UnderWay;
+            return decision;
+        }
+        if (word == CrossWord::Across)
+        {
             FollowForget(follow);
-            if (owedBoard)
+            if (follow.owed.vessel && view.outcome == Outcome::Boarded)
             {
                 // Aboard the owed ride: the wait clock bounds the ride from here
                 follow.owed.aboard = true;
@@ -740,17 +743,6 @@ inline FollowDecision FollowStep(FollowCrossing& follow, FollowView const& view,
                 follow.owed = {};
             return decision;
         }
-        bool const ended = view.outcome.has_value() || view.nowMs - follow.crossMs >= CROSS_MAX_MS;
-        if (!ended)
-        {
-            decision.act = FollowAct::UnderWay;
-            return decision;
-        }
-        follow.crossMs = 0;
-        if (view.stop && view.stopIndex == follow.stop)
-            FollowSpend(follow, follow.crossEntry, follow.crossAmount, notes);
-        else
-            notes.push_back({TransportEvent::CrossCut, follow.crossEntry, follow.crossAmount});
     }
     if (follow.owed.vessel)
     {
@@ -760,7 +752,8 @@ inline FollowDecision FollowStep(FollowCrossing& follow, FollowView const& view,
     else if (std::uint32_t const from = OwedFrom(follow, view); from != TravelCrossing::NO_STOP)
     {
         std::uint32_t const periodMs = view.periodMs ? view.periodMs : MIN_PERIOD_MS;
-        follow = {};
+        FollowForget(follow);
+        TurnTo(follow.crossing, CrossFor::Follower, from, Direction::Board);
         follow.owed = {view.vessel,
                        view.entry,
                        from,
@@ -768,8 +761,6 @@ inline FollowDecision FollowStep(FollowCrossing& follow, FollowView const& view,
                        std::max<std::uint32_t>(view.nowMs, 1),
                        LEG_SLACK_MS + WAIT_PERIODS * periodMs,
                        false};
-        follow.stop = from;
-        follow.direction = Direction::Board;
         decision.act = FollowAct::Wait;
         return decision;
     }
@@ -783,78 +774,46 @@ inline FollowDecision FollowStep(FollowCrossing& follow, FollowView const& view,
         bool const aheadRefused = follow.aheadRefused && view.ahead;
         FollowForget(follow);
         follow.aheadRefused = aheadRefused;
-        return FollowAhead(follow, view);
+        if (!NearsMastersStop(follow, view))
+            return decision;
+        seen.stop = view.ahead;
+        seen.stopIndex = view.aheadIndex;
+        seen.direction = Direction::Leave;
+        return FollowActOf(StepCrossing(follow.crossing, seen, notes));
     }
-    if (view.stopIndex != follow.stop || view.direction != follow.direction)
-    {
-        FollowForget(follow);
-        follow.stop = view.stopIndex;
-        follow.direction = view.direction;
-    }
-    if (!follow.posedMs)
-        follow.posedMs = std::max<std::uint32_t>(view.nowMs, 1);
-    TravelCrossing::Stop const& stop = *view.stop;
-    TravelCrossing::Row const* const row = FollowRow(follow, stop, view.direction);
-    if (!row)
+    follow.aheadRefused = false;
+    seen.stop = view.stop;
+    seen.stopIndex = view.stopIndex;
+    seen.direction = view.direction;
+    CrossAnswer const answer = StepCrossing(follow.crossing, seen, notes);
+    decision = FollowActOf(answer);
+    if (answer.word == CrossWord::NoRow)
     {
         // An owed ride: no usable row left at the stop it boards at ends it; aboard, it rides on
         if (follow.owed.vessel && !follow.owed.aboard)
             follow.owed = {};
         else if (follow.owed.vessel)
             decision.act = FollowAct::Wait;
-        return decision;
     }
-    decision.row = row;
-    float startYards = 0.0f;
-    if (view.direction == Direction::Board)
-    {
-        TravelRoute::Point const dock{stop.mapId, row->dock.x, row->dock.y, row->dock.z};
-        startYards = view.bot.mapId == dock.mapId ? TravelRoute::Distance(view.bot, dock) : DOCK_REACH_YARDS + 1.0f;
-        if (startYards > DOCK_REACH_YARDS)
-        {
-            decision.act = FollowAct::Walk;
-            return decision;
-        }
-        if (view.posed)
-        {
-            // Posed at the master's boarding stop: a car without a window is timed from its arrival
-            if (!view.vessel)
-                follow.posedMs = 0;
-            decision.act = FollowAct::Wait;
-            return decision;
-        }
-    }
-    else
-    {
-        startYards = OffsetYards(view.offset, row->deck);
-        if (startYards > DECK_REACH_YARDS)
-        {
-            decision.act = FollowAct::Deck;
-            return decision;
-        }
-    }
-    decision.move = TravelCrossing::MoveOf(*row, view.direction, startYards);
-    std::int64_t const needMs = static_cast<std::int64_t>(std::ceil(decision.move.seconds * 1000.0f)) + CROSS_SLACK_MS;
-    bool const stands = stop.hasWindow && stop.periodMs ? WindowLeftMs(stop, view.progressMs) >= needMs
-                                                        : view.nowMs - follow.posedMs >= TRANSPORT_SCAN_MS;
-    decision.act = stands ? FollowAct::Cross : FollowAct::Wait;
+    else if (view.posed && decision.act == FollowAct::Cross)
+        decision.act = FollowAct::Wait;  // the master has not started its own crossing
     return decision;
 }
 
 // Whether the follower's step has work now, asked by the follow action while the follower stands near its master (no
 // follow move due): a crossing under way, or the vessel at a stop with an unspent row of the direction (a new docking
-// or direction has every row again), or riding with its master the walk ahead of its docking (FollowAhead). Reads
+// or direction has every row again), or riding with its master the walk ahead of its docking (NearsMastersStop). Reads
 // only; FollowStep acts
 inline bool FollowDue(FollowCrossing const& follow, FollowView const& view)
 {
     // A ride owed, or one that starts now: the step runs, the follow move is not issued
-    if (follow.crossMs || follow.owed.vessel || view.hold || OwedFrom(follow, view) != TravelCrossing::NO_STOP)
+    if (follow.crossing.begunMs || follow.owed.vessel || view.hold || OwedFrom(follow, view) != TravelCrossing::NO_STOP)
         return true;
     if (!view.stop)
-        return FollowAhead(follow, view).act != FollowAct::None;
-    if (view.stopIndex != follow.stop || view.direction != follow.direction)
+        return NearsMastersStop(follow, view);
+    if (view.stopIndex != follow.crossing.stop || view.direction != follow.crossing.direction)
         return !view.stop->Rows(view.direction).empty();
-    return FollowRow(follow, *view.stop, view.direction) != nullptr;
+    return CrossRow(follow.crossing, *view.stop) != nullptr;
 }
 
 // A docking the bot needs is near (WT70e, PLAN 3.21 (13)): from DECK_LEAD_MS before the vessel stands at the stop
@@ -866,17 +825,17 @@ inline bool NearDocking(TravelCrossing::Stop const& stop, std::uint32_t progress
 
 // The follower's own step is around a docking: a crossing under way, the vessel standing at a stop it works at, an
 // owed ride's docking near (its boarding stop off the vessel, the stop it leaves at aboard), or riding with its master
-// the walk ahead of the master's docking (FollowAhead)
+// the walk ahead of the master's docking (NearsMastersStop)
 inline bool FollowFast(FollowCrossing const& follow, FollowView const& view)
 {
-    if (follow.crossMs || view.stop)
+    if (follow.crossing.begunMs || view.stop)
         return true;
     if (follow.owed.vessel)
     {
         TravelCrossing::Stop const* const needs = view.aboard ? view.owedLeave : view.owedStop;
         return view.vessel && (needs ? NearDocking(*needs, view.progressMs) : view.aboard);
     }
-    return FollowAhead(follow, view).act != FollowAct::None;
+    return NearsMastersStop(follow, view);
 }
 
 // The pace of a follower's checks (BotTravel::PaceMs; WT70e, PLAN 3.21 (13)): the scan's (TRANSPORT_SCAN_MS) while
@@ -1008,58 +967,6 @@ inline bool WakeFollowers(Trip& trip)
         return false;
     trip.followersWoken = true;
     return true;
-}
-
-// The follower's walk to the current boarding row's dock point was issued from `yards` away (mark: the glue's)
-inline void FollowWalkIssued(FollowCrossing& follow, float yards, std::uint32_t mark)
-{
-    follow.walkYards = std::max(yards, 0.01f);
-    follow.walkMark = mark;
-}
-
-// The follower's walk to the dock point ended short of it, the bot `yards` away, or was refused for lack of a path
-// (refused). A walk that brought the bot at least DOCK_REACH_YARDS nearer is walked again (true); one that did not,
-// or a refused one, gives the dock point up: the row is spent and the next row is walked to, as the leg's rider
-// spends a row whose dock point its mover gave up (DockPointGivenUp, NoWayToRow). No walk issued on this row: walk
-inline bool FollowWalkEnded(FollowCrossing& follow, TravelCrossing::Stop const& stop, float yards, bool refused,
-                            std::vector<TransportNote>& notes)
-{
-    bool const issued = follow.walkYards > 0.0f;
-    if (!refused && (!issued || follow.walkYards - yards >= DOCK_REACH_YARDS))
-    {
-        follow.walkYards = 0.0f;
-        follow.walkMark = 0;
-        return true;
-    }
-    if (TravelCrossing::Row const* const row = FollowRow(follow, stop, follow.direction))
-        FollowSpend(follow, stop.entry, TravelCrossing::EventAmount(stop.stop, follow.direction, row->seq), notes);
-    return false;
-}
-
-// The glue launched the follower's crossing by the current row: `cross`, tracked until its outcome
-inline void FollowCrossIssued(FollowCrossing& follow, TravelCrossing::Stop const& stop,
-                              TravelCrossing::Direction direction, std::uint32_t nowMs,
-                              std::vector<TransportNote>& notes)
-{
-    TravelCrossing::Row const* const row = FollowRow(follow, stop, direction);
-    if (!row)
-        return;
-    follow.crossMs = std::max<std::uint32_t>(nowMs, 1);
-    follow.crossEntry = stop.entry;
-    follow.crossAmount = TravelCrossing::EventAmount(stop.stop, direction, row->seq);
-    notes.push_back({TransportEvent::Cross, follow.crossEntry, follow.crossAmount});
-}
-
-// Riding with its master: the vessel's path finder refused the deck walk ahead of the docking. No row is spent (at
-// the stop the row is tried as ever) and the walk ahead is not asked again on this ride
-inline void FollowAheadRefused(FollowCrossing& follow) { follow.aheadRefused = true; }
-
-// The vessel's path finder refused the deck path to the current leaving row's deck point: the row is spent
-inline void FollowRowRefused(FollowCrossing& follow, TravelCrossing::Stop const& stop,
-                             TravelCrossing::Direction direction, std::vector<TransportNote>& notes)
-{
-    if (TravelCrossing::Row const* const row = FollowRow(follow, stop, direction))
-        FollowSpend(follow, stop.entry, TravelCrossing::EventAmount(stop.stop, direction, row->seq), notes);
 }
 
 // The stored row a transport leg (or the get-off) works with now: the crossing's row in use, at the leg's two stops or,
