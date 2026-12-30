@@ -1751,6 +1751,44 @@ inline Result TripSearch(TravelGraph const& graph, Request const& request, Stuck
     return answer;
 }
 
+// The yards a route goes on foot and those of them it swims
+struct FootYards
+{
+    float yards{0.0f};
+    float swum{0.0f};
+};
+
+// Read from the found legs, no search: each walk leg's graph links at their stored yards, the ends' walks to and from
+// their nodes straight (their swims are not known). A ride and the walks at a crossing's stops count nothing
+inline FootYards FootYardsOf(TravelGraph const& graph, std::vector<Leg> const& legs)
+{
+    FootYards foot;
+    for (Leg const& leg : legs)
+    {
+        if (leg.type != LegType::Walk)
+            continue;
+        Point at = leg.from;
+        std::uint32_t from = NO_LINK;
+        for (std::uint32_t const node : leg.nodes)
+        {
+            TravelGraphNode const& to = graph.GetNode(node);
+            Point const next{to.mapId, to.x, to.y, to.z};
+            TravelGraphLink const* walked = nullptr;
+            if (from != NO_LINK)
+                for (TravelGraphLink const& link : graph.LinksOf(from))
+                    if (link.to == node && link.type == TravelLinkType::Walk &&
+                        (!walked || link.distance < walked->distance))
+                        walked = &link;
+            foot.yards += walked ? walked->distance : Distance(at, next);
+            foot.swum += walked ? SwumYards(*walked) : 0.0f;
+            at = next;
+            from = node;
+        }
+        foot.yards += Distance(at, leg.to);
+    }
+    return foot;
+}
+
 // A fly leg's flight from its takeoff to its landing, both in open cells (an air link's end may be a platform: the
 // navigation plan put it there, the engine's takeoff and landing decide). False when it fails (a closed end, a
 // void-ringed island, no path)
@@ -1898,6 +1936,8 @@ inline Result SearchWithoutRoundabout(TravelGraph const& graph, Request const& r
 //   teleport's landing may be walked straight by a trip, cheaper than here
 // - of two nodes at one point each has its own seconds; a trip to that point ends at the first of them (NearestNodes'
 //   order) and has that node's seconds, which the way between the two sets apart (q1 prints the largest gap)
+// - a node whose way passes the bound once its swims count at the water's price has no price, though its seconds are
+//   within the bound: the search ends by its choice, not by the seconds
 // - a node to which a flight or other ride is quicker than going round the water, but not quicker than the swim, has
 //   that ride's seconds here: one search cannot tell per node what TripSearch asks per trip
 // - from a start the retry served (NodeCosts::retried), a trip's goal joins its END_NODES nearest too: Search may be
