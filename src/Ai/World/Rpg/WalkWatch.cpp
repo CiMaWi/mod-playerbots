@@ -269,7 +269,7 @@ void Ordered(Watch& watch, PlayerbotAI* botAI)
     watch.record.given = Steering::HearsBlocked(botAI, watch.record.goal.guid);
 }
 
-bool TakeBlocked(Watch& watch, PlayerbotAI* botAI, std::vector<BlockedWay::Spot>* shut)
+bool ReadBlocked(Watch& watch, PlayerbotAI* botAI, std::vector<BlockedWay::Spot>* shut)
 {
     WalkRules::Order const own = WalkRules::OrderOf(watch.record);
     std::vector<BlockedWay::Spot> spots;

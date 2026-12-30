@@ -51,7 +51,7 @@ bool NewRpgBaseAction::TakeGiverGiveUp(ObjectGuid guid)
     if (!approachWalk || approachWalk->byTrip || approachWalk->object != guid)
         return false;
     std::vector<BlockedWay::Spot> shut;
-    if (!WalkWatch::TakeBlocked(approachWalk->watch, botAI, &shut))
+    if (!WalkWatch::ReadBlocked(approachWalk->watch, botAI, &shut))
         return false;
     WalkWatch::Drop(approachWalk->watch);
     botAI->GetTravel().NoteBlocked(shut);

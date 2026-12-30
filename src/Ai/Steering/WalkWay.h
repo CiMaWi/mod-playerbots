@@ -62,8 +62,7 @@ struct WayStore
     std::array<SteeringRules::WayEdge, WayRoundRules::CIRCLES_MAX> edges{};
     std::size_t edgeCount = 0;
     std::uint32_t calledMs = 0;  // the last StepWay
-    std::uint32_t gaveUpMs = 0;
-    float pastHealth = 0.0f;  // the share of its health the last forecast of a run past leaves the bot
+    float pastHealth = 0.0f;     // the share of its health the last forecast of a run past leaves the bot
     // The answer of the last row
     WalkChoiceRules::Answer told = WalkChoiceRules::Answer::Nothing;
     WalkChoiceRules::Why toldWhy = WalkChoiceRules::Why::Clear;

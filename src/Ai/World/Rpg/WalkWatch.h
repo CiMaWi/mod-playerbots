@@ -80,11 +80,11 @@ WalkRules::Result Look(Watch& watch, PlayerbotAI* botAI, Walk const& walk);
 WalkRules::Result LookAtTrip(PlayerbotAI* botAI, HeldTrip& trip);
 
 // The walk's starter gave it an order, just now: the layer writes into this record that no way leads round
-// (TakeBlocked)
+// (ReadBlocked)
 void Ordered(Watch& watch, PlayerbotAI* botAI);
 // Whether the layer found no way round for an order of this walk: true once, with the creatures and where they stood in
 // `shut`. The record is `Blocked` then, until whoever acts on it drops the watch
-bool TakeBlocked(Watch& watch, PlayerbotAI* botAI, std::vector<BlockedWay::Spot>* shut = nullptr);
+bool ReadBlocked(Watch& watch, PlayerbotAI* botAI, std::vector<BlockedWay::Spot>* shut = nullptr);
 
 // The record's own give-up of a walk, as a world-log row: `trip walk_given_up`, reason `<starter>:stalled`
 // or `<starter>:no_way`

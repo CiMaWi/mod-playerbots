@@ -1080,6 +1080,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         botSkill->Reactions().Away(lastEngineMs, nowMs);
 
     lastEngineMs = nowMs;
+    uint32 const askedGiveUp = Steering::AwaitedGiveUp(this);
     if (tactics->timingScope && PerfMonitor::IsEnabled())
     {
         // A stall scope, as every timer that holds other timers (StallLog.h): it keeps the row and names no stall
@@ -1091,6 +1092,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         UpdateAIInternal(elapsed, minimal);
 
     RunWorkChain(minimal);
+    Steering::EndTurn(this, askedGiveUp);
     botSkill->Reactions().Looked();
 
     if (stepRows && PerfMonitor::IsEnabled())

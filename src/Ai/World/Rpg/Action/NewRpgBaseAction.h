@@ -155,7 +155,7 @@ protected:
         return approachWalk && (approachWalk->byTrip || !approachWalk->awaited.IsEmpty());
     }
     void SkipApproachedGiver();
-    // Awareness-6 AY5: whether the approach to this giver gave up at a creature (WalkWatch::TakeBlocked), true once;
+    // Awareness-6 AY5: whether the approach to this giver gave up at a creature (WalkWatch::ReadBlocked), true once;
     // the creatures go to the travel's record. Another walk's give-up is left for its caller
     bool TakeGiverGiveUp(ObjectGuid guid);
     // The giver search skipped the order's own ender for that: the order's step of the same check ends it `danger`

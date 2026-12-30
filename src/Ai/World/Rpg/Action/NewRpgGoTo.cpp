@@ -329,7 +329,7 @@ bool NewRpgBaseAction::WalkBlocked(ObjectGuid target, std::vector<BlockedWay::Sp
         if (!walk)
             continue;
         FreshWalk(*walk);
-        if (!WalkWatch::TakeBlocked(walk->watch, botAI, shut))
+        if (!WalkWatch::ReadBlocked(walk->watch, botAI, shut))
             continue;
         WalkWatch::Drop(walk->watch);
         return true;
@@ -1078,7 +1078,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             }
             // No way round a creature, and the caller did not ask first (WalkBlocked): the next status update ends the
             // status with the danger outcome. A walk that is no status's own fails
-            if (WalkWatch::TakeBlocked(walk.watch, botAI))
+            if (WalkWatch::ReadBlocked(walk.watch, botAI))
             {
                 localEnded();
                 NewRpgStatus const now = botAI->rpgInfo.GetStatus();

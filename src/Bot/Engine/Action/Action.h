@@ -20,7 +20,8 @@ struct PerformanceData;
 class NextAction
 {
 public:
-    // fresh: a spec table row's push, kept only for the tick it was pushed in (Queue::RemoveExpired)
+    // fresh: a push that counts only for the tick it was pushed in (Queue::RemoveExpired): a spec table row's and an
+    // RPG status's step
     // row: the spec table row that pushes it (its place in the table), -1 for every other push
     NextAction(std::string const name, float relevance = 0.0f, bool fresh = false, int16 row = -1)
         : relevance(relevance), name(name), fresh(fresh), row(row)  // name after relevance - whipowill

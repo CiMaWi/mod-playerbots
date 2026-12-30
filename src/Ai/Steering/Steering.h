@@ -142,9 +142,9 @@ bool WayClosed(PlayerbotAI const* botAI, std::uint64_t unit);
 // executor's attack action reads before its status's held target; 0 otherwise
 std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
 // The bot's last order belongs to a walk whose owner asks WalkBlocked: a walk with a record (WalkWatch::Ordered), the
-// loot walk. Called right after the order. `goal`: the raw guid of the creature it goes to, whose attack orders are the
-// walk's too. A walk that is not noted here is let go at once where no way leads round (GiveUpRules). Returns the
-// order's launch, 0 without one. On the bot's map thread
+// loot walk, a dungeon run's driver (DcWayPull::Heard). Called right after the order. `goal`: the raw guid of the
+// creature it goes to, whose attack orders are the walk's too. A walk that is not noted here is let go at once where no
+// way leads round (SteeringRules::LetsGo). Returns the order's launch, 0 without one. On the bot's map thread
 std::uint32_t HearsBlocked(PlayerbotAI* botAI, std::uint64_t goal = 0);
 // Whether the layer took over the order of this launch, or one to this goal, and found no way round (AS18c, danger
 // `way_blocked`) within SteeringRules::BLOCKED_HOLD_MS: true once, and the hold that kept the bot ends. `shut` gets the
@@ -154,9 +154,11 @@ bool WalkBlocked(PlayerbotAI* botAI, std::uint32_t launch, std::uint64_t goal = 
 // Whether the layer holds the bot at such a give-up of the walk that attacks this unit; takes nothing. The combat
 // engine lets the unit go then, for its walk's owner runs outside a fight only. O(1)
 bool AttackBlocked(PlayerbotAI const* botAI, std::uint64_t unit);
-// WalkBlocked for a dungeon run's driver, whose walks have no launch yet (consolidation-5 CN26e2): the give-up of any
-// walk without a record. PI1: `by` gets the creatures
-bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by = nullptr);
+// The AI's turn around the give-up the layer holds the bot at: its number before the turn (0: none), given back after
+// it. A give-up the turn did not take has no reader left, and the layer's next step lets the bot go
+// (SteeringRules::EndTurn). O(1)
+std::uint32_t AwaitedGiveUp(PlayerbotAI const* botAI);
+void EndTurn(PlayerbotAI* botAI, std::uint32_t asked);
 // Planner PQ9: how the layer holds up the walk that ends at `end`: it waits for the way now, or attacked a creature for
 // it since `sinceMs` (getMSTime). O(list)
 struct WayHeld

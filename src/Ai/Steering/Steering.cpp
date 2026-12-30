@@ -2789,22 +2789,25 @@ bool LeaveForFight(PlayerbotAI* botAI, Player* bot, Store& store, bool held, std
     return !held || Withdraw(botAI, bot, store, "fight", now);
 }
 
-// AY5 (AY.6): the give-up of a walk without a record ends at once
+// AY5 (AY.6): the give-up of a walk without a record ends at once; one whose owner did not ask in the AI's turn, after
+// it
 bool Forget(PlayerbotAI* botAI, Player* bot, Store& store, bool held, std::uint32_t now)
 {
     store.way.reset();
-    if (held)
-        return Withdraw(botAI, bot, store, "taken", now);
-    // The walk's own order still runs, and the layer has nothing to hand back
+    char const* const why = store.blockedReader == SteeringRules::GiveUpReader::Missed ? "unread" : "taken";
+    // The walk's own order still runs, also under a hold the layer has not stepped yet: left running, it walks at the
+    // creature until the next look gives up a second time (EndTakenWalk)
     if (!Carried(bot))
     {
         NoteLayerStop(botAI, bot, store);
         bot->StopMoving();
         ++store.stops;
     }
+    if (held)
+        return Withdraw(botAI, bot, store, why, now);
     store.hold = SteeringRules::WalkHold::None;
     store.walkWord = nullptr;
-    WalkRow(bot, store, "back", "taken", 0.0f, 0);
+    WalkRow(bot, store, "back", why, 0.0f, 0);
     botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get().clear();
     WakeAI(botAI, store);
     return true;
@@ -2821,9 +2824,9 @@ bool Dives(Player const* bot, WayRouteRules::Route const& route)
            std::any_of(route.points.begin(), route.points.begin() + static_cast<std::ptrdiff_t>(route.count), under);
 }
 
-// Whether the bot swims with its party through an instance (water-movement WM17b): where it goes is its leader's to say
-// (GiveUpRules), and what shuts its way on the plane mostly stands on a walkway over the water, where the party neither
-// fights it nor waits for it. Members stood below one for up to 82 s while their leader waited for them.
+// Whether the bot swims with its party through an instance (water-movement WM17b): where it goes is its leader's to
+// say, and what shuts its way on the plane mostly stands on a walkway over the water, where the party neither fights it
+// nor waits for it. Members stood below one for up to 82 s while their leader waited for them.
 bool SwimsWithParty(Player const* bot) { return bot->IsInWater() && bot->GetGroup() && bot->GetMap()->IsDungeon(); }
 
 // Whether the way round keeps out of the water (water-movement WM17b): a party member's in an instance whose own route
@@ -3038,10 +3041,10 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
     else if (changed)
     {
         ++store.walkBlocked;
-        store.blockedHeard = WalkRules::IsOf(store.walkOrder, store.heardOrder);
+        bool const heard = WalkRules::IsOf(store.walkOrder, store.heardOrder);
+        store.blockedReader = heard ? SteeringRules::GiveUpReader::Awaited : SteeringRules::GiveUpReader::None;
         // A follower's give-up is nobody's (AV.32), unless it follows the goal of its own walk
-        store.blockedMs = in.unit && !store.blockedHeard ? 0 : std::max<std::uint32_t>(now, 1);
-        way.gaveUpMs = now;
+        store.blockedMs = in.unit && !heard ? 0 : std::max<std::uint32_t>(now, 1);
         // The creatures that shut the route, for WalkBlocked. A note is not handed on: its ten minutes are not renewed.
         // Nor is a player: it moves on
         store.walkShutCount = 0;
@@ -3052,28 +3055,14 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
                 store.walkShut[store.walkShutCount++] = {circle.id,   bot->GetMapId(), circle.at.x,     circle.at.y,
                                                          circle.at.z, circle.radius,   circle.bandYards};
             }
-        // AY5: its caller slept on till after the net
+        // AY5: the walk's owner asks at once
         if (store.blockedMs)
             WakeAI(botAI, store);
     }
-    if (out.answer == Answer::GiveUp)
-    {
-        GiveUpRules::Facts facts;
-        facts.heard = store.blockedHeard;
-        facts.askedMs = store.blockedAskedIn == bot->GetInstanceId() ? store.blockedAskedMs : 0;
-        facts.gaveUpMs = way.gaveUpMs;
-        facts.nowMs = now;
-        facts.walk = {in.way.goal, store.walkCreature};
-        GiveUpRules::End const end = GiveUpRules::EndOf(facts, store.forgotten);
-        if (end == GiveUpRules::End::Forgotten)
-            return Forget(botAI, bot, store, held, now);
-        if (end == GiveUpRules::End::Net)
-        {
-            // No walk took the end it was given: it is over all the same
-            store.way.reset();
-            return Withdraw(botAI, bot, store, "net", now);
-        }
-    }
+    if (out.answer == Answer::GiveUp &&
+        SteeringRules::LetsGo(store.blockedReader == SteeringRules::GiveUpReader::Awaited,
+                              {{in.way.goal.x, in.way.goal.y}, store.walkCreature}, now, store.forgotten))
+        return Forget(botAI, bot, store, held, now);
     if (look && out.answer == Answer::Fight &&
         AttackWalk(botAI, bot, store, out.creature, WalkChoiceRules::WordOf(out.why), false, now))
     {
@@ -7042,23 +7031,19 @@ bool AttackBlocked(PlayerbotAI const* botAI, std::uint64_t unit)
     Store const* const store = botAI ? botAI->steering.get() : nullptr;
     // A fight ends the hold but leaves the stamp
     return store && unit && store->hold == SteeringRules::WalkHold::Blocked && store->blockedMs &&
-           store->blockedHeard && store->heardOrder.goal == unit;
+           store->blockedReader != SteeringRules::GiveUpReader::None && store->heardOrder.goal == unit;
 }
 
-bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by)
+std::uint32_t AwaitedGiveUp(PlayerbotAI const* botAI)
 {
-    Store* const store = botAI ? botAI->steering.get() : nullptr;
-    if (!store)
-        return false;
-    std::uint32_t const now = getMSTime();
-    store->blockedAskedMs = std::max<std::uint32_t>(now, 1);
-    store->blockedAskedIn = botAI->GetBot()->GetInstanceId();
-    if (!store->blockedMs || store->blockedHeard || !TakeGiveUp(botAI, store, now))
-        return false;
-    if (by)
-        for (std::size_t i = 0; i < store->walkShutCount; ++i)
-            by->push_back(ObjectGuid(store->walkShut[i].id));
-    return true;
+    Store const* const store = botAI->steering.get();
+    return store && store->hold == SteeringRules::WalkHold::Blocked ? store->walkBlocked : 0;
+}
+
+void EndTurn(PlayerbotAI* botAI, std::uint32_t asked)
+{
+    if (asked && botAI->steering)
+        SteeringRules::EndTurn(botAI->steering->blockedReader, asked, AwaitedGiveUp(botAI));
 }
 
 WayHeld WayHeldOf(PlayerbotAI const* botAI, Position const& end, std::uint32_t sinceMs)

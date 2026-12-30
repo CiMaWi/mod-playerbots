@@ -17,7 +17,6 @@
 #include "BotMotionRules.h"
 #include "FightPlaceRules.h"
 #include "FlightWayRules.h"
-#include "GiveUpRules.h"
 #include "NamedPlaceRules.h"
 #include "Steering.h"
 #include "SteeringRules.h"
@@ -153,15 +152,12 @@ struct Store
     SteeringRules::WalkHold hold = SteeringRules::WalkHold::None;
     std::uint32_t holdLookMs = 0;
     std::uint32_t blockedMs = 0;
-    // The order the walk source took over; the last one whose walk keeps a record (HearsBlocked); whether the walk that
-    // gave up was that one's
+    // The order the walk source took over; the last one whose walk keeps a record (HearsBlocked); who reads the
+    // give-up (EndTurn), whose number is `walkBlocked`
     WalkRules::Order walkOrder;
     WalkRules::Order heardOrder;
-    bool blockedHeard = false;
-    // When a run's driver last asked for a walk's end, and in which instance (GiveUpRules)
-    std::uint32_t blockedAskedMs = 0;
-    std::uint32_t blockedAskedIn = 0;
-    GiveUpRules::Memory forgotten;
+    SteeringRules::GiveUpReader blockedReader = SteeringRules::GiveUpReader::None;
+    SteeringRules::ForgottenWalk forgotten;  // the last walk nobody heard (SteeringRules::LetsGo)
     // Planner PQ9: when the walk last attacked a creature for its way (0: never) and where that walk went (WayHeldOf)
     std::uint32_t foughtMs = 0;
     WayRoundRules::Spot foughtEnd;

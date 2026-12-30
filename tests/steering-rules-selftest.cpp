@@ -3810,6 +3810,45 @@ void CaseShore()
     }
 }
 
+// consolidation-5 CN26g: a walk nobody hears is let go at once, the same one once more only after REPEAT_MS; a heard
+// one stands until the AI's turn that did not read it is over
+void CaseLetGo()
+{
+    currentCase = "let-go";
+    GivenUpWalk const walk{{10.0f, 20.0f}, 7};
+    for (std::uint32_t const at : {0u, 1000u, 0xFFFFFC00u})
+    {
+        ForgottenWalk last;
+        std::uint32_t const first = at ? at : 1;
+        Check(0, !LetsGo(true, walk, first, last) && !LetsGo(true, walk, first + 60000, last), "a heard walk stands");
+        Check(0, LetsGo(false, walk, first, last), "a walk nobody hears is let go at once");
+        Check(0, !LetsGo(false, walk, first + REPEAT_MS - 1, last), "the same walk once more stands");
+        Check(0, LetsGo(false, walk, first + REPEAT_MS, last), "after REPEAT_MS it is let go again");
+        std::uint32_t const next = first + REPEAT_MS + 1;
+        ForgottenWalk other = last;
+        Check(0, LetsGo(false, {{10.0f + SAME_END_YARDS + 1.0f, 20.0f}, 7}, next, other), "another end");
+        other = last;
+        Check(0, LetsGo(false, {{10.0f, 20.0f}, 8}, next, other), "another creature");
+        other = last;
+        Check(0, !LetsGo(false, {{10.0f + SAME_END_YARDS - 1.0f, 20.0f}, 7}, next, other), "an end close by");
+
+        // The owner dropped its record (or its driver stopped): nobody asks, turn after turn
+        auto const letsGo = [&](GiveUpReader reader, std::uint32_t atMs, ForgottenWalk& noted)
+        { return LetsGo(reader == GiveUpReader::Awaited, walk, atMs, noted); };
+        ForgottenWalk unread;
+        GiveUpReader reader = GiveUpReader::Awaited;
+        EndTurn(reader, 0, 3);
+        Check(0, !letsGo(reader, first, unread), "a give-up of this very turn waits for the next one");
+        EndTurn(reader, 2, 3);
+        Check(0, !letsGo(reader, first, unread), "a new give-up in a turn begun at another waits too");
+        EndTurn(reader, 3, 3);
+        Check(0, letsGo(reader, first, unread), "a heard give-up no turn reads is let go");
+        GiveUpReader nobody = GiveUpReader::None;
+        EndTurn(nobody, 3, 3);
+        Check(0, nobody == GiveUpReader::None, "a walk without a record missed no reader");
+    }
+}
+
 void HandMade()
 {
     currentSeed = 0;
@@ -3861,6 +3900,7 @@ void HandMade()
     CaseOrderEnd();
     CaseBusy();
     CaseChosen();
+    CaseLetGo();
     CaseWalkGoal();
 }
 
@@ -7055,7 +7095,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 103> MUTANTS{{
+constexpr std::array<MutantRow, 110> MUTANTS{{
     {Mutant::ShoreIgnored, "lets a chaser follow past its shore", 75},
     {Mutant::ShoreStopsSwimmer, "stops one that can follow at the shore", 75},
     {Mutant::ShoreReachKept, "keeps the whole reach of one that cannot come", 75},
@@ -7101,6 +7141,13 @@ constexpr std::array<MutantRow, 103> MUTANTS{{
     {Mutant::BusyKeepsHome, "keeps a disc at the home of a creature that runs home or fights another", 46},
     {Mutant::WalkOpensUnseen, "opens the fight on a creature out of sight", 48},
     {Mutant::WalkChosenUnbound, "keeps a creature chosen past its bound", 49},
+    {Mutant::UnheardHeld, "holds a walk that nobody hears", 0},
+    {Mutant::HeardForgotten, "lets a walk go before its owner read it", 0},
+    {Mutant::UnreadHeld, "holds a walk whose owner never reads its give-up", 0},
+    {Mutant::TurnTakesNew, "counts the turn a give-up came up in as its reader's", 0},
+    {Mutant::RepeatsAtOnce, "lets the same walk go again at once", 0},
+    {Mutant::RepeatIsAnyEnd, "takes another end for the same walk", 0},
+    {Mutant::RepeatIsAnyCreature, "takes another creature's give-up for the same walk", 0},
     {Mutant::WalkDoorForHeld, "attacks the order's held target through the door", 50},
     {Mutant::WalkOrderEndOnly, "takes the point of a walk's order for the walk's end", 55},
     {Mutant::WalkGoalOpens, "opens the fight on the walk's named goal", 57},
