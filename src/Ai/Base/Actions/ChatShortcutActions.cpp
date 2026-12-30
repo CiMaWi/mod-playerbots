@@ -5,6 +5,7 @@
  */
 
 #include "ChatShortcutActions.h"
+#include "BotMotion.h"
 #include "BridgeAbilities.h"
 #include "Event.h"
 #include "Formations.h"
@@ -129,6 +130,10 @@ bool StayChatShortcutAction::Execute(Event event)
     botAI->Reset();
     botAI->ChangeStrategy("+stay,-passive,-move from group", BOT_STATE_NON_COMBAT);
     botAI->ChangeStrategy("+stay,-follow,-passive,-move from group", BOT_STATE_COMBAT);
+
+    // Reset drops the bot's orders and leaves the walk under way: without the stop it would run on and come back
+    if (bot->isMoving())
+        BotMotion::Stop(botAI, *bot);
 
     SetReturnPosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
     SetStayPosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
