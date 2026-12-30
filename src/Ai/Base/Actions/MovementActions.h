@@ -20,7 +20,7 @@
 #include "PlayerbotAIConfig.h"
 #include "SearchBound.h"
 #include "SteeringRaw.h"
-#include "WalkCompare.h"
+#include "WalkWatch.h"
 
 class PathGenerator;
 class Player;
@@ -328,9 +328,12 @@ private:
     // layer waits or attacked for it
     bool TakeGiveUp();
 
-    // Progress watchdog: stop chasing a loot target we are not actually getting closer to.
-    MoveToLootRules::Watch lootWatch;
-    WalkCompare::Twin lootTwin;  // temporary (WalkCompare.h)
+    // No walk to a loot target runs: its record and its target are forgotten
+    void ForgetWalk();
+
+    // The record of the walk to the loot target `lootGoal` (WalkRules.h)
+    WalkWatch::Watch lootWatch;
+    ObjectGuid lootGoal;
     // AV5b (AV.39): the target of this action's last ordered walk and the order's point, whose give-up is its own
     ObjectGuid walkLoot;
     Position walkPoint;
