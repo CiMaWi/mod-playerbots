@@ -517,6 +517,10 @@ constexpr Cause OnTheMove(bool moving, std::uint32_t castMs, bool channeled)
 {
     return moving && (castMs || channeled) ? Cause::Moving : Cause::None;
 }
+
+// A use held back as moving although the bot's walk is over (stale movement flags; a fall counts too). The row is
+// written for every caller, to be counted
+constexpr bool StaleMove(Cause onTheMove, bool splineDone) { return onTheMove == Cause::Moving && splineDone; }
 }  // namespace ItemUse
 
 #endif

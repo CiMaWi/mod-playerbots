@@ -18,6 +18,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "ReactionParams.h"
+#include "TestConstraints.h"
 #include "Tune.h"
 #include "WorldLog.h"
 
@@ -76,6 +77,9 @@ bool BotSkill::Full() const
         return true;
 
     if (PveFullAbility())
+        return true;
+
+    if (TestConstraints::FullAbility(botAI->testConstraints))
         return true;
 
     return botAI->IsSkillExempt();

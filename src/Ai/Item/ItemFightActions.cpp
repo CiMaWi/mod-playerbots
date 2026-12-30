@@ -69,8 +69,10 @@ bool UseOffered(PlayerbotAI* botAI, Player* bot, ItemUse::Offer const& offer, It
     // offer does not name it again at the next tick with a rebuild and a refused row each time
     if (result.outcome == ItemUse::Outcome::Refused && ItemUse::RestsAfter(result.cause))
         ItemUse::BlockOffered(botAI, used, result.cause);
-    // the count, the cooldown and the offer change with the use: the list and the offer are made again
-    ItemUse::MarkUsableDirty(botAI);
+    // the count, the cooldown and the offer change with the use: the list and the offer are made again. A use held
+    // back as moving sent nothing, so nothing changed
+    if (result.cause != ItemUse::Cause::Moving)
+        ItemUse::MarkUsableDirty(botAI);
     return result.outcome != ItemUse::Outcome::Refused;
 }
 

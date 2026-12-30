@@ -708,14 +708,19 @@ UseResult Use(Player* bot, Request const& request)
     char const* stopWord = "none";
     if ((record.castMs || record.channeled) && bot->isMoving())
         stopWord = BotMotion::Stop(botAI, *bot) ? "made" : "refused";
-    // still walking: nothing is sent, the bot asks again when it stands. No row but the test's
-    if (OnTheMove(bot->isMoving(), record.castMs, record.channeled) != Cause::None)
+    // still walking: nothing is sent, the bot asks again when it stands. No row but the test's, unless the walk has
+    // ended and the bot still reads as moving: every caller writes that one
+    Cause const onTheMove = OnTheMove(bot->isMoving(), record.castMs, record.channeled);
+    if (onTheMove != Cause::None)
     {
+        bool const splineDone = bot->movespline->Finalized();
         LOG_DEBUG("playerbots", "ITEM moving: {} {} spell {} caller {} stop={} flags={:#x} splineDone={}",
                   bot->GetName(), request.item.entry, spellId, CallerWord(request.caller), stopWord,
-                  bot->GetUnitMovementFlags(), bot->movespline->Finalized());
+                  bot->GetUnitMovementFlags(), splineDone);
         result.cause = Cause::Moving;
-        if (request.caller == Caller::Test)
+        if (StaleMove(onTheMove, splineDone))
+            WriteRow(bot, request.caller, "refused:stale_move", request.item.entry, spellId, kind);
+        else if (request.caller == Caller::Test)
             WriteRow(bot, request.caller, RefusalWord(Cause::Moving, 0), request.item.entry, spellId, kind);
         return result;
     }

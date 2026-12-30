@@ -1109,6 +1109,9 @@ void MovingCases()
     Expect(OnTheMove(true, 0, true), Cause::Moving, "moving: a channel on the walk");
     Expect(OnTheMove(true, 0, false), Cause::None, "moving: an instant use on the walk");
     Expect(OnTheMove(false, 3000, false), Cause::None, "moving: a cast time standing");
+    Check(StaleMove(Cause::Moving, true), "moving: refused after the walk's spline ended is counted as stale");
+    Check(!StaleMove(Cause::Moving, false), "moving: refused on a running spline is not stale");
+    Check(!StaleMove(Cause::None, true), "moving: a use that goes on is not stale");
     Check(!RestsAfter(Cause::Moving), "moving: no rest, asked again when the bot stands");
     Check(CauseWord(Cause::Moving) == "moving" && CauseWord(Cause::Handler) == "handler", "moving: its word");
 }
