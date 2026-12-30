@@ -10,6 +10,7 @@
 #include "Awareness.h"
 #include "AwarenessRules.h"
 #include "CellImpl.h"
+#include "Battleground.h"
 #include "CombatManager.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"

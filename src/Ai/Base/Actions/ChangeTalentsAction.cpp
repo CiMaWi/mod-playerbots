@@ -18,6 +18,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "TalentLinkRules.h"
 #include "Upkeep.h"
+#include "WorldConfig.h"
 
 bool ChangeTalentsAction::Execute(Event event)
 {

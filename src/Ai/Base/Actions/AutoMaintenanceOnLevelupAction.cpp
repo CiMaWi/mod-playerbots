@@ -19,6 +19,9 @@
 #include "RandomPlayerbotMgr.h"
 #include "StartingHistoryRules.h"
 #include "WorldLog.h"
+#include "SharedDefines.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 
 namespace
 {

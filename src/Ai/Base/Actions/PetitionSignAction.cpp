@@ -8,6 +8,7 @@
 
 #include "ArenaTeam.h"
 #include "CharacterCache.h"
+#include "Battleground.h"
 #include "Event.h"
 #include "GuildBook.h"
 #include "PetitionMgr.h"
