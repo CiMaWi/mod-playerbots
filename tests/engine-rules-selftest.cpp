@@ -42,6 +42,15 @@ constexpr std::uint64_t SEC = 1000;
 
 Attacker A(Refusal refusal, float distance) { return Attacker{refusal, distance}; }
 
+// One that strikes the bot from there
+Attacker Striker(Refusal refusal, float distance, float height = 0.0f)
+{
+    Attacker attacker{refusal, distance};
+    attacker.height = height;
+    attacker.strikes = true;
+    return attacker;
+}
+
 Facts Attacked(std::vector<Attacker> attackers)
 {
     Facts facts;
@@ -389,12 +398,199 @@ void TestRested()
     Check(still(10000) == 9000 && still(10001) == 0, "rested: from more than 5 s on");
 }
 
+// An attacker beside the bot, hidden or let go, is fought and not fled from (awareness-8 BA9)
+void TestBeside()
+{
+    std::uint64_t const start = 10 * SEC;
+    // hidden at 4 yd: attacked at once, no flight before 60 s
+    for (float height : {0.0f, BESIDE_HEIGHT_YARDS, -BESIDE_HEIGHT_YARDS})
+    {
+        Memory memory;
+        Facts facts = Attacked({Striker(Refusal::LineOfSight, 4.0f, height)});
+        Decision const d = Next(facts, memory, start);
+        Check(d.act == Act::StepUp && d.unit == 0 && d.row && std::string(Choice(d)) == "step_up",
+              "beside: hidden at 4 yd, the bot steps up");
+        // its attack took: it is the bot's victim, and the approach walks
+        facts.engineInCombat = facts.victim = facts.victimCreature = true;
+        facts.attackers[0].measured = true;
+        Decision const wait = Next(facts, memory, start + SEC);
+        Check(wait.act == Act::Nothing && wait.row && std::string(Choice(wait)) == "wait",
+              "beside: on its way the bot waits, one row");
+        // the target is lost on the way: attacked again without a row, and the bound does not move
+        facts.engineInCombat = facts.victim = facts.attackers[0].measured = false;
+        Decision const again = Next(facts, memory, start + 45 * SEC);
+        Check(memory.unfightableSinceMs == start + 45 * SEC, "beside: 44 s without an ask begin a new T");
+        Check(again.act == Act::StepUp && again.row, "beside: a new T, a new row");
+        Decision const third = Next(facts, memory, start + 46 * SEC);
+        Check(third.act == Act::StepUp && !third.row, "beside: tried again while the bot does not hold it, no row");
+        facts.engineInCombat = facts.victim = facts.attackers[0].measured = true;
+        Seen leave;
+        for (std::uint64_t now = start + 47 * SEC; now <= start + 200 * SEC && !leave.any; now += SEC)
+        {
+            // picked anew every 20 s: no blow has fallen, so it is no fight in progress
+            facts.victimStillMs = static_cast<std::uint32_t>(now % (20 * SEC));
+            Decision const at = Next(facts, memory, now);
+            if (at.act == Act::Leave)
+                leave = Seen{true, now, at};
+        }
+        Check(
+            leave.any && leave.atMs == start + 45 * SEC + PASSING_MS && leave.decision.refusal == Refusal::LineOfSight,
+            "beside: hidden and never seen, left at 60 s");
+    }
+    // a blow has fallen: the fight in progress holds the leave as before
+    {
+        Memory memory;
+        Facts facts = Attacked({Striker(Refusal::LineOfSight, 4.0f)});
+        facts.engineInCombat = facts.victim = facts.victimCreature = facts.victimFell = true;
+        facts.attackers[0].measured = true;
+        facts.victimStillMs = 5000;
+        Check(!FirstAct(facts, memory, start, start + 2 * PASSING_MS, Act::Leave).any,
+              "beside: no leave from a hidden victim whose health falls");
+    }
+    // Farther off, on another floor, not reaching its victim or without a way: left at 5 s, as before
+    Attacker noReach = Striker(Refusal::LineOfSight, 4.0f);
+    noReach.strikes = false;
+    Attacker noWay = Striker(Refusal::LineOfSight, 4.0f);
+    noWay.noWay = noWay.measured = true;
+    for (auto const& [attacker, name] :
+         {std::pair{Striker(Refusal::LineOfSight, 30.0f), "hidden at 30 yd"},
+          std::pair{Striker(Refusal::LineOfSight, BESIDE_YARDS + 0.1f), "hidden just over 12 yd"},
+          std::pair{Striker(Refusal::Dropped, 30.0f), "let go at 30 yd"},
+          std::pair{Striker(Refusal::LineOfSight, 4.0f, 6.0f), "hidden on the floor above"},
+          std::pair{Striker(Refusal::Dropped, 4.0f, -6.0f), "let go on the floor below"},
+          std::pair{noReach, "hidden, it cannot reach the bot"}, std::pair{noWay, "hidden, no way to it"},
+          std::pair{Striker(Refusal::Unreachable, 1.0f), "unreachable"},
+          std::pair{Striker(Refusal::Tapped, 1.0f), "another's"}})
+    {
+        Memory memory;
+        Facts const facts = Attacked({attacker});
+        bool fought = false;
+        Seen leave;
+        for (std::uint64_t now = start; now <= start + PASSING_MS && !leave.any; now += SEC)
+        {
+            Decision const d = Next(facts, memory, now);
+            fought = fought || d.act == Act::StepUp || d.act == Act::Again;
+            if (d.act == Act::Leave)
+                leave = Seen{true, now, d};
+        }
+        Check(!fought && leave.any && leave.atMs == start + UNFIGHTABLE_MS,
+              std::string("beside: left at 5 s, not fought: ") + name);
+    }
+    // Taken by the step up, and then the approach finds no way: the pick's 30 s hold no leave, which comes at 5 s
+    {
+        Memory memory;
+        Facts facts = Attacked({Striker(Refusal::LineOfSight, 4.0f)});
+        Check(Next(facts, memory, start).act == Act::StepUp, "beside: no way known yet, the bot steps up");
+        facts.engineInCombat = facts.victim = facts.victimCreature = facts.victimFought = true;
+        facts.attackers[0].measured = facts.attackers[0].noWay = true;
+        facts.victimStillMs = facts.noWayMs = 3000;
+        Check(FirstAct(facts, memory, start + SEC, start + 20 * SEC, Act::Leave).atMs == start + UNFIGHTABLE_MS,
+              "beside: stepped up to and no way to it, left at 5 s");
+    }
+    // One let go strikes while the bot stands before another creature it has no way to: that is no fight in progress
+    {
+        Memory memory;
+        Facts facts = Attacked({Striker(Refusal::Dropped, 1.0f)});
+        facts.engineInCombat = facts.victim = facts.victimCreature = true;
+        facts.victimStillMs = facts.noWayMs = 1000;
+        Check(Next(facts, memory, start).act == Act::Nothing, "beside: on the way to another creature, not yet");
+        facts.victimStillMs = facts.noWayMs = 2000;
+        Check(Next(facts, memory, start + SEC).act == Act::Again,
+              "beside: no way to the chosen one, the striker fought");
+    }
+    // With a lasting one beside it the bot leaves both as before; with a fightable one it fights that one
+    {
+        Memory memory;
+        Facts facts = Attacked({Striker(Refusal::LineOfSight, 4.0f), Striker(Refusal::Unreachable, 8.0f)});
+        Check(Next(facts, memory, start).act == Act::Nothing, "beside: a lasting one too, nothing yet");
+        Check(FirstAct(facts, memory, start + SEC, start + 20 * SEC, Act::Leave).atMs == start + UNFIGHTABLE_MS,
+              "beside: a lasting one too, left at 5 s");
+        facts.attackers[1].refusal = Refusal::None;
+        Decision const d = Next(facts, memory, start + 21 * SEC);
+        Check(d.act == Act::Enter && d.unit == 1, "beside: the fightable one first");
+    }
+    // Not in a cast, a pull or a fight in progress with another
+    for (int what = 0; what < 3; ++what)
+    {
+        Memory memory;
+        Facts facts = Attacked({Striker(Refusal::LineOfSight, 4.0f), Striker(Refusal::Dropped, 2.0f)});
+        if (what == 0)
+        {
+            facts.cast.state = CastState::Running;
+            facts.cast.msLeft = 9000;
+        }
+        facts.pulls = what == 1;
+        facts.engineInCombat = facts.victim = facts.victimCreature = what == 2;
+        Check(Next(facts, memory, start).act == Act::Nothing, "beside: not under " + std::to_string(what));
+    }
+    // Let go at 1 yd and striking: its mark is lifted once and it is fought. Let go again it is waited on, and left 60
+    // s after the lift; let go when that time is over it is left after 5 s. After the mark's end it may be lifted anew
+    for (std::uint64_t const secondMs : {20 * SEC, 90 * SEC})
+    {
+        Memory memory;
+        DropMarks marks;
+        std::uint64_t const guid = 7;
+        marks.Add(guid, start);
+        std::uint64_t const firstMs = start + SEC;
+        int lifts = 0;
+        Seen leave;
+        for (std::uint64_t now = firstMs; now < firstMs + 200 * SEC && !leave.any; now += SEC)
+        {
+            if (now == firstMs + secondMs)
+                marks.Add(guid, now);
+            bool const held = marks.Holds(guid, now);
+            Facts facts = Attacked({Striker(held ? Refusal::Dropped : Refusal::None, 1.0f)});
+            facts.engineInCombat = facts.victim = facts.victimCreature = !held;
+            facts.attackers[0].measured = !held;
+            if (std::optional<std::uint64_t> const lifted = marks.LiftedMs(guid, now))
+                facts.attackers[0].sinceLiftMs = now - *lifted;
+            Decision const d = Next(facts, memory, now);
+            if (d.act == Act::Again)
+            {
+                ++lifts;
+                Check(now == firstMs && d.row && d.unit == 0 && std::string(Choice(d)) == "again" &&
+                          d.refusal == Refusal::Dropped,
+                      "beside: let go and striking at 1 yd, fought again at the next ask");
+                marks.Lift(guid, now);
+                Check(!marks.Holds(guid, now) && !marks.Holds(guid, now, [] { return Now{}; }),
+                      "beside: a lifted mark refuses nothing");
+            }
+            if (d.act == Act::Leave)
+                leave = Seen{true, now, d};
+        }
+        Check(lifts == 1, "beside: lifted once");
+        std::uint64_t const bound = std::max(PASSING_MS + std::uint64_t(0), secondMs + UNFIGHTABLE_MS);
+        Check(leave.any && leave.atMs == firstMs + bound && leave.decision.refusal == Refusal::Dropped,
+              "beside: let go twice, left at the bound, second at " + std::to_string(secondMs));
+        std::uint64_t const later = start + 2 * DROP_MARK_MS;
+        Check(!marks.LiftedMs(guid, later), "beside: an ended mark forgets its lift");
+        marks.Add(guid, later);
+        Check(marks.Holds(guid, later) && !marks.LiftedMs(guid, later), "beside: let go anew, it may be lifted anew");
+    }
+    // The lift and the bot's own out-of-reach mark
+    {
+        DropMarks marks;
+        Places const then{{100.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}};
+        auto const read = [&then] { return Now{then}; };
+        marks.AddUnreached(1, start, then);
+        marks.Lift(1, start);
+        Check(marks.Holds(1, start, read), "beside: an out-of-reach mark is not lifted");
+        marks.Add(2, start);
+        marks.Lift(2, start);
+        marks.AddUnreached(2, start + SEC, then);
+        Check(marks.Holds(2, start + SEC, read) && marks.LiftedMs(2, start + SEC) == start,
+              "beside: out of reach after a lift, it is left, and the lift remembered");
+    }
+}
+
 // The rule's mutants: each has to fail a check of its own
 void Mutants()
 {
     for (auto const& [change, name] :
          {std::pair{Mutant::OtherNotAsked, "OtherNotAsked"}, std::pair{Mutant::ItselfAsOther, "ItselfAsOther"},
-          std::pair{Mutant::GapNotAsked, "GapNotAsked"}})
+          std::pair{Mutant::GapNotAsked, "GapNotAsked"}, std::pair{Mutant::BesideOff, "BesideOff"},
+          std::pair{Mutant::YardsNotAsked, "YardsNotAsked"}, std::pair{Mutant::HeightNotAsked, "HeightNotAsked"},
+          std::pair{Mutant::StrikeNotAsked, "StrikeNotAsked"}, std::pair{Mutant::LiftNotKept, "LiftNotKept"}})
     {
         std::uint64_t const before = failed;
         std::uint64_t const asked = checks;
@@ -402,6 +598,7 @@ void Mutants()
         quiet = true;
         TestNoWay();
         TestRested();
+        TestBeside();
         quiet = false;
         mutant = Mutant::None;
         bool const caught = failed > before;
@@ -1051,8 +1248,10 @@ enum class Kind : std::uint8_t
     Fightable,
     Passing,
     Lasting,
+    Hidden,  // behind a corner beside the bot (BA9): the step up brings it into sight, never where the world stalls
     Dropped
 };
+constexpr int START_KINDS = static_cast<int>(Kind::Dropped);  // a drop alone makes the last
 enum class VictimKind : std::uint8_t
 {
     None,
@@ -1107,7 +1306,7 @@ struct World
 
 std::string Describe(World const& w)
 {
-    static char const* const kindWords[] = {"F", "P", "L", "D"};
+    static char const* const kindWords[] = {"F", "P", "L", "H", "D"};
     static char const* const victimWords[] = {"none", "falling", "still"};
     static char const* const castWords[] = {"none",    "long", "short",  "stuck",
                                             "channel", "heal", "hearth", "hold-channel"};
@@ -1188,6 +1387,12 @@ bool MarkedVictim(World const& w)
            LASTING_CODES[w.victimAttacker % LASTING_CODES.size()] == Refusal::Unreachable;
 }
 
+// The bot steps up to its victim: hidden, no blow fallen
+bool HiddenVictim(World const& w)
+{
+    return w.victim == VictimKind::Still && w.victimAttacker >= 0 && w.kinds[w.victimAttacker] == Kind::Hidden;
+}
+
 void Fill(World const& w, std::uint64_t now, Facts& facts)
 {
     facts.attackers.clear();
@@ -1202,13 +1407,18 @@ void Fill(World const& w, std::uint64_t now, Facts& facts)
             case Kind::Lasting:
                 refusal = LASTING_CODES[i % LASTING_CODES.size()];
                 break;
+            case Kind::Hidden:
+                refusal = Refusal::LineOfSight;
+                break;
             case Kind::Dropped:
                 refusal = Refusal::Dropped;
                 break;
             default:
                 break;
         }
-        facts.attackers.push_back(A(refusal, DISTANCES[i]));
+        facts.attackers.push_back(w.kinds[i] == Kind::Hidden ? Striker(refusal, DISTANCES[i])
+                                                             : A(refusal, DISTANCES[i]));
+        facts.attackers[i].measured = w.victim != VictimKind::None && w.victimAttacker == i;
     }
     facts.engineInCombat = w.engine;
     facts.flag = w.flag;
@@ -1250,6 +1460,7 @@ void Fill(World const& w, std::uint64_t now, Facts& facts)
     }
     facts.victim = w.victim != VictimKind::None;
     facts.victimCreature = facts.victim;
+    facts.victimFell = w.victim == VictimKind::Falling;
     facts.victimMarked = MarkedVictim(w);
     facts.victimStillMs = facts.victim ? static_cast<std::uint32_t>(now - w.victimFallMs) : 0;
 }
@@ -1276,6 +1487,15 @@ void Answer(World& w, Decision const& d, std::uint64_t now)
         case Act::Enter:
             enter();
             break;
+        case Act::StepUp:
+            enter();
+            w.victim = VictimKind::Still;
+            if (!w.stalls)
+            {
+                w.kinds[d.unit] = Kind::Fightable;
+                w.victim = VictimKind::Falling;
+            }
+            break;
         case Act::Leave:
             if (w.leave == LeaveKind::Walks)
                 w.held = Held::Leaving;
@@ -1299,6 +1519,7 @@ struct Watch
     std::uint64_t tSeenMs = 0;
     bool waitRow = false;
     bool leaveRow = false;
+    bool stepRow = false;
     bool took = false;
     std::uint64_t lastTakeMs = 0;
     bool broken = false;  // a cast broken and no fight entered since
@@ -1419,12 +1640,13 @@ void Monitor(World const& w, Facts const& facts, Decision const& d, std::uint64_
             watch.tMs = now;
             watch.waitRow = false;
             watch.leaveRow = false;
+            watch.stepRow = false;
             watch.took = false;
         }
         watch.tSeenMs = now;
         std::uint64_t const sinceT = now - watch.tMs;
-        bool const fight =
-            w.engine && w.victim != VictimKind::None && !MarkedVictim(w) && now - w.victimFallMs < VICTIM_MS;
+        bool const fight = w.engine && w.victim != VictimKind::None && !MarkedVictim(w) && !HiddenVictim(w) &&
+                           now - w.victimFallMs < VICTIM_MS;
         bool const due = (sinceT >= PASSING_MS || (lasting && sinceT >= UNFIGHTABLE_MS)) && !fight;
         Expect(watch, d.step == Step::NoneFightable, "I2: attackers, none fightable, not step 5");
         if (due)
@@ -1440,13 +1662,24 @@ void Monitor(World const& w, Facts const& facts, Decision const& d, std::uint64_
                 watch.took = true;
                 watch.lastTakeMs = now;
             }
-            Expect(watch, lasting ? IsLasting(d.refusal) : IsPassing(d.refusal), "I2: the leave's reason");
+            Attacker const& named = facts.attackers[d.unit];
+            Expect(watch, lasting ? IsLasting(named) : IsPassing(named), "I2: the leave's reason");
+            return;
+        }
+        // BA9: a hidden one beside the bot is attacked while every refusal passes, unless the bot holds it already
+        bool const holdsHidden = w.engine && w.victim != VictimKind::None && w.victimAttacker >= 0 &&
+                                 w.kinds[w.victimAttacker] == Kind::Hidden;
+        if (AnyKind(w, Kind::Hidden) && !lasting && !fight && !holdsHidden && w.cast == CastKind::None)
+        {
+            Expect(watch, d.act == Act::StepUp && w.kinds[d.unit] == Kind::Hidden, "BA9: a hidden one not attacked");
+            Expect(watch, d.row == !watch.stepRow, "BA9: the step-up row not once");
+            watch.stepRow = true;
             return;
         }
         Expect(watch, !d.leave && d.act == Act::Nothing, "I9: left before its bound or in a fight in progress");
         if (!lasting)
         {
-            Expect(watch, d.row == !watch.waitRow && IsPassing(d.refusal), "I2: the wait row not once");
+            Expect(watch, d.row == !watch.waitRow && IsPassing(facts.attackers[d.unit]), "I2: the wait row not once");
             watch.waitRow = true;
         }
         else
@@ -1525,7 +1758,7 @@ void ForEachState(int maxAttackers, Visit visit)
                 set.push_back(static_cast<Kind>(k));
             sets.push_back(set);
             int i = size - 1;
-            while (i >= 0 && pick[i] == 2)
+            while (i >= 0 && pick[i] == START_KINDS - 1)
                 --i;
             if (i < 0)
                 break;
@@ -1570,7 +1803,7 @@ void ForEachChange(World const& w, std::uint64_t now, Visit visit)
 {
     for (int i = 0; i < w.count; ++i)
     {
-        for (int k = 0; k < 3; ++k)
+        for (int k = 0; k < START_KINDS; ++k)
             if (static_cast<Kind>(k) != w.kinds[i])
             {
                 World c = w;
@@ -1582,7 +1815,7 @@ void ForEachChange(World const& w, std::uint64_t now, Visit visit)
         visit(c, "attacker gone");
     }
     if (w.count < MAX_ATTACKERS)
-        for (int k = 0; k < 3; ++k)
+        for (int k = 0; k < START_KINDS; ++k)
         {
             World c = w;
             c.kinds[c.count++] = static_cast<Kind>(k);
@@ -1838,6 +2071,7 @@ int main()
     TestChosenOutOfWay();
     TestNoWay();
     TestRested();
+    TestBeside();
     Mutants();
     TestAskNow();
     ControlCases();

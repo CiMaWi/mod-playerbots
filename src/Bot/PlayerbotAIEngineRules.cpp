@@ -183,6 +183,7 @@ void PlayerbotAI::AskEngineRules()
     EngineRules::Facts facts;
     std::vector<Creature*> units;
     ObjectGuid const own = bot->GetGUID();
+    std::uint64_t const gameMs = static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count());
     for (auto const& [guid, ref] : bot->GetCombatManager().GetPvECombatRefs())
     {
         Unit* other = ref->GetOther(bot);
@@ -194,15 +195,21 @@ void PlayerbotAI::AskEngineRules()
         if (!victim || (victim != bot && victim->GetCharmerOrOwnerGUID() != own))
             continue;
         float const distance = bot->GetDistance(creature);
+        bool const reachesVictim = creature->GetCannotReachTarget() != victim->GetGUID();
         EngineRules::Refusal refusal = CombatTarget::Refusal(bot, creature);
         // The predicate tested line of sight (AttackersValue::IsValidTarget): a unit it accepts is in sight
         if (refusal == EngineRules::Refusal::None)
-        {
-            bool const reachesVictim = creature->GetCannotReachTarget() != victim->GetGUID();
             refusal = EngineRules::Judge(refusal, reachesVictim, bot->IsValidAttackTarget(creature), true,
                                          distance <= sPlayerbotAIConfig.SightDistance);
-        }
-        facts.attackers.push_back({refusal, distance});
+        EngineRules::Attacker attacker;
+        attacker.refusal = refusal;
+        attacker.distance = distance;
+        attacker.height = creature->GetPositionZ() - bot->GetPositionZ();
+        attacker.strikes = reachesVictim;
+        if (refusal == EngineRules::Refusal::Dropped)
+            if (std::optional<std::uint64_t> const lifted = engineDropMarks.LiftedMs(guid.GetRawValue(), gameMs))
+                attacker.sinceLiftMs = gameMs - *lifted;
+        facts.attackers.push_back(attacker);
         units.push_back(creature);
     }
 
@@ -268,17 +275,20 @@ void PlayerbotAI::AskEngineRules()
                                     bot->IsWithinCombatRange(victim, GetRange("spell")), Awareness::HoldPending(this));
         facts.readyMs = getMSTimeDiff(engineReadyMs, nowMs);
         facts.pulls = Steering::Pulls(this);
+        facts.victimFell = engineMemory.victimFell;
         facts.victimFought = engineMemory.victimFell || victim->GetVictim();
         facts.wayClosed = Steering::WayClosed(this, victim->GetGUID().GetRawValue());
         facts.noWayMs = EngineRules::NoWayMs(engineMemory.noWay, victim->GetGUID().GetRawValue(), nowMs);
         for (std::size_t i = 0; i < units.size(); ++i)
+        {
             facts.attackers[i].measured = units[i] == victim;
+            facts.attackers[i].noWay = facts.attackers[i].measured && facts.noWayMs >= EngineRules::NO_WAY_MS;
+        }
         facts.walkBlocked = Steering::AttackBlocked(this, victim->GetGUID().GetRawValue());
         facts.stealthed = bot->HasStealthAura();
     }
     chosenNotBegun = EngineRules::ChosenNotBegun(facts) ? victim->GetGUID() : ObjectGuid::Empty;
 
-    std::uint64_t const gameMs = static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count());
     EngineRules::Decision const decision = EngineRules::Next(facts, engineMemory, gameMs);
     if (EngineRules::StallDue(facts, engineMemory, gameMs))
         WriteStall(bot);
@@ -290,6 +300,7 @@ void PlayerbotAI::AskEngineRules()
     uint32 const spellId = cast ? cast->GetSpellInfo()->Id : 0;
     bool row = decision.row;
     bool enteredByBreak = false;
+    bool took = false;
     switch (decision.act)
     {
         case EngineRules::Act::Interrupt:
@@ -316,6 +327,17 @@ void PlayerbotAI::AskEngineRules()
                 CombatTarget::LeaveUnreached(this, unit, "leave");
             Awareness::TakeFlight(this, Awareness::FlightCause::Unfightable);
             break;
+        case EngineRules::Act::Again:
+        case EngineRules::Act::StepUp:
+        {
+            // awareness-8 BA9: the attack takes the unit though a corner hides it; the approach then walks into its
+            // sight. A refusal is tried again at the next ask
+            if (decision.act == EngineRules::Act::Again)
+                engineDropMarks.Lift(unit->GetGUID().GetRawValue(), gameMs);
+            AttackAction attack(this, "attack");
+            took = attack.StepUp(unit);
+            break;
+        }
         case EngineRules::Act::Drop:
         {
             // Marked first, so no action enters it again while the mark lasts (I5: CombatTarget::PossibleRefusal),
@@ -377,8 +399,13 @@ void PlayerbotAI::AskEngineRules()
                     alternatives.Add({"dz", bot->GetPositionZ() - unit->GetPositionZ()});
                     alternatives.Add({"reach", unit->GetMeleeRange(bot)});
                     alternatives.Add({"combat", facts.engineInCombat ? 1.0f : 0.0f});
-                    alternatives.Add(
-                        {"target", aiObjectContext->GetValue<Unit*>("current target")->Get() == unit ? 1.0f : 0.0f});
+                    // a row holds five: whether the attack took the unit says more than the target after it
+                    if (decision.act == EngineRules::Act::StepUp || decision.act == EngineRules::Act::Again)
+                        alternatives.Add({"took", took ? 1.0f : 0.0f});
+                    else
+                        alternatives.Add({"target", aiObjectContext->GetValue<Unit*>("current target")->Get() == unit
+                                                        ? 1.0f
+                                                        : 0.0f});
                 }
                 break;
             default:
@@ -392,7 +419,8 @@ void PlayerbotAI::AskEngineRules()
                 bot, WorldLogFormat::DecisionKind::Engine, EngineRules::Choice({EngineRules::Step::Enter}),
                 EngineRules::Word(EngineRules::Refusal::None), facts.attackers[decision.unit].distance, {}, ref);
         // CF.246 (2) i: a traced bot's wait, its units by the engine's facts and the bot's state
-        if (decision.step == EngineRules::Step::NoneFightable && !decision.leave && CombatRecord::Any() && combatRecord)
+        if (decision.step == EngineRules::Step::NoneFightable && !decision.leave &&
+            decision.act == EngineRules::Act::Nothing && CombatRecord::Any() && combatRecord)
         {
             for (std::size_t i = 0; i < units.size(); ++i)
                 CombatRecord::WaitUnitRow(this, units[i], EngineRules::Word(facts.attackers[i].refusal),
