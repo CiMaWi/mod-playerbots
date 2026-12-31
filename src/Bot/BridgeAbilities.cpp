@@ -171,10 +171,12 @@ Result GoalAnswer(BridgeAnswer answer, Refusal& why)
 // The planner checks the bot's scope, the slot's holder and the order's own rule before it changes anything
 Result GoalOnce(ActFacts const& act, Refusal& why)
 {
-    // "Come to me" is a trip to the partner's spot
+    // "Come to me" ends a wait and is then a trip to the partner's spot; in a dungeon, where no trip starts, the freed
+    // bot walks after its party
     Intent const operation = act.Request.Operation;
     if ((operation == Intent::GoTo || operation == Intent::MeetAt) &&
-        IsPartnerPlace(act.Request.PlaceName, act.Partner->GetName()) && CallWaiting(act.Ai, act.Partner))
+        IsPartnerPlace(act.Request.PlaceName, act.Partner->GetName()) && CallWaiting(act.Ai, act.Partner) &&
+        act.Bot->GetMap()->IsDungeon())
         return Result::Applied;
 
     return GoalAnswer(Planner::BridgeGoal(act.Ai, act.Bot, GoalOrderOf(act.Request.Operation), act.Place, act.QuestId),
@@ -1822,8 +1824,8 @@ Refusal DungeonNamed(std::string const& name, uint32& dungeonId)
 // within CompanyRules::FOLLOW_REACH_YARDS (QuestGroupBoard::FollowReach: the keeping-up of plan 3.3 with a shorter
 // reach); in any other group the bridge's goal brings it to the partner's spot (BridgeOrder::GoTo, gated by
 // not_planner and goal_held). A masterless account alt or self bot takes the partner as master, as
-// PlayerbotAI::FindNewMaster picks a player of its group. A random bot that waits in a dungeon is only freed
-// (CallWaiting). A bot with a master keeps it and follows that master, so
+// PlayerbotAI::FindNewMaster picks a player of its group. A random bot that waits is freed first (CallWaiting); outside
+// a company that is all. A bot with a master keeps it and follows that master, so
 // Applied means "follows the partner" only while the user is the only player (DS.12).
 Result PersonFollow(PlayerbotAI* ai, Player* partner, Refusal& why)
 {
@@ -1833,11 +1835,13 @@ Result PersonFollow(PlayerbotAI* ai, Player* partner, Refusal& why)
         Group* group = bot->GetGroup();
         uint32 const groupId = group ? group->GetGUID().GetCounter() : 0;
         GroupPurposeRules::Purpose const* company = groupId ? GroupPurposeMgr::Instance().ByGroupNow(groupId) : nullptr;
+        bool const freed = CallWaiting(ai, partner);
         if (company && company->kind == GroupPurposeRules::Kind::Company)
-            return QuestGroupBoard::Instance().FollowReach(groupId, CompanyRules::FOLLOW_REACH_YARDS) ? Result::Applied
-                                                                                                      : Result::Failed;
+            return QuestGroupBoard::Instance().FollowReach(groupId, CompanyRules::FOLLOW_REACH_YARDS) || freed
+                       ? Result::Applied
+                       : Result::Failed;
 
-        if (CallWaiting(ai, partner))
+        if (freed)
             return Result::Applied;
 
         std::string const spot =
@@ -1861,8 +1865,7 @@ bool CallWaiting(PlayerbotAI* ai, Player* person)
     Player* bot = ai->GetBot();
     Group const* group = bot->GetGroup();
     bool const with = group && group->IsMember(person->GetGUID()) && bot->IsInMap(person);
-    if (!Planner::GoalApply::CallEndsStay(ai->HasStrategy("stay", BOT_STATE_NON_COMBAT), with,
-                                          bot->GetMap()->IsDungeon()))
+    if (!Planner::GoalApply::CallEndsStay(ai->HasStrategy("stay", BOT_STATE_NON_COMBAT), with))
         return false;
 
     EndStay(ai);
