@@ -186,7 +186,8 @@ bool KindFits(ItemTemplate const* proto, Player* bot, bool full)
 {
     if (proto->Class != ITEM_CLASS_ARMOR)
         return full;
-    return sRandomItemMgr.CanEquipArmorKind(proto, bot->getClass(), bot->GetLevel());
+    return sRandomItemMgr.CanEquipArmorKind(proto, bot->getClass(), bot->GetLevel(),
+                                            ItemUsageValue::LighterArmorFits(bot, proto, bot->GetLevel()));
 }
 
 Bonus BonusOf(ItemTemplate const* proto)

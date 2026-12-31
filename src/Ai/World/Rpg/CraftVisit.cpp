@@ -676,8 +676,16 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
     // KD4b: the trip got what it went for once no weapon waits for a rune (one refused for good waits for none)
     if (rune && visit.made > 0 && RunesToCast(botAI, bot).empty())
         Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Rune);
-    // Economy EC61: the town run's own visit ends it
     TownRun& run = botAI->bankMail.townRun;
+    // Economy 3 EF2: the run's casts still to make, by whatever visit of the trip makes them
+    if (run.crafted && !visit.source && !visit.guildOrder && run.recipe == visit.spell)
+    {
+        std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
+        if (Recipes::Recipe const* const recipe = index ? RecipeOf(*index, visit.spell) : nullptr)
+            run.left =
+                WorldTravel::CastsUnmade(run.left, visit.made, bot->GetPureSkillValue(recipe->skill), recipe->grey);
+    }
+    // Economy EC61: the town run's own visit ends it
     if (run.open && !visit.source && run.recipe == visit.spell)
     {
         run.open = false;

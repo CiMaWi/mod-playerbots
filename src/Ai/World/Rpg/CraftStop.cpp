@@ -276,6 +276,10 @@ CraftBegins BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
                 return CraftBegins::Visit;
             }
             run.crafted = run.open = true;
+            // Economy 3 EF2: what it makes now is no longer left, and it takes over what its last run kept
+            run.left = std::max<uint32>(run.casts, 1);
+            if (run.kept.Recipe == run.recipe)
+                run.kept = {};
             return CraftBegins::TownRun;
         }
         else if (order)

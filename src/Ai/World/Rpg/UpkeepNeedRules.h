@@ -1882,6 +1882,131 @@ constexpr bool TameRecastsInFight(std::uint8_t tries, float healthPct, std::uint
     return tries < TAME_MAX_TRIES && healthPct >= TAME_START_HEALTH_PCT && sinceEndMs <= TAME_RECAST_MS;
 }
 
+// A cast the core refuses (economy-3 EF6a). The questions of the core's own checks in their order: first the target
+// (result BAD_TARGETS), then the script of Tame Beast (ALREADY_HAVE_SUMMON, DONT_REPORT). Any other result (a move, the
+// global cooldown, reach, sight, mana) is a state that passes
+enum class TameWhy : std::uint8_t
+{
+    None,          // no refusal yet
+    Passing,       // another result, or one that no question below explains
+    Hidden,        // the bot does not see the beast
+    Unattackable,  // friendly, protected or evading
+    Target,        // a bad target for another cause
+    Level,
+    Exotic,
+    Untameable,
+    Pet,        // the hunter's pet, out or put away for a ride
+    StoredPet,  // the hunter's dismissed pet
+    Charm,      // the hunter holds another creature: a taming quest's beast, for up to 15 minutes
+    Owned
+};
+
+enum class TameResult : std::uint8_t
+{
+    Other,
+    BadTarget,
+    Script
+};
+
+struct TameAsk
+{
+    TameResult result{TameResult::Other};
+    bool seen{true};
+    bool attackable{true};
+    std::uint8_t beastLevel{1};
+    std::uint8_t botLevel{1};
+    bool exotic{false};
+    bool tamesExotic{false};
+    bool tameable{true};
+    bool pet{false};
+    bool storedPet{false};
+    bool charm{false};
+    bool owned{false};
+};
+
+constexpr TameWhy TameWhyOf(TameAsk const& ask)
+{
+    if (ask.result == TameResult::BadTarget)
+        return !ask.seen ? TameWhy::Hidden : (!ask.attackable ? TameWhy::Unattackable : TameWhy::Target);
+    if (ask.result != TameResult::Script)
+        return TameWhy::Passing;
+    if (ask.beastLevel > ask.botLevel)
+        return TameWhy::Level;
+    if (ask.exotic && !ask.tamesExotic)
+        return TameWhy::Exotic;
+    if (!ask.tameable)
+        return TameWhy::Untameable;
+    if (ask.pet)
+        return TameWhy::Pet;
+    if (ask.storedPet)
+        return TameWhy::StoredPet;
+    if (ask.charm)
+        return TameWhy::Charm;
+    return ask.owned ? TameWhy::Owned : TameWhy::Passing;
+}
+
+// The word of the row tame/refused:<word>
+constexpr char const* TameWhyWord(TameWhy why)
+{
+    switch (why)
+    {
+        case TameWhy::Hidden:
+            return "refused:hidden";
+        case TameWhy::Unattackable:
+            return "refused:unattackable";
+        case TameWhy::Target:
+            return "refused:target";
+        case TameWhy::Level:
+            return "refused:level";
+        case TameWhy::Exotic:
+            return "refused:exotic";
+        case TameWhy::Untameable:
+            return "refused:untameable";
+        case TameWhy::Pet:
+            return "refused:pet";
+        case TameWhy::StoredPet:
+            return "refused:stored_pet";
+        case TameWhy::Charm:
+            return "refused:charm";
+        case TameWhy::Owned:
+            return "refused:owned";
+        case TameWhy::None:
+        case TameWhy::Passing:
+            break;
+    }
+    return "refused:passing";
+}
+
+enum class TameRefused : std::uint8_t
+{
+    Again,         // the reason can pass: the same beast again, until TAME_REACH_MS
+    AnotherBeast,  // the reason holds for this beast
+    End            // the reason holds for the hunter: the stop's tame ends
+};
+
+constexpr TameRefused TameAfterRefusal(TameWhy why)
+{
+    switch (why)
+    {
+        case TameWhy::Hidden:
+        case TameWhy::Unattackable:
+        case TameWhy::Target:
+        case TameWhy::Level:
+        case TameWhy::Exotic:
+        case TameWhy::Untameable:
+        case TameWhy::Owned:
+            return TameRefused::AnotherBeast;
+        case TameWhy::Pet:
+        case TameWhy::StoredPet:
+            return TameRefused::End;
+        case TameWhy::None:
+        case TameWhy::Passing:
+        case TameWhy::Charm:  // the caller lets a quest's beast go
+            break;
+    }
+    return TameRefused::Again;
+}
+
 // A beast whose own spells break the channel is no tame target (WU.4; WU21b-2 round 4: the Bonestripper Buzzard's
 // Swoop stuns every 10 s, so the 20 s channel never ends): a spell effect that knocks back or interrupts a cast, or
 // an aura that stuns, fears, confuses or silences. One rule over the beast's spells (its creature_template_spell
@@ -2692,6 +2817,13 @@ inline std::vector<ShopLine> PlanShopping(NeedList const& list, UpkeepIndex cons
         lines.push_back(line);
     }
     return lines;
+}
+
+// A vendor visit does not ask for a kind the full bags refused (BankMail::RefusedNow). The visit's needs can be older
+// than the refusal, so the lines are filtered when the vendor is read
+inline void DropRefused(std::vector<ShopLine>& lines, Planner::StockMask refused)
+{
+    std::erase_if(lines, [refused](ShopLine const& line) { return (refused & Planner::StockBit(line.kind)) != 0; });
 }
 
 // The world log's word for a stock kind (upkeep decision rows)

@@ -721,26 +721,47 @@ inline float RunPoints(CraftLine const& line, uint32_t casts)
     return std::min(points, lag);
 }
 
-// Economy ED5c: what the house lists of a reagent for the run, within the path line's ceiling: the units the run's
-// casts need (RunUnits), at the dearest unit price taken. The path line's own units are its short stretch's and bound
-// nothing
-inline void FillHouse(CraftLine const& line, CraftReagent& unit, AuctionRules::BuyLine const& want,
-                      AuctionIndex::CurrentOffers const& offers, uint8_t houseId)
+// The units of a reagent a house sells a run and the dearest unit price taken
+struct HouseStock
 {
-    uint32_t const most = RunUnits(RunCasts(line), unit);
-    uint64_t const ceiling = AuctionRules::CeilingOf(want);
+    uint32_t Units = 0;
+    uint32_t Copper = 0;
+};
+
+// Economy 3 EF2: at most `most` units of the lots at or under `ceiling` a unit that the bot can still buy. The
+// published offers also hold lots sold since and the bot's own: canBuy(lot) says which are left. The trip's plan counts
+// with it and the visit again before the run's first purchase, so neither buys for casts another reagent does not allow
+template <typename CanBuy>
+HouseStock HouseStockOf(AuctionIndex::CurrentOffers const& offers, uint8_t houseId, uint64_t ceiling, uint32_t most,
+                        CanBuy const& canBuy)
+{
+    HouseStock stock;
     uint64_t units = 0;
     for (AuctionIndex::OfferLine const& offer : offers.cheapest)
     {
-        if (offer.houseId != houseId || !offer.buyout || !offer.count || units >= most)
+        if (offer.houseId != houseId || !offer.buyout || !offer.count || units >= most || !canBuy(offer))
             continue;
         uint64_t const each = (static_cast<uint64_t>(offer.buyout) + offer.count - 1) / offer.count;
         if (each > ceiling)
             continue;
         units += offer.count;
-        unit.HouseCopper = std::max(unit.HouseCopper, static_cast<uint32_t>(each));
+        stock.Copper = std::max(stock.Copper, static_cast<uint32_t>(each));
     }
-    unit.HouseUnits = static_cast<uint32_t>(std::min<uint64_t>(units, most));
+    stock.Units = static_cast<uint32_t>(std::min<uint64_t>(units, most));
+    return stock;
+}
+
+// Economy ED5c: what the house sells of a reagent for the run, within the path line's ceiling: the units the run's
+// casts need (RunUnits), at the dearest unit price taken. The path line's own units are its short stretch's and bound
+// nothing
+template <typename CanBuy>
+void FillHouse(CraftLine const& line, CraftReagent& unit, AuctionRules::BuyLine const& want,
+               AuctionIndex::CurrentOffers const& offers, uint8_t houseId, CanBuy const& canBuy)
+{
+    HouseStock const stock =
+        HouseStockOf(offers, houseId, AuctionRules::CeilingOf(want), RunUnits(RunCasts(line), unit), canBuy);
+    unit.HouseUnits = stock.Units;
+    unit.HouseCopper = std::max(unit.HouseCopper, stock.Copper);
 }
 
 // Whether `casts` casts find their reagents: the bags first, then the bank, the mail, then the cheaper seller (economy

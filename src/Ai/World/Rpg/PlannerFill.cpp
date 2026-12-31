@@ -1338,13 +1338,7 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
     if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
     {
         snapshot.leftAreas = WorldPvp::LeftAreas(botAI);
-        snapshot.refusedStock = BankMail::RefusedKinds(botAI->bankMail.unspent.shop, WorldTravel::FreeGeneralSlots(bot),
-                                                       [bot](uint32 item, uint32 units)
-                                                       {
-                                                           ItemPosCountVec room;
-                                                           return bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, room, item,
-                                                                                       units) == EQUIP_ERR_OK;
-                                                       });
+        snapshot.refusedStock = BankMail::RefusedNow(botAI);
     }
     FillQuests(bot, snapshot);
     snapshot.hasHearthstone = bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);

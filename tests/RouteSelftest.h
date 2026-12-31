@@ -669,13 +669,14 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     }
 
     // l) Without the mesh's word (an estimate's request) walks off the graph are proposed by distance alone (WT56):
-    //    from Thunder Bluff's foot to its mesa (53 yd across, 68 yd up) and back, the route is one direct walk priced
-    //    as a run over its distance. From the elevator scenario's start (74 yd across, 66 yd up) both ends are at
-    //    nodes: the route is graph links. Without the direct walk the route runs through nodes or there is none; a
-    //    goal beyond DIRECT_YARDS is no direct walk
+    //    from Thunder Bluff's foot to its mesa (64 yd across, 65 yd up) and back, no end at a node, the route is one
+    //    direct walk priced as a run over its distance. From the elevator scenario's start to the inn (74 yd across,
+    //    66 yd up) both ends are at nodes: the route is graph links. Without the direct walk the route runs through
+    //    nodes or there is none; a goal beyond DIRECT_YARDS is no direct walk
     Point const bluffFoot{1, -1290.7f, 172.0f, 67.4f};
     Point const liftStart{1, -1279.9f, 195.38f, 69.44f};
-    Point const bluffTop{1, -1274.74f, 121.51f, 134.98f};
+    Point const bluffInn{1, -1274.74f, 121.51f, 134.98f};
+    Point const bluffTop{1, -1283.0f, 108.0f, 132.5f};
     Snapshot climber;
     climber.position = bluffFoot;
     climber.team = 1;
@@ -696,9 +697,9 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     check(directWalk(Search(graph, Request{onTop, bluffFoot}, StuckEdges{}, aStar)),
           "l) Thunder Bluff mesa -> foot is not one direct walk");
     climber.position = liftStart;
-    Result const lifted = Search(graph, Request{climber, bluffTop}, StuckEdges{}, aStar);
-    check(lifted.ok && !directWalk(lifted), "l) the elevator scenario's start -> mesa, both at nodes: a direct walk");
-    check(std::fabs(WalkSeconds(liftStart, bluffTop, 7.0f) - Distance(liftStart, bluffTop) / 7.0f) < 0.01f,
+    Result const lifted = Search(graph, Request{climber, bluffInn}, StuckEdges{}, aStar);
+    check(lifted.ok && !directWalk(lifted), "l) the elevator scenario's start -> inn, both at nodes: a direct walk");
+    check(std::fabs(WalkSeconds(liftStart, bluffInn, 7.0f) - Distance(liftStart, bluffInn) / 7.0f) < 0.01f,
           "l) a walk off the graph is priced by more than its distance");
     climber.position = bluffFoot;
     Request refusedDirect{climber, bluffTop};
@@ -1058,12 +1059,21 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     }
 
     // Takeoff spots on that platform (WU11b fix 7, Krasus' Landing): a bot on the platform walks straight to the spot
-    // 40 yd off Thrallmar and flies from it; a flight to the platform lands there and walks in. Without a spot, or with
-    // the bot standing at the spot unable to take off, the flight starts beyond the platform. The spot lies on the
-    // way to Honor Hold, so that no graph node just beyond the platform is a nearer way to the flight than the spot
-    float const toSpot = 40.0f / awayFrom(thrallmar, honorHold.x, honorHold.y);
-    Point const spotAt{FLY_MAP_OUTLAND, thrallmar.x + (honorHold.x - thrallmar.x) * toSpot,
-                       thrallmar.y + (honorHold.y - thrallmar.y) * toSpot, thrallmar.z};
+    // up to 40 yd off Thrallmar and flies from it; a flight to the platform lands there and walks in. Without a spot,
+    // or with the bot standing at the spot unable to take off, the flight starts beyond the platform. The spot lies on
+    // the way to Honor Hold, so that no graph node just beyond the platform is a nearer way to the flight than the
+    // spot; how far out the platform goes there hangs on the cells, which start at the graph's own nodes
+    auto const onTheWay = [&](float yards)
+    {
+        float const share = yards / awayFrom(thrallmar, honorHold.x, honorHold.y);
+        return Point{FLY_MAP_OUTLAND, thrallmar.x + (honorHold.x - thrallmar.x) * share,
+                     thrallmar.y + (honorHold.y - thrallmar.y) * share, thrallmar.z};
+    };
+    float spotYards = 40.0f;
+    while (spotYards > 15.0f &&
+           !sunkAt(platform.flightMaps->maps.front(), onTheWay(spotYards).x, onTheWay(spotYards).y))
+        spotYards -= 1.0f;
+    Point const spotAt = onTheWay(spotYards);
     Params spotted;
     {
         FlightRules::HeightMap withSpot = platform.flightMaps->maps.front();
