@@ -549,6 +549,23 @@ void DangerEndRow(Player* bot, Store& store, std::uint32_t why, std::uint32_t no
     store.dangerFromMs = 0;
 }
 
+// What cut the escape under way while its areas are still there (awareness-8 BA6), before its `danger end` 2:
+// `stopped by <action>` or `moved by <action>` (id its generator) where another stop or move has the bot,
+// `cut by <why>` (path, cannotorder, ended, entries) for every other reason of the step; amount the escape's ms
+void DangerCutRow(PlayerbotAI* botAI, Player* bot, Store const& store, FightPlaceRules::Why why, std::uint32_t now)
+{
+    if (!store.dangerFromMs || !FactAreas(store) || !EventLog::Wanted(EventLog::EventType::Steer))
+        return;
+
+    bool const moved = why == FightPlaceRules::Why::ForeignMove;
+    std::string text = moved ? "moved by " : why == FightPlaceRules::Why::ForeignStop ? "stopped by " : "cut by ";
+    text += moved || why == FightPlaceRules::Why::ForeignStop
+                ? BotMotion::StopperName(botAI, FightPlaceRules::FOREIGN_STOP_MS)
+                : FightPlaceRules::WhyWord(why);
+    EventLog::Emit(bot, EventLog::EventType::Steer, text.c_str(), moved ? store.moves.otherGenerator : 0,
+                   getMSTimeDiff(store.dangerFromMs, now));
+}
+
 // `danger` when the step's highest broken entry becomes FightDanger's (CF.117; id the areas in the facts), its end
 // when it no longer is; on changes only. `danger pulse`, `danger death`: the bot stands deepest in an enemy's (AZ9)
 void DangerRows(Player* bot, Store& store, bool danger, std::uint32_t now)
@@ -3926,6 +3943,9 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
         if (vetoed && !store.areaVetoed)
             DangerVetoRow(bot, store, by);
     }
+    // awareness-8 BA5: the veto's end; id the areas and harms left (0: they went first)
+    if (store.areaVetoed && !vetoed && EventLog::Wanted(EventLog::EventType::Steer))
+        EventLog::Emit(bot, EventLog::EventType::Steer, "danger allowed", static_cast<std::uint32_t>(dangers), 0);
     store.areaVetoed = vetoed;
     if (!FightAreaRules::FightRuns(casting, refused, (store.fightAllow & FIGHT_LATCHED) != 0, vetoed ? 0 : dangers))
     {
@@ -4082,6 +4102,7 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
         return result.why;
     }
     SteeringRules::Clear(store.list, fight);
+    DangerCutRow(botAI, bot, store, result.why, now);
     FightLeft(bot, store);
     // AX5: an action's row is on and the step holds nothing for it; the action was told "granted", so the row says why
     if ((store.fightAllow & FIGHT_LATCHED) && store.fightToldWhy != result.why &&
@@ -7294,7 +7315,11 @@ bool Refuses(PlayerbotAI* botAI, Raw raw, std::string_view name)
     // FP3: the AI's move or stop goes through, and the door records none of this kind
     Store* const store = botAI ? botAI->steering.get() : nullptr;
     if (store && (store->fightArmed || store->place) && IsWalk(raw) && !store->fightPathing)
+    {
+        if (store->dangerFromMs)
+            BotMotion::NoteStopper(botAI, *botAI->GetBot());
         BotMotionRules::TakeAsked(store->moves, BotMotion::Walks(*botAI->GetBot()), getMSTime());
+    }
     return false;
 }
 

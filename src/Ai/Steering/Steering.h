@@ -406,11 +406,13 @@ void FightRoleReach(PlayerbotAI* botAI, std::uint32_t node);
 // CF.121: a combat-engine multiplier switched a granted row off; `Steer` row `row veto <multiplier>`, id the row
 void FightRowVetoed(PlayerbotAI* botAI, FightRow row, Multiplier* by);
 // FP5: a row was refused only because the bot moves; in its role's reach the bot stands for REFUSED_HOLD_MS. AU12b: not
-// while the layer steps for a row only a gap between two casts can serve (FightPlaceRules::StepGoesFirst)
+// while the layer steps out of a danger or for a row only a gap between two casts can serve
+// (FightPlaceRules::StepGoesFirst)
 // VP21: round an obstacle it leaves no hold either; the bot stops for `info` once the chaser is far enough
 void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info);
-// AU12b: the layer's order takes such a step now, so a new attack neither stops nor turns the bot: with its casts
-// refused, a caster's filler begins its swing and stood it still for FOREIGN_STOP_MS (run 1797948566039). O(list)
+// AU12b, awareness-8 BA6: the layer's order takes such a step now, so a new attack neither stops nor turns the bot:
+// with its casts refused, a caster's filler begins its swing and stood it still for FOREIGN_STOP_MS (run
+// 1797948566039). O(list)
 bool StepsBetweenCasts(PlayerbotAI* botAI);
 // CF.122: the bot walks to a melee reach it stands beyond: the cast gate refuses a spell a move breaks as while it
 // moves. One bit
