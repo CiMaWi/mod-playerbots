@@ -348,6 +348,8 @@ struct Asks
     {
         return WalkChoiceRules::NoPast::Off;
     }
+
+    std::uint32_t JudgeAll() const { return 0; }
 };
 
 // ReadCircles and MarkCircles: the players first, then the creatures, shut in a player's reach

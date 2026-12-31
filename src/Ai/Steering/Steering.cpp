@@ -2814,7 +2814,7 @@ void StepBusy(PlayerbotAI* botAI, Player* bot, Store& store, WalkChoiceRules::Bu
     in.hidden = way.hidden;
     in.busy = busy;
     way.calledMs = now;
-    StepWay(botAI, bot, way, in);
+    StepWay(botAI, bot, store, way, in);
 }
 
 // A fight took the bot from the walk source, the walk's own or another's. False: the list emptied and the layer handed
@@ -2962,7 +2962,7 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
     in.attacker = attacks;
     in.unit = route.unit;
     if (in.busy == WalkChoiceRules::Busy::No && (way.state.on || WayMeets(in.way)))
-        MarkCircles(botAI, bot, store, way, in.way, now);
+        MarkCircles(botAI, bot, store, way, in, now);
     else
         way.pullNext = 0;
     in.hidden = way.hidden;
@@ -2974,7 +2974,7 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
         walkHeldAll.fetch_add(heldMs, std::memory_order_relaxed);
     }
     way.calledMs = now;
-    WalkChoiceRules::WalkOut out = StepWay(botAI, bot, way, in);
+    WalkChoiceRules::WalkOut out = StepWay(botAI, bot, store, way, in);
     if (!pullNext)
         pullNext = way.pullNext;
     if (out.asked)
@@ -2983,8 +2983,7 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
     {
         Awareness::JudgeTarget(botAI, pullNext, Awareness::PullAsk::Now);
         // It is marked anew with the answer
-        if (auto const mark = std::ranges::find(way.marks, pullNext, &WayMark::id); mark != way.marks.end())
-            mark->id = 0;
+        way.Forget(pullNext);
         pullOpen = StandsForPull(botAI);
     }
     // The way leads to a creature that is pulled: its own way replaces the search's
@@ -2998,7 +2997,7 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
                 return true;
             }
             // Its plan no longer holds: it is judged anew at the next step, and the bot stands till then
-            mark->id = 0;
+            way.Forget(out.creature);
             pullOpen = out.creature;
         }
     if (pullOpen && !rests)
@@ -7042,9 +7041,12 @@ std::vector<TravelLegs::LandingCircle> LandingCircles(PlayerbotAI* botAI)
     in.goal = in.bot;
     in.speed = std::max(bot->GetSpeed(MOVE_RUN), 1.0f);
     ReadCircles(botAI, bot, store, WantedOf(store, TargetsOf(botAI, bot)), around, in, now);
-    in.circles = around.circles.data();
-    in.circleCount = around.circleCount;
-    MarkCircles(botAI, bot, store, around, in, now);
+    WalkChoiceRules::WalkIn walk;
+    walk.nowMs = now;
+    walk.way = in;
+    walk.way.circles = around.circles.data();
+    walk.way.circleCount = around.circleCount;
+    MarkCircles(botAI, bot, store, around, walk, now);
     for (std::size_t c = 0; c < around.circleCount; ++c)
     {
         WayRoundRules::Circle const& circle = around.circles[c];

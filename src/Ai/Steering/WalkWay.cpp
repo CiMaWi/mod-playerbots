@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Awareness.h"
+#include "AwarenessInternal.h"
 #include "BotTravel.h"
 #include "CombatTarget.h"
 #include "EngineRules.h"
@@ -85,15 +86,111 @@ void ReadFloor(Player* bot, Spot const& at, WayRoundRules::Floor& floor)
     }
 }
 
+// ---- The judgements of one step
+
+struct Marker
+{
+    PlayerbotAI* botAI;
+    Player* bot;
+    Store const& store;
+    WayStore& way;
+    WayRoundRules::Input const& in;
+    std::uint32_t now;
+    float pace = 0.0f;
+    float petYards = -1.0f;
+
+    bool Bare(std::size_t c) const { return (way.noted | way.players) >> c & 1u; }
+
+    void Judge(WayMark& mark, std::uint64_t id)
+    {
+        // The attack door refuses one the engine dropped or the bot left as out of reach while its mark holds, and
+        // no pull of it is asked about; the unit is looked up for a running mark alone
+        std::uint64_t const nowMs = static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count());
+        Unit* const unit =
+            botAI->EngineDropMarks().Holds(id, nowMs) ? ObjectAccessor::GetUnit(*bot, ObjectGuid(id)) : nullptr;
+        bool const refused = unit && CombatTarget::Marked(botAI, unit);
+        AwarenessRules::TargetAnswer const answer =
+            Awareness::JudgeTarget(botAI, id, refused ? Awareness::PullAsk::None : Awareness::PullAsk::Kept);
+        mark = WayMark{};
+        mark.id = id;
+        mark.judged = true;
+        mark.pull = !answer.take && answer.planned && answer.pull;
+        mark.take = (answer.take || mark.pull) && !refused;
+        mark.asks = answer.asks;
+        mark.unknown = answer.reason == AwarenessRules::TargetReason::Unknown && !answer.asks;
+        if (mark.take)
+        {
+            if (pace <= 0.0f)
+                pace = Awareness::MealPace(botAI);
+            mark.fightSeconds =
+                AwarenessRules::FightPriceOf(Awareness::FightSeconds(botAI) * answer.raise,
+                                             mark.pull ? answer.points.healthLost : answer.healthLost, pace);
+            // From where it is noticed to where it fights, and back to its way
+            if (mark.pull)
+                mark.fightSeconds +=
+                    2.0f *
+                    WayRoundRules::Yards({answer.points.openX, answer.points.openY, answer.points.openZ},
+                                         {answer.points.standX, answer.points.standY, answer.points.standZ}) /
+                    in.speed;
+        }
+    }
+
+    // The circle as its mark says; true when its pull may be asked about
+    bool Put(std::size_t c)
+    {
+        WayRoundRules::Circle& circle = way.circles[c];
+        WayMark const& mark = way.marks[c];
+        if (petYards < 0.0f)
+            petYards = way.players ? PetYards(bot) : 0.0f;
+        bool const barred =
+            (mark.take || mark.asks) && way.players &&
+            SteeringRules::InThreatReach({circle.at.x, circle.at.y}, store.units.data(), store.unitCount, petYards);
+        circle.entry = mark.take && !barred ? WayRoundRules::Entry::Fight : WayRoundRules::Entry::Shut;
+        circle.fightSeconds = mark.fightSeconds;
+        if (mark.unknown)
+            way.moves |= 1u << c;
+        return mark.asks && !barred;
+    }
+
+    // Those the marking left out
+    std::uint32_t Rest()
+    {
+        std::uint32_t moves = 0;
+        for (std::size_t c = 0; c < way.circleCount; ++c)
+        {
+            if (Bare(c) || way.marks[c].judged)
+                continue;
+            Judge(way.marks[c], way.circles[c].id);
+            Put(c);
+            moves |= way.moves & 1u << c;
+        }
+        return moves;
+    }
+};
+
 // What WalkChoiceRules::Step asks for
 struct WayAsks
 {
     PlayerbotAI* botAI;
     Player* bot;
     WayStore& way;
+    Marker& marker;
     Clock::duration spent{};
 
     float Ground(Spot const& a, Spot const& b) const { return WayGround(bot, a, b); }
+
+    std::uint32_t JudgeAll()
+    {
+        Awareness::AskedBy const asked(Awareness::Asker::Marking);
+        Clock::time_point const began = Clock::now();
+        std::uint32_t moves = 0;
+        {
+            PerfMonitorScope const scope(Row(ROW_MARKING));
+            moves = marker.Rest();
+        }
+        spent += Clock::now() - began;
+        return moves;
+    }
 
     WayRoundRules::Answer Way(WayRoundRules::Input const& in, WayRoundRules::Walk& walk)
     {
@@ -114,6 +211,75 @@ struct WayAsks
         return Awareness::JudgeRunPast(botAI, creature, next, way.pastHealth);
     }
 };
+
+// The marks that hold go on, the others are begun anew; false when none is new
+bool KeepMarks(WayStore& way, std::uint32_t now)
+{
+    bool const kept = way.markCount && getMSTimeDiff(way.markedMs, now) < WalkChoiceRules::WATCH_MS;
+    std::array<WayMark, WayRoundRules::CIRCLES_MAX> const before = way.marks;
+    auto const end = before.begin() + static_cast<std::ptrdiff_t>(kept ? way.markCount : 0);
+    if (!kept)
+        way.markedMs = now;
+    way.markCount = way.circleCount;
+    bool fresh = false;
+    for (std::size_t c = 0; c < way.circleCount; ++c)
+    {
+        WayMark& mark = way.marks[c];
+        mark = WayMark{};
+        if ((way.noted | way.players) >> c & 1u)
+            continue;
+        std::uint64_t const id = way.circles[c].id;
+        auto const held = std::find_if(before.begin(), end, [id](WayMark const& one) { return one.id == id; });
+        if (held != end)
+            mark = *held;
+        else
+        {
+            mark.id = id;
+            fresh = true;
+        }
+    }
+    return fresh;
+}
+
+// The marking that judges what the step reads (WalkChoiceRules::Reads); the rest at a question, by Marker::Rest
+void MarkRead(Marker& marker, WalkChoiceRules::WalkIn const& in)
+{
+    WayStore& way = marker.way;
+    way.pullNext = 0;
+    if (!way.circleCount)
+    {
+        way.markCount = 0;
+        return;
+    }
+    // One picture for all judgements of these marks, as old as they are
+    if (KeepMarks(way, marker.now))
+        Awareness::Read(marker.botAI, true);
+    bool unjudged = false;
+    for (std::size_t c = 0; c < way.circleCount && !unjudged; ++c)
+        unjudged = !marker.Bare(c) && !way.marks[c].judged;
+    std::uint32_t const reads =
+        unjudged
+            ? WalkChoiceRules::Reads(way.state, in, WalkChoiceRules::WATCH_MS - getMSTimeDiff(way.markedMs, marker.now))
+            : 0;
+    std::array<PullBudgetRules::Wish, WayRoundRules::CIRCLES_MAX> wishes;
+    std::size_t wishCount = 0;
+    for (std::size_t c = 0; c < way.circleCount; ++c)
+    {
+        if (marker.Bare(c))
+            continue;
+        if (!way.marks[c].judged && (reads >> c & 1u))
+            marker.Judge(way.marks[c], way.circles[c].id);
+        // Only a creature that is in the way is asked about
+        if (way.marks[c].judged && marker.Put(c) &&
+            WayRoundRules::Meets(in.way, WayRoundRules::MEET_YARDS, in.way.numbers.sightYards, 1u << c))
+        {
+            way.moves |= 1u << c;
+            wishes[wishCount++] = {way.circles[c].id, WayRoundRules::Yards(way.circles[c].at, in.way.bot)};
+        }
+    }
+    way.pullNext = PullBudgetRules::Next(std::span(wishes).first(wishCount));
+}
+
 }  // namespace
 
 void FloorAt(Player* bot, Spot const& at, std::shared_ptr<WayRoundRules::Floor>& floor)
@@ -211,89 +377,19 @@ void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<
     }
 }
 
-void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& way, WayRoundRules::Input const& in,
-                 std::uint32_t now)
+void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& way,
+                 WalkChoiceRules::WalkIn const& walk, std::uint32_t now)
 {
     Awareness::AskedBy const asked(Awareness::Asker::Marking);
-    way.pullNext = 0;
-    if (!way.circleCount)
-    {
-        way.markCount = 0;
-        return;
-    }
-    PerfMonitorScope const scope(Row(ROW_MARKING));
-    bool const kept = way.markCount && getMSTimeDiff(way.markedMs, now) < WalkChoiceRules::WATCH_MS;
-    std::array<WayMark, WayRoundRules::CIRCLES_MAX> const before = way.marks;
-    std::size_t const beforeCount = kept ? way.markCount : 0;
-    if (!kept)
-        way.markedMs = now;
-    EngineRules::DropMarks const& dropped = botAI->EngineDropMarks();
-    std::uint64_t const nowMs = static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count());
-    float const fightSeconds = Awareness::FightSeconds(botAI);
-    float const petYards = way.players ? PetYards(bot) : 0.0f;
-    float pace = 0.0f;
-    std::array<PullBudgetRules::Wish, WayRoundRules::CIRCLES_MAX> wishes;
-    std::size_t wishCount = 0;
-    way.markCount = way.circleCount;
-    for (std::size_t c = 0; c < way.circleCount; ++c)
-    {
-        WayRoundRules::Circle& circle = way.circles[c];
-        WayMark& mark = way.marks[c];
-        if ((way.noted | way.players) >> c & 1u)
-        {
-            mark = WayMark{};
-            continue;
-        }
-        auto const end = before.begin() + static_cast<std::ptrdiff_t>(beforeCount);
-        auto const old =
-            std::find_if(before.begin(), end, [&circle](WayMark const& one) { return one.id == circle.id; });
-        if (old != end)
-            mark = *old;
-        else
-        {
-            // The attack door refuses one the engine dropped or the bot left as out of reach while its mark holds, and
-            // no pull of it is asked about; the unit is looked up for a running mark alone
-            Unit* const unit =
-                dropped.Holds(circle.id, nowMs) ? ObjectAccessor::GetUnit(*bot, ObjectGuid(circle.id)) : nullptr;
-            bool const refused = unit && CombatTarget::Marked(botAI, unit);
-            AwarenessRules::TargetAnswer const answer =
-                Awareness::JudgeTarget(botAI, circle.id, refused ? Awareness::PullAsk::None : Awareness::PullAsk::Kept);
-            mark.id = circle.id;
-            mark.pull = !answer.take && answer.planned && answer.pull;
-            mark.take = (answer.take || mark.pull) && !refused;
-            mark.asks = answer.asks;
-            mark.unknown = answer.reason == AwarenessRules::TargetReason::Unknown && !answer.asks;
-            mark.fightSeconds = 0.0f;
-            if (mark.take)
-            {
-                if (pace <= 0.0f)
-                    pace = Awareness::MealPace(botAI);
-                mark.fightSeconds = AwarenessRules::FightPriceOf(
-                    fightSeconds * answer.raise, mark.pull ? answer.points.healthLost : answer.healthLost, pace);
-                // From where it is noticed to where it fights, and back to its way
-                if (mark.pull)
-                    mark.fightSeconds +=
-                        2.0f *
-                        WayRoundRules::Yards({answer.points.openX, answer.points.openY, answer.points.openZ},
-                                             {answer.points.standX, answer.points.standY, answer.points.standZ}) /
-                        in.speed;
-            }
-        }
-        bool const barred =
-            (mark.take || mark.asks) && way.players &&
-            SteeringRules::InThreatReach({circle.at.x, circle.at.y}, store.units.data(), store.unitCount, petYards);
-        circle.entry = mark.take && !barred ? WayRoundRules::Entry::Fight : WayRoundRules::Entry::Shut;
-        circle.fightSeconds = mark.fightSeconds;
-        if (mark.unknown)
-            way.moves |= 1u << c;
-        // Only a creature that is in the way is asked about
-        if (mark.asks && !barred && WayRoundRules::Meets(in, WayRoundRules::MEET_YARDS, in.numbers.sightYards, 1u << c))
-        {
-            way.moves |= 1u << c;
-            wishes[wishCount++] = {circle.id, WayRoundRules::Yards(circle.at, in.bot)};
-        }
-    }
-    way.pullNext = PullBudgetRules::Next(std::span(wishes).first(wishCount));
+    PerfMonitorScope const scope(way.circleCount ? Row(ROW_MARKING) : nullptr);
+    Marker marker{botAI, bot, store, way, walk.way, now};
+    MarkRead(marker, walk);
+}
+
+void WayStore::Forget(std::uint64_t id)
+{
+    if (auto const mark = std::ranges::find(marks, id, &WayMark::id); mark != marks.end())
+        *mark = WayMark{};
 }
 
 bool WayMeets(WayRoundRules::Input const& in)
@@ -302,9 +398,11 @@ bool WayMeets(WayRoundRules::Input const& in)
     return WayRoundRules::Meets(in, WayRoundRules::MEET_YARDS, in.numbers.sightYards);
 }
 
-WalkChoiceRules::WalkOut StepWay(PlayerbotAI* botAI, Player* bot, WayStore& way, WalkChoiceRules::WalkIn const& in)
+WalkChoiceRules::WalkOut StepWay(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& way,
+                                 WalkChoiceRules::WalkIn const& in)
 {
-    WayAsks asks{botAI, bot, way};
+    Marker marker{botAI, bot, store, way, in.way, in.nowMs};
+    WayAsks asks{botAI, bot, way, marker};
     Clock::time_point const began = Clock::now();
     WalkChoiceRules::WalkOut const out = WalkChoiceRules::Step(way.state, in, asks);
     if (PerformanceData* const row = Row(ROW_LOOK))
