@@ -821,7 +821,7 @@ bool MatchTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*args*
     check(line.find("\"k\":\"cc_on\",\"u\":11,\"by\":22,\"spell\":118,\"mech\":\"polymorph\"") != std::string::npos &&
               line.find("\"how\":\"expire\"") != std::string::npos &&
               line.find("\"cat\":\"interrupt\"") != std::string::npos &&
-              line.find("\"x\":-1234.6") != std::string::npos,
+              line.find("\"x\":-1234.56") != std::string::npos,
           "the rows carry their fields");
     check(
         line.find("\"k\":\"occasion\",\"u\":11,\"kind\":\"dangerCrossed\"") != std::string::npos &&
