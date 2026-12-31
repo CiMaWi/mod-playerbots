@@ -631,7 +631,6 @@
                 "src/Bot/Tactics/ArenaCcConfig.cpp",
                 "src/Bot/Tactics/ArenaFocusConfig.cpp",
                 "src/Bot/Tactics/NaturalCastConfig.cpp",
-                "src/Bot/Tactics/NaturalMoveConfig.cpp",
                 "src/Bot/Tactics/NaturalTurnConfig.cpp",
                 "src/Bot/Skill/SkillConfig.cpp",
                 "src/Bot/Tactics/TacticScope.cpp",

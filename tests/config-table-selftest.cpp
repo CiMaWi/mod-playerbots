@@ -36,7 +36,6 @@
 #include "LoneKeys.h"
 #include "MatchLogConfig.h"
 #include "NaturalCastConfig.h"
-#include "NaturalMoveConfig.h"
 #include "NaturalTraceConfig.h"
 #include "NaturalTurnConfig.h"
 #include "PopulationConfig.h"
@@ -527,7 +526,6 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(SkillAttributeLoadingFamily, 12, "Skill attribute loadings");
         visit(SkillAttributeSpreadFamily, 12, "Skill attribute spreads");
         visit(NaturalFacingFamily, 18, "Natural facing");
-        visit(NaturalTrackFamily, 24, "Natural track");
         visit(NaturalTraceFamily, 8, "Natural trace");
         visit(FleeFamily, 3, "Flee");
         visit(WorldLogFamily, 9, "World log");
@@ -853,14 +851,11 @@ void TestSkillFamilies()
           "skill: an unknown distribution keeps uniform with a warning");
 }
 
-// CS22g: the natural facing, track, path and trace
+// CS22g: the natural facing and trace
 void TestNaturalMoveFamilies()
 {
     std::vector<std::string> warnings;
     auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
-    uint8 const worldPvp =
-        static_cast<uint8>(TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground) |
-                           TacticContextBit(TacticContext::OpenWorldPvp));
 
     TurnConfig turn;
     FakeReader turnEmpty;
@@ -877,23 +872,6 @@ void TestNaturalMoveFamilies()
               turn.PacketMinDeg == 360 && turn.KeyboardDegPerS == 60000 && turn.CorrectionDelayMinMs == 400 &&
               turn.CorrectionDelayMaxMs == 400,
           "facing: two values clamped, Max raised to Min");
-
-    TrackConfig track;
-    FakeReader trackEmpty;
-    LoadConfigFamily(NaturalTrackFamily, track, trackEmpty, warn);
-    Check(track.Enable == false && track.RingSamples == 16 && track.SkipLeadRule == 1 && track.RefreshMs == 250 &&
-              track.Contexts == worldPvp && trackEmpty.missingWarnings.size() == 1,
-          "track: the defaults, only Enable listed (a missing one warns)");
-    FakeReader trackReader;
-    trackReader.values = {{"Playerbots.Natural.Track.RingSamples", "2"},
-                          {"Playerbots.Natural.Track.SkipLeadRule", "5"},
-                          {"Playerbots.Natural.Track.VelocityFromSkill", "250"},
-                          {"Playerbots.Natural.Track.MaxLeadYards", "9"},
-                          {"Playerbots.Natural.Track.Contexts", "None"}};
-    Check(LoadConfigFamily(NaturalTrackFamily, track, trackReader, warn) == 3 && track.RingSamples == 4 &&
-              track.SkipLeadRule == 1 && track.VelocityFromSkill == 100 && track.MaxLeadYards == 9 &&
-              track.Contexts == 0 && track.ContextsText == "None",
-          "track: RingSamples 4-32 and the other caps clamp with a warning, None is an empty mask");
 
     TraceConfig trace;
     FakeReader traceEmpty;

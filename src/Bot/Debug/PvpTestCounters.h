@@ -104,10 +104,6 @@ struct PvpTestCcCounters
     X(TurnWaitMs, "turnWaitMs") \
     /* G2a: casts that failed for the facing arc */ \
     X(FaceFails, "faceFails") \
-    /* G2b: chase destinations set from the lagged, predicted point */ \
-    X(TrackChases, "trackChases") \
-    /* G2b: the lag applied, summed over the chases (mean = trackLagMs / trackChases) */ \
-    X(TrackLagMs, "trackLagMs") \
     /* G2e: ms a healer could not see an alive partner (both sides count it) */ \
     X(PartnerLosLostMs, "partnerLosLostMs") \
     /* G3a: sum of the distance x10 from a healer/caster to the nearest melee on it (1 sample/s) */ \

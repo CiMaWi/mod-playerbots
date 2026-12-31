@@ -83,8 +83,6 @@ enum class Mutant : std::uint8_t
     LayerWaits,
     LaunchWaitsOn,
     LaunchBoundIsAbsolute,
-    RenewalPassesHold,
-    RenewalPassesHigher,
     RepeatIsAbsolute,
     RepeatWithoutMove,
     ReleasedWaits,
@@ -545,20 +543,19 @@ inline bool WaitsForLast(MoveRecord const& record, Hold const& hold, MovementPri
 }
 
 // The same question at the launch of a move to another place. A walk keeps an equal order waiting for `boundMs` at the
-// most: a bot whose goal changed must not walk a long way to the old one first. `renews`: the caller's own walk after a
-// moving target is due for a new point (TrackRefreshDue); it passes that walk, but no hold and no higher order
+// most: a bot whose goal changed must not walk a long way to the old one first
 inline bool LaunchWaits(MoveRecord const& record, Hold const& hold, MovementPriority priority, Look const& look,
-                        std::uint32_t nowMs, std::uint32_t boundMs, bool renews)
+                        std::uint32_t nowMs, std::uint32_t boundMs)
 {
-    if (HoldKeeps(hold, priority, nowMs) && !(renews && Wrong(Mutant::RenewalPassesHold)))
+    if (HoldKeeps(hold, priority, nowMs))
         return true;
     if (!WalkKeeps(record, priority, look))
         return false;
     if (priority < record.asked.priority)
-        return !(renews && Wrong(Mutant::RenewalPassesHigher));
+        return true;
     bool const within =
         Wrong(Mutant::LaunchBoundIsAbsolute) ? record.atMs + boundMs > nowMs : nowMs - record.atMs < boundMs;
-    return !renews && (within || Wrong(Mutant::LaunchWaitsOn));
+    return within || Wrong(Mutant::LaunchWaitsOn);
 }
 
 // The hold once a follow or a chase takes the place of a walk that keeps others waiting: they wait on for what the walk

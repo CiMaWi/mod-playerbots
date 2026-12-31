@@ -682,8 +682,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // and the busy bot
     frame.nowMs = getMSTime();
     frame.busyModel = tactics->BusyModel(pvpSkill);
-    // The tactics' check hook: the opponent memory, the tracking ring and the interrupt and focus
-    // followers, for a bot the live test admits (the meter's count of live AI checks)
+    // The tactics' check hook: the opponent memory, for a bot the live test admits (the meter's count of live AI
+    // checks)
     perf.Count(LightweightPerf::LiveAiChecks, tactics->OnCheck(frame.nowMs, frame.busyModel, probed));
 
     if (CastWait(frame))

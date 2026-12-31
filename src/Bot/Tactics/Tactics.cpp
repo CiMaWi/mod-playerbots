@@ -32,7 +32,6 @@
 #include "Group.h"
 #include "Item.h"
 #include "NaturalCast.h"
-#include "NaturalMove.h"
 #include "NaturalReaction.h"
 #include "NaturalTurn.h"
 #include "ObjectAccessor.h"
@@ -1549,22 +1548,6 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
             turn.Snaps, turn.Abandons, turn.CastWaits, turn.CastWaitMs, turn.LastTurnDeg, turn.LastTurnDurMs,
             turn.LastErrorDeg, turn.LastTurnMs ? getMSTimeDiff(turn.LastTurnMs, nowMs) : 0u,
             turn.Active() ? "yes" : "no");
-    }
-    // G2b: the natural tracking (its numbers, how the bot chased)
-    {
-        TrackBotState const& track = botAI->GetTactics().GetTrackState();
-        TrackParams const& params = track.Params;
-        auto const mode = [&track](TrackMode which) { return track.Modes[static_cast<uint32>(which)]; };
-        handler->PSendSysMessage(
-            "  track: {}, lag {} ms, {}, gain {:.2f}, history {} ms, sample gap {} ms; chases {} (mean age {} ms; last "
-            "seen {}, standing {}, velocity {}, arc {}, juke {}, pattern {}), capped {}, unstuck {}, restarts {}; last "
-            "{} ({} ms old, lead {:.1f} yd, {:.1f} yd off, {} ms ago)",
-            NaturalTrackHere(botAI, nowMs) ? "on here" : "off here", params.LagMs, TrackLevelName(params.Level()),
-            params.Gain, params.HistoryMs, TrackSampleGapMs(params, sPlayerbotAIConfig.NaturalTrack), track.Chases,
-            track.Chases ? track.LagMsSum / track.Chases : 0u, mode(TrackMode::LastSeen), mode(TrackMode::Standing),
-            mode(TrackMode::Velocity), mode(TrackMode::Arc), mode(TrackMode::Juke), mode(TrackMode::Pattern),
-            track.Capped, track.Unsticks, track.Restarts, TrackModeName(track.LastMode), track.LastLagMs,
-            track.LastLeadYards, track.LastOffYards, track.LastMs ? getMSTimeDiff(track.LastMs, nowMs) : 0u);
     }
     CcBotState const& cc = botAI->GetTactics().GetCcState();
     std::string ccRows;

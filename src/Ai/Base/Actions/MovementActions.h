@@ -181,8 +181,6 @@ private:
     // floor under a target on water (FP8)
     PathGenerator const* ownWay = nullptr;
     bool airLine = false;  // set around FlyTo's MoveTo alone
-    // The walk after a moving target is due for a new point: MoveTo passes it (ReachCombatTo, set around that call)
-    bool renewsWalk = false;
     // The unit the walk goes to, named in its order (ReachCombatTo, set around its moves): 0 for a walk to a place
     std::uint64_t walkTarget = 0;
     // PB15a: where set, MoveTo writes the path it searched for the order it gives (MoveKeepingPath)

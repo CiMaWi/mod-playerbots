@@ -40,7 +40,6 @@
 #include "LoneKeys.h"
 #include "MatchLogConfig.h"
 #include "NaturalCastConfig.h"
-#include "NaturalMoveConfig.h"
 #include "NaturalTraceConfig.h"
 #include "NaturalTurnConfig.h"
 #include "NewRpgInfo.h"
@@ -57,7 +56,6 @@
 #include "SkillConfig.h"
 #include "SkillGrowthConfig.h"
 #include "SpellMgr.h"
-#include "TacticFollowers.h"
 #include "Tactics.h"
 #include "TalentOrderRules.h"
 #include "Talentspec.h"
@@ -145,7 +143,6 @@ PlayerbotAIConfig::PlayerbotAIConfig()
       TacticCc(CcConfigStorage()),
       TacticFake(FakeConfigStorage()),
       NaturalFacing(TurnConfigStorage()),
-      NaturalTrack(TrackConfigStorage()),
       WorldTravel(WorldTravelConfigStorage()),
       Upkeep(UpkeepConfigStorage()),
       WorldPvp(WorldPvpConfigStorage()),
@@ -852,9 +849,6 @@ bool PlayerbotAIConfig::Initialize()
             LOG_INFO("server.loading", "Playerbots.Skill.Growth.Enable = 1 ignored: server {} is a lab",
                      Ladder.ServerId);
     }
-
-    // CS5 design 6.4: which of the check hook's followers can pass their guard in each context
-    TacticFollowersFor = BuildTacticFollowerTable(NaturalTrack.Enable, TacticDefaultScope(TacticId::Natural));
 
     RandomBotsWalkingRPG = sConfigMgr->GetOption<bool>("Playerbots.RandombotsWalkingRPG", false);
     RandomBotsWalkingRPGInDoors = sConfigMgr->GetOption<bool>("Playerbots.RandombotsWalkingRPG.InDoors", false);

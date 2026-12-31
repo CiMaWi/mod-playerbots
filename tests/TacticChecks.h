@@ -16,7 +16,6 @@
 #include "BotAttributesChecks.h"
 #include "FocusSample.h"
 #include "NaturalCast.h"
-#include "NaturalMove.h"
 #include "NaturalReaction.h"
 #include "NaturalReactionChecks.h"
 #include "NaturalTurn.h"
@@ -69,7 +68,6 @@ inline constexpr auto TACTIC_SUITES = std::to_array<TacticSuite>({
      }},
     {"fake", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunFakeChecks(check); }},
     {"turn", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunTurnChecks(check); }},
-    {"track", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunTrackChecks(check); }},
     {"growth",
      [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunSkillGrowthChecks(check); }},
     {"followers",
