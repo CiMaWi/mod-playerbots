@@ -35,7 +35,13 @@ enum class Mutant
     ReachNotAsked,    // ... fights an attacker that neither stands in its reach nor comes to it
     ShelterNotAsked,  // ... leaves though a place out of the shooter's sight is near
     HurtNotAsked,     // ... leaves a shooter whose health falls
-    AsideAsDropped    // a shooter set aside is refused for good, as one let go
+    AsideAsDropped,   // a shooter set aside is refused for good, as one let go
+    HideForever,      // the hide has no bound
+    CameNotAsked,     // ... and goes on though the shooter sees the bot or stands beside it
+    HideAtOnce,       // a hide follows the last one without a pause
+    SeekNotAwaited,   // the bot leaves while the search for a place still runs
+    BlowsWait,        // the hide goes on under the blows of one let go or hidden beside the bot
+    WalkForever       // ... and while the bot does not get to its place
 };
 inline Mutant mutant = Mutant::None;
 #endif
@@ -56,6 +62,10 @@ constexpr std::uint32_t NONCOMBAT_GRACE_MS = 2000;  // a non-combat cast with th
 constexpr std::uint32_t TAKE_RETRY_MS = 10000;      // a leave that started no walk is taken again after this
 constexpr std::uint64_t STALL_MS = 300000;          // the flag on this long with the engine out of combat: a stall row
 constexpr std::uint32_t SHOT_STILL_MS = 5000;       // a shooter whose health fell within this is being fought (BA3)
+constexpr std::uint32_t SEEK_MS = 2000;             // the search for a place out of its sight goes on this long (BA3b)
+constexpr std::uint32_t HIDE_MS = 15000;            // a shooter that has not come by then does not come
+constexpr std::uint32_t HIDE_WALK_MS = 8000;        // a bot not at its place by then does not get there
+constexpr std::uint32_t HIDE_AGAIN_MS = 60000;      // from one hide or search to the next
 constexpr float BESIDE_YARDS = 12.0f;               // an attacker this near, hidden or let go, is fought (BA9)
 constexpr float BESIDE_HEIGHT_YARDS = 4.0f;         // ... on the bot's floor: no more above or below it than this
 constexpr float UNREACHED_MOVED_YARDS = 10.0f;      // an unreached mark sleeps once either has moved farther (KE2e)
@@ -526,6 +536,10 @@ struct Facts
     bool melee = false;         // the bot fights in melee; read before a closed way alone
     bool victimShoots = false;  // the measured creature strikes the bot, and from a range
     bool shelter = false;       // a place it does not see is near (awareness-8 BA3b)
+    bool seeks = false;         // ... is still looked for
+    bool hides = false;         // the bot goes to such a place, or stands there
+    bool unseen = false;        // ... and it still serves
+    bool there = false;         // ... and the bot stands there
 };
 
 // The approach's answers for one creature: no way, from the first to the last of a row (awareness-8 BA.10). Any other
@@ -556,6 +570,8 @@ struct Memory
     bool stallWritten = false;  // the stall row of this stretch
     bool victimFell = false;    // the measured unit's health fell since its pick (kept by the ask, for victimFought)
     NoWayRow noWay;             // the approach's answers (NoteWay, PlayerbotAI::NoteWay)
+    std::optional<std::uint64_t> seekMs = std::nullopt;  // the last search for a place out of a shooter's sight began
+    std::optional<std::uint64_t> hidMs = std::nullopt;   // the last hide began
 };
 
 enum class Step : std::uint8_t
@@ -596,6 +612,7 @@ struct Decision
     Refusal refusal = Refusal::None;  // the reason of a wait or a leave: the unit's refusal
     Held held = Held::None;           // the reason of a held row
     bool wayClosed = false;           // the reason of a drop: no way to the unit (else no progress)
+    bool hides = false;               // the bot goes to its hidden place or stays there; false ends a hide
     int unit = NO_UNIT;               // index into Facts::attackers, or VICTIM
     std::uint64_t valueMs = 0;        // ms since T (wait, leave), ms left (casts), ms still (drop)
 };
@@ -682,25 +699,26 @@ inline bool FightInProgress(Facts const& facts)
 
 // What step 5 does about the attackers beside the bot while every refusal passes (BA9): the one let go is fought again,
 // once in the time of its mark, one set aside whenever it comes to that; a hidden one is attacked, unless the bot
-// already steps up to one. Not in a cast, a pull or a fight in progress
+// already steps up to one; one set aside elsewhere waits for that. Not in a cast, a pull or a fight in progress
 inline Act ActBeside(Facts const& facts, int& unit)
 {
     if (facts.cast.state != CastState::None || facts.pulls || FightInProgress(facts))
         return Act::Nothing;
-    int const again = Nearest(facts,
-                              [](Attacker const& attacker)
-                              {
-                                  return SetAside(attacker) || (attacker.refusal == Refusal::Dropped &&
-                                                                !attacker.sinceLiftMs && FoughtBeside(attacker));
-                              });
+    auto const hidden = [](Attacker const& attacker)
+    { return attacker.refusal == Refusal::LineOfSight && FoughtBeside(attacker); };
+    int const next = Nearest(facts, hidden);
+    int const again =
+        Nearest(facts,
+                [next](Attacker const& attacker)
+                {
+                    return (SetAside(attacker) && (next == NO_UNIT || Beside(attacker))) ||
+                           (attacker.refusal == Refusal::Dropped && !attacker.sinceLiftMs && FoughtBeside(attacker));
+                });
     if (again != NO_UNIT)
     {
         unit = again;
         return Act::Again;
     }
-    auto const hidden = [](Attacker const& attacker)
-    { return attacker.refusal == Refusal::LineOfSight && FoughtBeside(attacker); };
-    int const next = Nearest(facts, hidden);
     int const held =
         Nearest(facts, [&hidden](Attacker const& attacker) { return attacker.measured && hidden(attacker); });
     if (next == NO_UNIT || (facts.engineInCombat && held != NO_UNIT))
@@ -801,23 +819,55 @@ inline bool ShotFromClosed(Facts const& facts)
            facts.cast.state == CastState::None;
 }
 
+// Another attacker in the bot's reach that it can fight, NO_UNIT without one
+inline int OtherInReach(Facts const& facts)
+{
+    return Nearest(facts,
+                   [](Attacker const& attacker)
+                   {
+                       bool inReach = attacker.inReach;
+#ifdef ENGINE_RULES_MUTANTS
+                       inReach = inReach || mutant == Mutant::ReachNotAsked;
+#endif
+                       return !attacker.measured && inReach && IsFightable(attacker);
+                   });
+}
+
+// One hide in HIDE_AGAIN_MS: two shooters do not send the bot to and fro
+inline bool MayHide(Memory const& memory, std::uint64_t nowMs)
+{
+#ifdef ENGINE_RULES_MUTANTS
+    if (mutant == Mutant::HideAtOnce)
+        return true;
+#endif
+    return !memory.hidMs || nowMs - *memory.hidMs >= HIDE_AGAIN_MS;
+}
+
+// Whether the ask looks for a place out of the shooter's sight: only where AnswerShot would take one, and for SEEK_MS
+// in HIDE_AGAIN_MS
+inline bool Seeks(Facts const& facts, Memory& memory, std::uint64_t nowMs)
+{
+    if (facts.held != Held::None || facts.instanced || ChosenOutOfWay(facts) || !ShotFromClosed(facts) ||
+        OtherInReach(facts) != NO_UNIT || !MayHide(memory, nowMs))
+        return false;
+    if (!memory.seekMs || nowMs - *memory.seekMs >= HIDE_AGAIN_MS)
+        memory.seekMs = nowMs;
+    return nowMs - *memory.seekMs < SEEK_MS;
+}
+
 // What the bot does about it: another attacker in reach is fought; else it goes where the shooter does not see it; else
 // it leaves. A leave that started no walk is taken again after TAKE_RETRY_MS, and nothing holds step 6 until then
 inline bool AnswerShot(Facts const& facts, Memory& memory, std::uint64_t nowMs, Decision& decision)
 {
-    int const other = Nearest(facts,
-                              [](Attacker const& attacker)
-                              {
-                                  bool inReach = attacker.inReach;
-#ifdef ENGINE_RULES_MUTANTS
-                                  inReach = inReach || mutant == Mutant::ReachNotAsked;
-#endif
-                                  return !attacker.measured && inReach && IsFightable(attacker);
-                              });
-    bool shelter = facts.shelter;
+    int const other = OtherInReach(facts);
+    bool shelter = facts.shelter && MayHide(memory, nowMs);
+    bool seeks = facts.seeks;
 #ifdef ENGINE_RULES_MUTANTS
     shelter = shelter && mutant != Mutant::ShelterNotAsked;
+    seeks = seeks && mutant != Mutant::SeekNotAwaited;
 #endif
+    if (other == NO_UNIT && !shelter && seeks)
+        return true;
     if (other == NO_UNIT && !shelter && nowMs < memory.nextTakeMs)
         return false;
     decision.step = Step::Shot;
@@ -827,13 +877,64 @@ inline bool AnswerShot(Facts const& facts, Memory& memory, std::uint64_t nowMs, 
     if (other != NO_UNIT)
         decision.act = Act::Switch;
     else if (shelter)
+    {
         decision.act = Act::Hide;
+        decision.hides = true;
+        memory.hidMs = nowMs;
+    }
     else
     {
         decision.leave = true;
         decision.act = facts.noRetreat ? Act::Nothing : Act::Leave;
         memory.nextTakeMs = nowMs + TAKE_RETRY_MS;
     }
+    return true;
+}
+
+// A bot behind cover from the shooters it set aside, nobody else to fight (awareness-8 BA3b): it waits for them to
+// come, and fights the nearest once it stands beside the bot or sees its place. After HIDE_MS the bot leaves, after
+// HIDE_WALK_MS if it has not got there. Beside an attacker it cannot fight at all, or one that strikes it from beside,
+// step 5 decides
+inline bool AnswerHidden(Facts const& facts, Memory& memory, std::uint64_t nowMs, Decision& decision)
+{
+    int const shooter = Nearest(facts, SetAside);
+    if (shooter == NO_UNIT || NearestLasting(facts) != NO_UNIT)
+        return false;
+    bool struck = Nearest(facts, [](Attacker const& attacker)
+                          { return !SetAside(attacker) && FoughtBeside(attacker); }) != NO_UNIT;
+    bool there = facts.there;
+#ifdef ENGINE_RULES_MUTANTS
+    struck = struck && mutant != Mutant::BlowsWait;
+    there = there || mutant == Mutant::WalkForever;
+#endif
+    if (struck)
+        return false;
+    std::uint64_t const sinceMs = memory.hidMs ? nowMs - *memory.hidMs : HIDE_MS;
+    bool came = !facts.unseen || Beside(facts.attackers[shooter]);
+    bool late = sinceMs >= (there ? HIDE_MS : HIDE_WALK_MS);
+#ifdef ENGINE_RULES_MUTANTS
+    came = came && mutant != Mutant::CameNotAsked;
+    late = late && mutant != Mutant::HideForever;
+#endif
+    memory.unfightable = false;
+    if (!came && !late)
+    {
+        decision.hides = true;
+        return true;
+    }
+    decision.unit = shooter;
+    decision.row = true;
+    decision.valueMs = sinceMs;
+    if (came || facts.noRetreat)
+    {
+        decision.step = Step::NoneFightable;
+        decision.act = Act::Again;
+        decision.refusal = Refusal::Dropped;
+        return true;
+    }
+    decision.step = Step::Shot;
+    decision.act = Act::Leave;
+    decision.leave = true;
     return true;
 }
 
@@ -931,6 +1032,9 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
         decision.unit = Nearest(facts, IsFightable);
         return decision;
     }
+
+    if (unfightable && facts.hides && AnswerHidden(facts, memory, nowMs, decision))
+        return decision;
 
     // Step 5: attackers, none fightable since T: wait while every refusal is passing, else leave. One beside the bot,
     // hidden or let go, is fought meanwhile (ActBeside). T outlasts a short gap: the core's clock ends an unreachable

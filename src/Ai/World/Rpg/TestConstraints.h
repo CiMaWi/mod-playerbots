@@ -229,6 +229,8 @@ constexpr Set SIMBUFFS = Bit(75);
 constexpr Set FULLABILITY = Bit(76);
 // awareness-8 BA1b: a flight from creatures does not look round for a free way, the old arm (bit 77)
 constexpr Set NOWAY = Bit(77);
+// the engine rule answers no shooter behind closed ground (awareness-8 BA3, the old arm)
+constexpr Set STANDSHOT = Bit(78);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -404,6 +406,9 @@ constexpr Row ROWS[] = {
     {"fullability", Kind::Other, FULLABILITY, "BotSkill::Full: the bot has full ability; nothing to apply"},
     {"noway", Kind::Other, NOWAY,
      "a flight's entries (awareness-8 BA1b LookRound): the flight looks for no free way; nothing to apply"},
+    {"standshot", Kind::Other, STANDSHOT,
+     "engine rule (awareness-8 BA3 ShotFromClosed): a melee bot shot from ground it may not enter stands there; "
+     "nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -510,6 +515,8 @@ inline bool LeaveJudged(Set set) { return !(set & LEAVEHOLD); }
 inline bool Retreats(Set set) { return !(set & NORETREAT); }
 // a flight looks round for a free way only while this holds (awareness-8 BA1b: `noway`, the old arm)
 inline bool LooksForWay(Set set) { return !(set & NOWAY); }
+// a melee bot answers a shooter behind closed ground only while this holds (awareness-8 BA3: `standshot`, the old arm)
+inline bool AnswersShot(Set set) { return !(set & STANDSHOT); }
 // the rpg quest pick accepts and the quest log upkeep drops only while this holds (a turn-in stays allowed)
 inline bool QuestChoicesAllowed(Set set) { return !(set & NOQUEST); }
 // the dungeon's take list (DungeonQuests.cpp ListOf) is computed while the bot may take a quest, or under takequest

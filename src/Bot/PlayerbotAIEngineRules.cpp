@@ -13,6 +13,7 @@
 #include "AiObjectContext.h"
 #include "AttackAction.h"
 #include "Awareness.h"
+#include "BotEvents.h"
 #include "BotMotion.h"
 #include "CastBreakRules.h"
 #include "ChooseTargetActions.h"
@@ -44,6 +45,7 @@
 namespace
 {
 constexpr uint32 HEARTHSTONE_SPELL = 8690;  // the stone's spell
+constexpr float HIDE_WALK_YARDS = 24.0f;    // to a place out of a shooter's sight: some 4 s under its fire
 
 // A cast that takes the bot away: the hearthstone and the route planner's class teleports (KG.2)
 bool IsWayOut(uint32 spellId)
@@ -220,6 +222,9 @@ void PlayerbotAI::AskEngineRules()
     facts.flag = bot->IsInCombat();
     facts.instanced = bot->GetMap()->Instanceable();
     facts.noRetreat = !TestConstraints::Retreats(testConstraints);
+    facts.hides = Steering::Hides(this);
+    facts.unseen = facts.hides && Steering::StaysHidden(this);
+    facts.there = facts.hides && Steering::AtHide(this);
 
     // The running cast: a cast in its cast time, else a channel
     Spell* generic = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -290,8 +295,8 @@ void PlayerbotAI::AskEngineRules()
         facts.walkBlocked = Steering::AttackBlocked(this, victim->GetGUID().GetRawValue());
         facts.stealthed = bot->HasStealthAura();
         // awareness-8 BA3: who shoots the bot, and who fights it in melee, is asked only before a closed way
-        facts.melee =
-            facts.victimCreature && (facts.wayClosed || facts.noWayMs >= EngineRules::NO_WAY_MS) && IsMelee(bot);
+        facts.melee = facts.victimCreature && (facts.wayClosed || facts.noWayMs >= EngineRules::NO_WAY_MS) &&
+                      TestConstraints::AnswersShot(testConstraints) && IsMelee(bot);
         if (facts.melee)
         {
             facts.victimShoots = victim->GetVictim() == bot && Awareness::CastingOf(victim->ToCreature()).casts;
@@ -302,9 +307,30 @@ void PlayerbotAI::AskEngineRules()
     }
     chosenNotBegun = EngineRules::ChosenNotBegun(facts) ? victim->GetGUID() : ObjectGuid::Empty;
 
+    // awareness-8 BA3b: a place none of the attackers that shoot sees. The search takes several asks
+    Steering::HiddenWish hideFrom{.walk = HIDE_WALK_YARDS};
+    if (EngineRules::Seeks(facts, engineMemory, gameMs) && !HasStrategy("stay", BOT_STATE_COMBAT) &&
+        !bot->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_CONTROLLED))
+    {
+        std::size_t count = 0;
+        hideFrom.from[count++] = victim->GetGUID().GetRawValue();
+        for (std::size_t i = 0; i < units.size() && count < hideFrom.from.size(); ++i)
+            if (units[i] != victim && Awareness::CastingOf(units[i]).casts)
+                hideFrom.from[count++] = units[i]->GetGUID().GetRawValue();
+        Position place;
+        Steering::Asked const asked = Steering::HiddenPlace(this, place, hideFrom);
+        facts.shelter = asked == Steering::Asked::Found;
+        facts.seeks = asked == Steering::Asked::Pending;
+        if (facts.seeks)
+            DueEngineAsk(BotEvents::ASKING_LOOK_MS);
+    }
+
     EngineRules::Decision const decision = EngineRules::Next(facts, engineMemory, gameMs);
     if (EngineRules::StallDue(facts, engineMemory, gameMs))
         WriteStall(bot);
+    // Its own moves and the AI's are refused while it hides, so the hide ends before what follows it
+    if (facts.hides && !decision.hides)
+        Steering::LeaveHide(this);
     Creature* unit = decision.unit >= 0 ? units[decision.unit] : nullptr;
     // The row's reference: the unit, or the measured unit for a drop (read before the drop lets it go)
     uint32 const ref =
@@ -314,6 +340,21 @@ void PlayerbotAI::AskEngineRules()
     bool row = decision.row;
     bool enteredByBreak = false;
     bool took = false;
+    // The measured unit is let go: the drop-target action when it is the engine's target, else the bot only stops
+    // attacking. It ends the master's order on the unit (CF.88)
+    auto const letGo = [&]
+    {
+        ObjectGuid const ordered = aiObjectContext->GetValue<ObjectGuid>("ordered target")->Get();
+        if (ordered && !EngineRules::OrderAfterDrop(ordered.GetRawValue(), victim->GetGUID().GetRawValue()))
+            aiObjectContext->GetValue<ObjectGuid>("ordered target")->Set(ObjectGuid::Empty);
+        if (aiObjectContext->GetValue<Unit*>("current target")->Get() == victim)
+        {
+            DropTargetAction drop(this);
+            drop.Execute(Event());
+        }
+        else
+            bot->AttackStop();
+    };
     switch (decision.act)
     {
         case EngineRules::Act::Interrupt:
@@ -339,8 +380,9 @@ void PlayerbotAI::AskEngineRules()
             if (unit && decision.refusal == EngineRules::Refusal::Unreachable)
                 CombatTarget::LeaveUnreached(this, unit, "leave");
             took = Awareness::TakeFlight(this, Awareness::FlightCause::Unfightable);
-            // One that follows the bot onto open ground is fought there: its mark ends when it alone attacks
-            if (took && decision.step == EngineRules::Step::Shot)
+            // One that follows the bot onto open ground is fought there: its mark ends when it alone attacks. One the
+            // bot hid from has its mark
+            if (took && decision.step == EngineRules::Step::Shot && !unit)
                 engineDropMarks.SetAside(victim->GetGUID().GetRawValue(), gameMs);
             break;
         case EngineRules::Act::Switch:
@@ -353,6 +395,15 @@ void PlayerbotAI::AskEngineRules()
                 engineDropMarks.SetAside(victim->GetGUID().GetRawValue(), gameMs);
             break;
         }
+        case EngineRules::Act::Hide:
+            took = Steering::GoHide(this, hideFrom);
+            if (!took)
+                break;
+            for (std::uint64_t const shooter : hideFrom.from)
+                if (shooter)
+                    engineDropMarks.SetAside(shooter, gameMs);
+            letGo();
+            break;
         case EngineRules::Act::Again:
         case EngineRules::Act::StepUp:
         {
@@ -372,21 +423,10 @@ void PlayerbotAI::AskEngineRules()
         case EngineRules::Act::Drop:
         {
             // Marked first, so no action enters it again while the mark lasts (I5: CombatTarget::PossibleRefusal),
-            // then dropped: the drop-target action when it is the engine's target, else the bot only stops attacking.
-            // One that does not fight the bot's side loses the bot by the core's clock; one that attacks again is
-            // left by step 5. The unit is the measured one (victim): the bot's victim or the engine's target
+            // then dropped. One that does not fight the bot's side loses the bot by the core's clock; one that attacks
+            // again is left by step 5. The unit is the measured one (victim): the bot's victim or the engine's target
             engineDropMarks.Add(victim->GetGUID().GetRawValue(), gameMs);
-            // The drop ends the master's order on the unit (CF.88)
-            ObjectGuid const ordered = aiObjectContext->GetValue<ObjectGuid>("ordered target")->Get();
-            if (ordered && !EngineRules::OrderAfterDrop(ordered.GetRawValue(), victim->GetGUID().GetRawValue()))
-                aiObjectContext->GetValue<ObjectGuid>("ordered target")->Set(ObjectGuid::Empty);
-            if (aiObjectContext->GetValue<Unit*>("current target")->Get() == victim)
-            {
-                DropTargetAction drop(this);
-                drop.Execute(Event());
-            }
-            else
-                bot->AttackStop();
+            letGo();
             break;
         }
         default:
@@ -423,13 +463,17 @@ void PlayerbotAI::AskEngineRules()
                     alternatives.Add({"no_way", static_cast<float>(facts.noWayMs) / 1000.0f});
                 break;
             case EngineRules::Step::Shot:
+            {
+                // The measured unit; at a hide's end, where the bot has none, the one it hid from
+                Unit const* const shooter = victim ? victim : unit;
                 reason = "shot";
-                alternatives.Add({"shooter", static_cast<float>(victim->GetEntry())});
-                alternatives.Add({"dist", bot->GetDistance(victim)});
-                alternatives.Add({"dz", bot->GetPositionZ() - victim->GetPositionZ()});
+                alternatives.Add({"shooter", static_cast<float>(shooter->GetEntry())});
+                alternatives.Add({"dist", bot->GetDistance(shooter)});
+                alternatives.Add({"dz", bot->GetPositionZ() - shooter->GetPositionZ()});
                 alternatives.Add({"no_way", static_cast<float>(facts.noWayMs) / 1000.0f});
                 alternatives.Add({"took", took ? 1.0f : 0.0f});
                 break;
+            }
             case EngineRules::Step::NoneFightable:
                 // where the bot stands against the attacker it waits on or leaves (CF.113, CF13g's stall trace)
                 if (unit)

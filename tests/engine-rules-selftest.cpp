@@ -704,6 +704,116 @@ void TestShot()
     }
 }
 
+// awareness-8 BA3b: the search for a place out of the shooter's sight, the hide and its three ends
+void TestHide()
+{
+    std::uint64_t const start = 100 * SEC;
+    Attacker shooter = Striker(Refusal::None, 25.0f);
+    shooter.measured = true;
+    Facts shot = Attacked({shooter});
+    shot.engineInCombat = shot.victim = shot.victimCreature = shot.victimFought = true;
+    shot.wayClosed = shot.melee = shot.victimShoots = true;
+    shot.victimStillMs = 4000;
+
+    // The search: awaited, for a time only, and only where its answer counts
+    {
+        Memory memory;
+        Check(Seeks(shot, memory, start), "hide: a place is looked for");
+        Facts looks = shot;
+        looks.seeks = true;
+        Decision const d = Next(looks, memory, start);
+        Check(d.act == Act::Nothing && !d.row, "hide: the search is awaited");
+        Check(Seeks(shot, memory, start + SEEK_MS - 1), "hide: ... and goes on");
+        Check(!Seeks(shot, memory, start + SEEK_MS), "hide: ... for 2 s");
+        Check(Next(shot, memory, start + SEEK_MS).act == Act::Leave, "hide: no place found, it leaves");
+        Check(Seeks(shot, memory, start + HIDE_AGAIN_MS), "hide: looked for again after a minute");
+        auto const never = [&](auto change, char const* what)
+        {
+            Facts facts = shot;
+            change(facts);
+            Memory fresh;
+            Check(!Seeks(facts, fresh, start) && !fresh.seekMs, std::string("hide: no search ") + what);
+        };
+        never([](Facts& f) { f.wayClosed = false; }, "with an open way");
+        never([](Facts& f) { f.instanced = true; }, "in an instance");
+        never([](Facts& f) { f.held = Held::Leaving; }, "in a flight");
+        Attacker near = Striker(Refusal::None, 2.0f);
+        near.inReach = true;
+        never([&](Facts& f) { f.attackers.push_back(near); }, "beside another one in reach");
+    }
+
+    Memory memory;
+    Facts corner = shot;
+    corner.shelter = true;
+    Decision d = Next(corner, memory, start);
+    Check(d.act == Act::Hide && d.hides && d.row, "hide: it goes");
+    // The other shooter's turn comes at once: no second hide
+    Check(!Seeks(shot, memory, start + 20 * SEC) && Next(corner, memory, start + 20 * SEC).act == Act::Leave,
+          "hide: not to and fro between two");
+    memory = Memory{};
+    Next(corner, memory, start);
+
+    Attacker aside = Striker(Refusal::Dropped, 25.0f);
+    aside.aside = true;
+    Facts hidden = Attacked({aside});
+    hidden.hides = hidden.unseen = hidden.there = true;
+    Memory const went = memory;
+    // Unseen it waits, however long step 5 would have
+    std::uint64_t now = start;
+    while ((now += SEC) < start + HIDE_MS)
+    {
+        d = Next(hidden, memory, now);
+        Check(d.act == Act::Nothing && d.hides && !d.row, "hide: it waits for the shooter");
+    }
+    d = Next(hidden, memory, now);
+    Check(d.act == Act::Leave && !d.hides && d.unit == 0 && d.row && std::string(Choice(d)) == "leave",
+          "hide: the shooter does not come, it leaves");
+    Facts stays = hidden;
+    stays.noRetreat = true;
+    memory = went;
+    Check(Next(stays, memory, now).act == Act::Again, "hide: ... or fights where it may not leave");
+
+    // It came: beside the bot, or into its sight
+    Facts came = hidden;
+    came.attackers[0].distance = 6.0f;
+    memory = went;
+    d = Next(came, memory, start + 5 * SEC);
+    Check(d.act == Act::Again && !d.hides && d.unit == 0 && std::string(Choice(d)) == "again",
+          "hide: the shooter beside it is fought");
+    came = hidden;
+    came.unseen = false;
+    memory = went;
+    Check(Next(came, memory, start + 5 * SEC).act == Act::Again, "hide: the shooter that sees it is fought");
+
+    // Anything else ends it: another attacker, one it cannot fight, nobody left, a flight
+    auto const ends = [&](std::vector<Attacker> attackers, Held held, Act act, char const* what)
+    {
+        Facts facts = Attacked(std::move(attackers));
+        facts.hides = facts.unseen = facts.there = true;
+        facts.held = held;
+        Memory at = went;
+        Decision const end = Next(facts, at, start + 2 * SEC);
+        Check(end.act == act && !end.hides, std::string("hide: ends ") + what);
+    };
+    ends({aside, Striker(Refusal::None, 9.0f)}, Held::None, Act::Enter, "for another attacker");
+    ends({aside, Striker(Refusal::Unreachable, 9.0f)}, Held::None, Act::Nothing, "beside one it cannot fight");
+    ends({}, Held::None, Act::Nothing, "with nobody left");
+    // One that strikes it from beside is fought, though it was let go before or a corner hides it; not the far shooter
+    Attacker beside = Striker(Refusal::Dropped, 3.0f);
+    ends({aside, beside}, Held::None, Act::Again, "for one let go that strikes it");
+    beside.refusal = Refusal::LineOfSight;
+    ends({aside, beside}, Held::None, Act::StepUp, "for a hidden one that strikes it");
+
+    // It does not get to the place: it stands under fire no longer than the walk takes
+    Facts stuck = hidden;
+    stuck.there = false;
+    memory = went;
+    Check(Next(stuck, memory, start + HIDE_WALK_MS - 1).hides, "hide: it walks there");
+    d = Next(stuck, memory, start + HIDE_WALK_MS);
+    Check(d.act == Act::Leave && !d.hides, "hide: it does not get there, it leaves");
+    ends({aside}, Held::Leaving, Act::Nothing, "in a flight");
+}
+
 // The rule's mutants: each has to fail a check of its own
 void Mutants()
 {
@@ -714,7 +824,10 @@ void Mutants()
           std::pair{Mutant::StrikeNotAsked, "StrikeNotAsked"}, std::pair{Mutant::LiftNotKept, "LiftNotKept"},
           std::pair{Mutant::ShotOff, "ShotOff"}, std::pair{Mutant::ReachNotAsked, "ReachNotAsked"},
           std::pair{Mutant::ShelterNotAsked, "ShelterNotAsked"}, std::pair{Mutant::HurtNotAsked, "HurtNotAsked"},
-          std::pair{Mutant::AsideAsDropped, "AsideAsDropped"}})
+          std::pair{Mutant::AsideAsDropped, "AsideAsDropped"}, std::pair{Mutant::HideForever, "HideForever"},
+          std::pair{Mutant::CameNotAsked, "CameNotAsked"}, std::pair{Mutant::HideAtOnce, "HideAtOnce"},
+          std::pair{Mutant::SeekNotAwaited, "SeekNotAwaited"}, std::pair{Mutant::BlowsWait, "BlowsWait"},
+          std::pair{Mutant::WalkForever, "WalkForever"}})
     {
         std::uint64_t const before = failed;
         std::uint64_t const asked = checks;
@@ -724,6 +837,7 @@ void Mutants()
         TestRested();
         TestBeside();
         TestShot();
+        TestHide();
         quiet = false;
         mutant = Mutant::None;
         bool const caught = failed > before;
@@ -2198,6 +2312,7 @@ int main()
     TestRested();
     TestBeside();
     TestShot();
+    TestHide();
     Mutants();
     TestAskNow();
     ControlCases();

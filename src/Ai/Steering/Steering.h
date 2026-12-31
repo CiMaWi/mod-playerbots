@@ -267,6 +267,8 @@ struct HiddenWish
 {
     float walk = FightCoverRules::SEARCH_WALK_YARDS;  // the longest walk, at most FightCoverRules::HIDDEN_WALK_MOST
     bool healers = true;  // false: a place that only enemy healers see will do (ShownHealer; unknown ones count)
+    // The units to hide from instead of the enemy players, creatures too; 0: none (awareness-8 BA3b)
+    std::array<std::uint64_t, 5> from{};
     bool operator==(HiddenWish const&) const = default;
 };
 enum class Asked : std::uint8_t
@@ -279,6 +281,14 @@ Asked HiddenPlace(PlayerbotAI* botAI, Position& place, HiddenWish const& wish = 
 // Whether a place HiddenPlace gave, or the one the bot stands on, still serves, by the same enemies and shut ground;
 // the walk does not count. At most 5 rays every FightCoverRules::CHECK_MS, the answer kept between: ask at each AI step
 FightCoverRules::Held HiddenHolds(PlayerbotAI* botAI, Position const& place, HiddenWish const& wish = {});
+// awareness-8 BA3b: the layer walks the bot to the place HiddenPlace just found for this wish and keeps it there
+// (Source::Hide); every raw order of the AI is refused meanwhile. False: no such place. It lapses HIDE_LAPSE_MS after
+// the last StaysHidden, which tells whether the place still serves; LeaveHide ends it. On the bot's map thread
+bool GoHide(PlayerbotAI* botAI, HiddenWish const& wish);
+bool Hides(PlayerbotAI const* botAI);
+bool StaysHidden(PlayerbotAI* botAI);
+bool AtHide(PlayerbotAI* botAI);  // it stands at the place, a cell's width allowed
+void LeaveHide(PlayerbotAI* botAI);
 // A spell's movement carries the bot (AT.8): the engine's controlled slot is busy (a charge, an intercept, a leap, a
 // jump, a knockback, a fear, a distract). The layer gives no order and no stop then, and no flight is taken
 bool Carried(Player* bot);
