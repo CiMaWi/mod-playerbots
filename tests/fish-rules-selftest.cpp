@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "FishRules.h"
+#include "FishStand.h"
 #include "economy-cases.h"
 
 using Fish::Candidate;
@@ -560,9 +561,43 @@ void GearCases()
     Check(Fish::NextGearAct(taken) == GearAct::Done, "nothing left to do is done, stunned or not");
 }
 
+// Economy-3 EF6b: the trip that ended no_water at fish-westfall-A, by its trace. The pool's one stand lies on a ledge
+// the walk ends 9.7 yd short of; the open water's nearest stand holds by its path's end and is dry 0.4 yd before it
+void StandCases()
+{
+    using Fish::StandWalk;
+    auto const pick = [](std::vector<Fish::Stand> const& stands, std::vector<Fish::Stand> const& refused,
+                         std::vector<Fish::Judged> const& answers, std::uint32_t tries = 8)
+    { return Fish::PickStand(stands, refused, tries, [&](std::size_t i) { return answers[i]; }); };
+
+    Fish::Stand const ledge{-9816.8f, 1826.1f, -9808.5f, 1813.6f};
+    Fish::StandPick const pool = pick({ledge}, {}, {{StandWalk::Unreached, ledge}});
+    Check(!pool.taken && pool.unreached == std::size_t{0}, "a stand the walk does not reach is a last resort");
+
+    Fish::Stand const wall{-9809.6f, 1822.9f, -9809.5f, 1813.7f};
+    Fish::Stand const beside{-9811.0f, 1823.6f, -9809.5f, 1813.7f};
+    Fish::Stand const open{-9802.5f, 1820.7f, -9809.5f, 1813.7f};
+    std::vector<Fish::Stand> const shore{wall, beside, open};
+    std::vector<Fish::Judged> const wet{{StandWalk::Wet, wall}, {StandWalk::Wet, wall}, {StandWalk::Wet, open}};
+    Check(pick(shore, {}, wet).taken == std::size_t{0}, "the nearest stand first");
+    std::vector<Fish::Stand> const refused{{-9809.3f, 1823.2f, -9809.5f, 1813.7f}};
+    Check(pick(shore, refused, wet).taken == std::size_t{2}, "a refused stand is not taken again");
+    Fish::Stand const far{-9806.0f, 1822.0f, -9809.5f, 1813.7f};
+    Check(!pick({far}, refused, {{StandWalk::Wet, wall}}).taken, "nor another whose walk ends there");
+    Check(pick({{-9809.3f, 1823.2f, -9809.5f, 1808.7f}}, refused, {{StandWalk::Wet, {}}}).taken == std::size_t{0},
+          "the same place towards other water is another stand");
+
+    std::vector<Fish::Judged> const mixed{
+        {StandWalk::Dry, wall}, {StandWalk::Unreached, beside}, {StandWalk::Wet, open}};
+    Fish::StandPick const past = pick(shore, {}, mixed);
+    Check(past.taken == std::size_t{2} && past.dry == 1, "past a dry and an unreached stand the next one is taken");
+    Check(!pick(shore, {}, mixed, 2).taken, "no more stands judged than its tries");
+}
+
 int main()
 {
     HandCases();
+    StandCases();
     GearCases();
     SearchCases();
     RateCases();
