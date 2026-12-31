@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "CraftLineTypes.h"
 #include "CraftRules.h"
 #include "EnchantRules.h"
 #include "RecipeIndex.h"
@@ -677,6 +678,35 @@ void CheckStationChoice()
               choose(NONE, false, OwnFire::None) == StationChoice::None,
           "station: nothing in reach: none");
 }
+
+// Economy 3 EF2 (EF.4): what a town run left over: the reagents of the casts it did not make stay, a lot's rest goes
+void CheckKeptRun()
+{
+    using WorldTravel::CastsUnmade;
+    using WorldTravel::CraftKept;
+    using WorldTravel::KeptRun;
+    constexpr std::uint32_t PLANNED = 9;
+    constexpr std::uint32_t PER_CAST = 2;
+    constexpr std::uint32_t LOT = 20;
+    constexpr std::uint32_t YOUNG = 10;
+    constexpr std::uint32_t GREY = 50;
+    std::uint32_t skill = YOUNG;
+    auto const teaches = [&skill](std::uint32_t) { return skill < GREY; };
+    auto const claims = [](CraftKept const& kept) { return WorldTravel::RunUnits(kept.Casts, PER_CAST); };
+
+    CraftKept const cut = KeptRun({}, {BRACERS_SPELL, CastsUnmade(PLANNED, 2, YOUNG, GREY)}, teaches);
+    Check(cut.Recipe == BRACERS_SPELL && claims(cut) == 14, "kept run: cut after 2 of 9 casts, 7 casts' units stay");
+    Check(claims(KeptRun(cut, {}, teaches)) == 14 && claims(KeptRun(cut, {SMELT_COPPER, 0}, teaches)) == 14,
+          "kept run: a trip without a run and another recipe's finished run leave it");
+    CraftKept const done{BRACERS_SPELL, CastsUnmade(PLANNED, PLANNED, YOUNG, GREY)};
+    Check(LOT - claims(done) == LOT && !KeptRun({}, done, teaches).Casts,
+          "kept run: a finished run's lot remainder is for sale");
+    Check(!CastsUnmade(PLANNED, PLANNED + 1, YOUNG, GREY), "kept run: more casts than planned leave none");
+    skill = GREY;
+    Check(!CastsUnmade(PLANNED, 2, GREY, GREY) && !KeptRun(cut, {}, teaches).Casts &&
+              !KeptRun({}, {BRACERS_SPELL, 7}, teaches).Casts,
+          "kept run: a recipe that turned grey holds nothing");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -689,6 +719,7 @@ int main(int argc, char** argv)
     CheckEnchantTarget();
     CheckScrollCast();
     CheckStationChoice();
+    CheckKeptRun();
     Search(argc > 1 ? argv[1] : ".");
     std::cout << "CRAFT rules selftest: " << passed + failed << " checks, " << failed << " failed ("
               << (failed ? "FAIL" : "PASS") << ")\n";

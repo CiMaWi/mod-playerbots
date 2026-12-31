@@ -89,6 +89,28 @@ struct CraftPart
     uint32_t Units = 0;  // the units the next craft's casts want: claimed from the sale (KeptPart)
 };
 
+// Economy 3 EF2 (EF.4): the casts a town run that stopped early did not make; their reagents stay claimed from the sale
+struct CraftKept
+{
+    uint32_t Recipe = 0;
+    uint32_t Casts = 0;
+};
+
+// The casts a run still has to make after a visit that made `made` of the `left`; none once the recipe is grey
+inline uint32_t CastsUnmade(uint32_t left, uint32_t made, uint32_t skill, uint32_t grey)
+{
+    return skill >= grey ? 0 : left - std::min(left, made);
+}
+
+// What stays kept at a trip's plan: the run that just ended early, else what was kept before; nothing of a recipe that
+// teaches nothing more (`teaches`). The recipe's next run takes it over as its craft begins
+template <typename Teaches>
+CraftKept KeptRun(CraftKept const& before, CraftKept const& ended, Teaches const& teaches)
+{
+    CraftKept const& kept = ended.Casts ? ended : before;
+    return kept.Casts && teaches(kept.Recipe) ? kept : CraftKept{};
+}
+
 // Economy EC61: the line a town run that made nothing was planned from; Recipe 0 = none
 struct CraftTried
 {

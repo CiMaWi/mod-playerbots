@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "BuffEnd.h"
 #include "GlyphRules.h"
 #include "ItemUseRules.h"
 #include "ItemUseTypes.h"
@@ -161,6 +162,7 @@ struct BotItems
     std::uint8_t aheadTest{AHEAD_AUTO};  // an Ahead (ItemBuffRules.h) the console set, AHEAD_AUTO: none
     std::uint32_t aheadSerial{0};        // counts the console's ahead orders: each makes the picker run again
     BuffState buffs;
+    BuffEnds buffEnds;  // economy 3 EF4: what the last long buffs of items ended by, for the picker's rows
     std::shared_ptr<DemandCache> demand;      // made on first ask
     std::array<LastUse, LAST_USES> lastUses;  // a ring: lastHead is the next slot to write; not persisted
     std::uint8_t lastHead{0};

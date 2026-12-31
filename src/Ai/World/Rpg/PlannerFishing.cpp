@@ -217,6 +217,15 @@ void FillFishWaters(Snapshot const& snapshot, SkillPath::Path const* path, Mater
                                                   proto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE);
     if (!fisher.poleHeld)
         return;
+    // Without room for the catch no trip is offered and the refusal is named (economy-3 EF13): the share the trip
+    // itself ends at (Fish::Ends)
+    if (!Fish::RoomToFish(Gather::BagUsedPercent(snapshot.bagSlots, snapshot.bagFree) / 100.0))
+    {
+        if (situation.sessionGoal && situation.sessionGoal->kind == Goals::GoalKind::Fish)
+            situation.sessionOffer = Goals::SessionOffer::Bags;
+        situation.session.unoffered.push_back({Fish::FISHING, SessionRules::Cause::Bags});
+        return;
+    }
     // The fish at the bot's prices: a vendor's, the skill path's for a material it uses (a cook's fish) and a
     // listing's proceeds (WA7a)
     Market::View const market = MarketView();

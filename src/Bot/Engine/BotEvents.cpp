@@ -29,6 +29,8 @@
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuras.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "SurvivalWatch.h"
 #include "ThreatManager.h"
 #include "Timer.h"
@@ -158,6 +160,18 @@ void NotifyBuff(Player const* player, Aura const* aura)
             botAI->Notify(BotEvents::EnemyBuff);
 }
 
+// The game lets only one of the two auras stay on a unit: one scroll at a time, one buff of a kind (the stronger)
+bool Excludes(SpellInfo const* came, uint32 lostId)
+{
+    SpellInfo const* const lost = sSpellMgr->GetSpellInfo(lostId);
+    if (!came || !lost)
+        return false;
+    if (came->IsAuraExclusiveBySpecificWith(lost))
+        return true;
+    SpellGroupStackRule const rule = sSpellMgr->CheckSpellGroupStackRules(came, lost);
+    return rule == SPELL_GROUP_STACK_RULE_EXCLUSIVE || rule == SPELL_GROUP_STACK_RULE_EXCLUSIVE_HIGHEST;
+}
+
 class BotEventsUnitScript : public UnitScript
 {
 public:
@@ -211,7 +225,19 @@ public:
         if (!unit || !aura || !unit->IsPlayer())
             return;
         if (PlayerbotAI* const botAI = BotOf(unit))
+        {
             botAI->Notify(aura->GetCasterGUID() == unit->GetGUID() ? BotEvents::AuraOwn : BotEvents::AuraOn);
+            if (botAI->botItems)
+                botAI->botItems->buffEnds.Came(
+                    aura->GetId(), aura->GetCasterGUID() != unit->GetGUID(), getMSTime(),
+                    [aura](uint32 lost) { return Excludes(aura->GetSpellInfo(), lost); },
+                    [aura]() -> uint64
+                    {
+                        Unit* const caster = aura->GetCaster();
+                        Player* const owner = caster ? caster->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+                        return owner ? owner->GetGUID().GetRawValue() : 0;
+                    });
+        }
         EnemyPicture::OnAuraShown(unit->ToPlayer(), aura, false);
         NotifyBuff(unit->ToPlayer(), aura);
         if (aura->GetCasterGUID() != unit->GetGUID())
@@ -229,6 +255,8 @@ public:
         Player* const player = unit->ToPlayer();
         if (player)
             EnemyPicture::OnAuraShown(player, aurApp->GetBase(), true);
+        if (PlayerbotAI* const botAI = BotOf(unit); botAI && botAI->botItems)
+            botAI->botItems->buffEnds.Gone(aurApp->GetBase()->GetId(), mode, getMSTime());
         if (mode == AURA_REMOVE_BY_DEATH)
             return;
         if (player)

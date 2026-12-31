@@ -114,13 +114,7 @@ bool BuyAt(Player* bot, Creature* vendor, Planner::UpkeepIndex const& index)
     input.water = held.second;
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
     if (botAI)
-        input.refusedStock = BankMail::RefusedKinds(botAI->bankMail.unspent.shop, WorldTravel::FreeGeneralSlots(bot),
-                                                    [bot](uint32 item, uint32 units)
-                                                    {
-                                                        ItemPosCountVec room;
-                                                        return bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, room, item,
-                                                                                    units) == EQUIP_ERR_OK;
-                                                    });
+        input.refusedStock = BankMail::RefusedNow(botAI);
     std::vector<Planner::VendorOffer> const food = OffersAt(index, Planner::UpkeepStock::Food, vendor->GetEntry());
     std::vector<Planner::VendorOffer> const water = OffersAt(index, Planner::UpkeepStock::Water, vendor->GetEntry());
 

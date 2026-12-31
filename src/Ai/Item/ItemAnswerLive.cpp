@@ -347,6 +347,9 @@ struct LiveReader::State
             if (pathLearns || answer.keeps)
                 claims.push_back({Claim::RecipeLater, 1, again, 0, answer.dueSkill});
         }
+        // A recipe without a skill (a class book) the bot may learn and does not know: one copy too (EF.1)
+        else if (proto->Class == ITEM_CLASS_RECIPE && ItemUsageValue(botAI).KeepsByCount(proto, path))
+            claims.push_back({Claim::RecipeLater, 1, again});
 
         bool const usesItems = TestConstraints::UsesItemsOnItsOwn(botAI->testConstraints);
         if (proto->Class == ITEM_CLASS_GEM && usesItems && GemReader::WouldSocket(bot, proto))

@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "BuffEnd.h"
 #include "ItemBuffRules.h"
 #include "ItemUseFacts.h"
 
@@ -85,6 +86,7 @@ struct Holding
     std::vector<Record> records;
     std::vector<std::uint32_t> groups;  // the held auras
     std::vector<std::int32_t> amounts;
+    std::vector<std::uint32_t> companion;  // groups of a companion's aura that took a buff before
 };
 
 Holding Hold(std::vector<std::uint32_t> const& entries)
@@ -115,6 +117,7 @@ BuffBot Bot(Role role, Ahead ahead, Holding const& holding, std::uint32_t earn =
     bot.ahead = ahead;
     bot.auraGroups = holding.groups;
     bot.auraAmounts = holding.amounts;
+    bot.companionGroups = holding.companion;
     bot.earnCopperPerMinute = earn;
     bot.deathCopper = DeathCopper(earn, 0);
     return bot;
@@ -309,6 +312,94 @@ void RoleCases()
         Check(noneOk, std::string("none-") + c.name + ": every row skip nothing_ahead");
         Check(controlOk, std::string("control-") + c.name + ": every row skip control");
     }
+}
+
+// Economy 3 EF4: what the last buff of an item ended by. Spells: 8091 the armour scroll, 8118 the strength scroll,
+// 8072 the armour of a companion's totem (it excludes 8091 only)
+void EndCases()
+{
+    auto const totem = [](std::uint32_t lost) { return lost == 8091; };
+    auto const word = [](BuffEnds const& ends, std::uint32_t entry)
+    { return ends.Find(entry) ? std::string(BuffEndWord(ends.Find(entry)->end)) : std::string("none"); };
+
+    auto const shaman = [] { return std::uint64_t{77}; };
+    BuffEnds ends;
+    Check(!ends.Find(3013) && !ends.Find(0), "buff end: nothing remembered before the first use");
+    ends.Used(3013, 8091, 1000, true);
+    ends.Used(954, 8118, 2000, true);
+    ends.Came(8072, true, 3000, totem, shaman);
+    Check(word(ends, 3013) == "last_on", "buff end: an aura beside a running buff changes nothing");
+    ends.Gone(8091, 1, 5000);
+    Check(word(ends, 3013) == "last_removed" && word(ends, 954) == "last_on", "buff end: only the lost buff ended");
+    ends.Came(6673, true, 5001, [](std::uint32_t) { return false; }, shaman);
+    ends.Came(8072, true, 5002, totem, shaman);
+    ends.Came(9999, false, 5003, totem, shaman);
+    LastBuff const* last = ends.Find(3013);
+    Check(last && last->end == BuffEnd::Replaced && last->bySpell == 8072 && last->byOther && last->endMs == 5000,
+          "buff end: replaced by the companion's aura, not by the one before or after it");
+    ends.Gone(8118, 1, 6000);
+    ends.Came(8072, true, 6000 + BuffEnds::REPLACE_MS + 1, [](std::uint32_t) { return true; }, shaman);
+    Check(word(ends, 954) == "last_removed", "buff end: an aura that comes later took nothing");
+    ends.Used(3013, 8091, 9000, true);
+    Check(word(ends, 3013) == "last_on" && ends.Find(3013)->bySpell == 0, "buff end: a new use starts anew");
+    ends.Used(3013, 8091, 9500, false);
+    Check(word(ends, 3013) == "last_never_on", "buff end: a use that left no aura");
+
+    std::vector<std::string> const words = {"last_removed", "last_cancelled", "last_enemy", "last_expired",
+                                            "last_death"};
+    for (std::uint32_t mode = 1; mode <= words.size(); ++mode)
+    {
+        BuffEnds one;
+        one.Used(3013, 8091, 0, true);
+        one.Gone(8091, mode, 10);
+        one.Came(8072, true, 10, totem, shaman);
+        Check(word(one, 3013) == (mode == 1 ? "last_replaced" : words[mode - 1]),
+              "buff end: remove mode " + std::to_string(mode));
+    }
+    for (std::uint32_t entry = 1; entry <= 6; ++entry)
+        ends.Used(entry, entry, 0, true);
+    Check(!ends.Find(954) && !ends.Find(3013) && ends.Find(1) && ends.Find(6), "buff end: the last six items are kept");
+}
+
+// Economy 3 EF4 (EF.5): a companion's aura took the armour scroll. No buff of its spell groups is used while its caster
+// is in the bot's group
+void CompanionCases()
+{
+    constexpr std::uint32_t ARMOUR_GROUP = 1086;    // the armour scrolls and Stoneskin Totem's aura
+    constexpr std::uint32_t STRENGTH_GROUP = 1088;  // the strength and agility scrolls and Strength of Earth
+    auto const all = [](std::uint32_t) { return true; };
+    auto const shaman = [] { return std::uint64_t{77}; };
+    auto const here = [](std::uint64_t owner) { return owner == 77; };
+    auto const gone = [](std::uint64_t) { return false; };
+
+    BuffEnds ends;
+    ends.Used(3013, 8091, 0, true);
+    Check(ends.CompanionSpells(here).empty(), "companion: a running buff names none");
+    ends.Gone(8091, 1, 10);
+    ends.Came(8156, true, 10, all, shaman);
+    Check(ends.CompanionSpells(here) == std::vector<std::uint32_t>{8156},
+          "companion: the aura while its caster is here");
+    Check(ends.CompanionSpells(gone).empty(), "companion: none once the caster left");
+    Check(ends.CompanionSpells(here).empty() && ends.Find(3013)->end == BuffEnd::Replaced,
+          "companion: a caster who left is forgotten, the row's word stays");
+    ends.Used(954, 8118, 20, true);
+    ends.Gone(8118, 1, 30);
+    ends.Came(8091, false, 30, all, shaman);
+    Check(ends.CompanionSpells([](std::uint64_t) { return true; }).empty(), "companion: the bot's own scroll is none");
+
+    Holding armour = Hold({3013, FOOD});
+    std::vector<BuffPick> picks = Pick(Bot(Role::Tank, Ahead::Dungeon, armour), armour);
+    Check(HasPick(picks, Exclude::Scroll, true, BuffReason::AheadDungeon), "companion: the scroll is read without one");
+    armour.companion = {ARMOUR_GROUP};
+    picks = Pick(Bot(Role::Tank, Ahead::Dungeon, armour), armour);
+    std::cout << "pick companion-took-it (tank):" << Show(picks, armour) << "\n";
+    Check(HasPick(picks, Exclude::Scroll, false, BuffReason::Companion) &&
+              Used(picks, armour) == std::vector<std::uint32_t>{FOOD},
+          "companion: skip:scroll companion, the food still eaten");
+    armour.companion = {STRENGTH_GROUP};
+    picks = Pick(Bot(Role::Tank, Ahead::Dungeon, armour), armour);
+    Check(HasPick(picks, Exclude::Scroll, true, BuffReason::AheadDungeon),
+          "companion: an aura of another group stops nothing");
 }
 
 void AuraCases()
@@ -1048,6 +1139,8 @@ int main(int argc, char** argv)
         ExcludeCases();
         RoleCases();
         AuraCases();
+        EndCases();
+        CompanionCases();
         GateCases();
         MealCases();
         Search();

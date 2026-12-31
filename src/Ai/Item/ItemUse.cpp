@@ -544,6 +544,12 @@ void WriteRow(Player* bot, Caller caller, std::string const& result, std::uint32
         items.lastUses[items.lastHead] = {entry, spellId, getMSTime(), result};
         items.lastHead = static_cast<std::uint8_t>((items.lastHead + 1) % LAST_USES);
         items.lastCount = static_cast<std::uint8_t>(std::min<std::size_t>(items.lastCount + 1, LAST_USES));
+        // economy 3 EF4: a long buff the item put on the bot; a buff food's own spell is only the meal
+        SpellInfo const* info = result == "used" && kind == static_cast<std::uint32_t>(Kind::LongBuff)
+                                    ? sSpellMgr->GetSpellInfo(spellId)
+                                    : nullptr;
+        if (info && !(info->AuraInterruptFlags & AURA_INTERRUPT_FLAG_NOT_SEATED))
+            items.buffEnds.Used(entry, spellId, getMSTime(), bot->HasAura(spellId));
     }
 }
 

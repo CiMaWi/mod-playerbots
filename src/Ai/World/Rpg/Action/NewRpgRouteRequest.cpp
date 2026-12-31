@@ -6,6 +6,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -42,6 +43,21 @@ using namespace NewRpgInternal;
 
 namespace
 {
+// The route decision's second row (trip `way`), its first has no room left: the chosen route's yards on foot, the
+// swum ones of them and the goal, which no other row holds. Without a route the yards are 0
+void LogPlannedWay(Player* bot, HeldTrip const& data, TravelRoute::Result const& route, std::string_view reason)
+{
+    TravelRoute::FootYards const foot = TravelRoute::FootYardsOf(TravelGraph::Instance(), route.legs);
+    WorldLogFormat::Alternatives alternatives{{"swum", foot.swum},
+                                              {"goal_map", static_cast<float>(data.dest.GetMapId())},
+                                              {"goal_x", data.dest.GetPositionX()},
+                                              {"goal_y", data.dest.GetPositionY()}};
+    if (bot->GetMapId() == data.dest.GetMapId())
+        alternatives.Add({"direct", bot->GetExactDist(data.dest.GetPositionX(), data.dest.GetPositionY(),
+                                                      data.dest.GetPositionZ())});
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "way", reason, foot.yards, alternatives, data.tripId);
+}
+
 // The world log's route decision (only when it is on): the leg chain without no-op walks (an air link's leg is
 // air:<from node id>-<to node id>), why it was searched, its seconds; weighed against a straight walk at run speed
 // (when the chain is not one walk on the same map) and its leg count. The route service returns one route, so no
@@ -78,6 +94,7 @@ void LogRouteDecision(Player* bot, HeldTrip const& data, TravelRoute::Result con
                                                                           : "search";
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Route, legs ? chain.View() : "here", reason,
                        route.totalSeconds, alternatives, data.tripId);
+    LogPlannedWay(bot, data, route, reason);
 }
 
 // The Travel row of a start's rescue (PA160): the off-mesh recovery it took
@@ -375,6 +392,8 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
                             {"refused", static_cast<float>(TravelRoute::RefusedCount(counts))},
                             {"opens_s", opensS}},
                            data.tripId);
+        if (WorldLog::Active())
+            LogPlannedWay(bot, data, route, "none");
         // AV5a: where creatures shut the way, a start without a walk is theirs, not a spot the bot is stuck at
         if (route.failure == TravelRoute::Failure::NoStartNode && !data.trip.wayBlocked)
             return StartRefused(data, data.startJoinsNone);

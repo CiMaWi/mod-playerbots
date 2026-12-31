@@ -22,6 +22,7 @@
 #include "NewRpgAction.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
+#include "NewRpgInternal.h"
 #include "NewRpgSoughtTarget.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
@@ -99,10 +100,8 @@ bool HoldsQuestBeast(Player* bot)
 // player dismisses it. No other charm ends
 void LetBeastGo(Player* bot, Planner::QuestUseRule const& rule, float yards, uint32 questId)
 {
-    if (!HasSpellScript(rule.spellId, "spell_hun_tame_beast") || !HoldsQuestBeast(bot))
-        return;
-    bot->StopCastingCharm();
-    Trace(bot, "released", "use", yards, questId);
+    if (HasSpellScript(rule.spellId, "spell_hun_tame_beast") && NewRpgInternal::LetQuestBeastGo(bot))
+        Trace(bot, "released", "use", yards, questId);
 }
 
 // The rule this bot works the step's objective by; null with a word when it holds no rule's item (or knows no rule's
@@ -314,6 +313,14 @@ void LeaveTarget(NewRpgInfo::DoQuest& data)
     Planner::QuestExec::Leave(data.sightLeft, data.sightLeftNext, data.held.targetGuid);
 }
 }  // namespace
+
+bool NewRpgInternal::LetQuestBeastGo(Player* bot)
+{
+    if (!HoldsQuestBeast(bot))
+        return false;
+    bot->StopCastingCharm();
+    return true;
+}
 
 bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uint32 only)
 {
