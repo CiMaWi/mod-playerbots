@@ -514,7 +514,7 @@ public:
     // The caster's map thread, every cast of every player: each part filters first
     void OnPlayerSpellCast(Player* player, Spell* spell, bool /*skipCheck*/) override
     {
-        // G5e: a kick seen used (the kick memory of the bots that see it, tactics.kicksBaited)
+        // G5e: a kick used near the bots that fake casts (tactics.kickSeen, tactics.kicksBaited)
         NoteFakeKickCast(player, spell);
         // awareness-4 AU60d: a kiting step's cast went off (Steer `kite end`)
         Steering::NoteCastDone(player, spell);

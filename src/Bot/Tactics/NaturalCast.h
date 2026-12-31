@@ -20,7 +20,7 @@
 // Fake casts (G5e), the pure parts. A bot that knows fakes (Knowledge from KnownFromSkill) and starts a long cast a
 // kick can interrupt looks at the enemy players it sees: one whose class carries a kick, within that kick's reach,
 // facing or targeting the bot, is a kicker, unless the bot remembers seeing its kick used lately (from
-// KickMemoryFromSkill; the kicks come from the combat log, OnPlayerSpellCast). With a kicker in view the bot fakes with
+// KickMemoryFromSkill, by its picture of the enemy: KickedWithin). With a kicker in view the bot fakes with
 // a chance by Knowledge, at most every RepeatMs (Patience) and MaxPerMinute, and draws the cancel point of the bar
 // from Patience with a log-normal spread; the pre-gate stepper cancels the cast at that instant if the kicker still
 // sees it, else the cast finishes. Nothing tells a kicker it faces a fake (DT.12): its own memory of seen cancels is
@@ -382,8 +382,8 @@ struct FakeBotState
 };
 
 // The game side (NaturalCast.cpp), from PlayerbotsPlayerScript::OnPlayerSpellCast on the caster's map thread: a kick
-// aimed at one enemy goes into the kick memory of the bots on that map that see it (FAKE_KICK_SEEN_YARDS around its
-// target, the caster's enemies, the Fake tactic on here) and counts tactics.kicksBaited on a target that just faked
+// aimed at one enemy counts for the bots around its target (FAKE_KICK_SEEN_YARDS, the caster's enemies, the Fake tactic
+// on here), tactics.kickSeen, and tactics.kicksBaited on a target that just faked
 class Player;
 class Spell;
 void NoteFakeKickCast(Player* caster, Spell* spell);

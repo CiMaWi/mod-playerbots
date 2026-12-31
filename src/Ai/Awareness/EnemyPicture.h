@@ -98,6 +98,8 @@ EnemyPictureRules::Mind MindOf(PlayerbotAI* botAI);
 EnemyPictureRules::Style StyleOf(PlayerbotAI* botAI, Unit* enemy);
 // EnemyPictureRules::PHYSICAL, MAGIC or both; 0 for a creature
 uint8 HurtsOf(PlayerbotAI* botAI, Unit* enemy);
+// Whether the bot has in mind that the enemy used an interrupt of its own at one target within the window
+bool KickedWithin(PlayerbotAI* botAI, Player const* enemy, uint32 windowMs);
 // The schools locked by an interrupt the bot saw, a mask
 uint8 LockedSchools(PlayerbotAI* botAI, Unit* enemy);
 // How long an interrupt yet locks all of the schools of the bot itself; 0: one of them is free

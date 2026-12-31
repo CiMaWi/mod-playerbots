@@ -913,6 +913,12 @@ uint8 HurtsOf(PlayerbotAI* botAI, Unit* enemy)
     return Rules::HurtsOf(EnemyOf(player), LookOf(botAI->GetBot(), player), RecordOf(botAI, player, getMSTime()));
 }
 
+bool KickedWithin(PlayerbotAI* botAI, Player const* enemy, uint32 windowMs)
+{
+    uint32 const nowMs = getMSTime();
+    return enemy && Rules::KickedWithin(RecordOf(botAI, enemy, nowMs), nowMs, windowMs);
+}
+
 uint8 LockedSchools(PlayerbotAI* botAI, Unit* enemy)
 {
     Player const* const player = PlayerOf(enemy);

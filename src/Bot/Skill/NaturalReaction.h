@@ -350,9 +350,6 @@ struct OpponentMemorySlot
     uint32 LastSeenMs = 0;
     uint16 CastsSeen = 0;
     uint16 CancelsSeen = 0;
-    // G5e: the last kick the enemy was seen to use (its spell and when; 0: none)
-    uint32 KickSpellId = 0;
-    uint32 KickSeenMs = 0;
 };
 
 struct OpponentMemory
@@ -482,44 +479,6 @@ struct OpponentMemory
             return 0.0f;
 
         return static_cast<float>(slot->CancelsSeen) / slot->CastsSeen;
-    }
-
-    // G5e: the enemy was seen to use a kick
-    void NoteKick(uint32 guid, uint32 spellId, uint32 nowMs)
-    {
-        OpponentMemorySlot& slot = Touch(guid, nowMs);
-        slot.KickSpellId = spellId;
-        slot.KickSeenMs = std::max(nowMs, 1u);
-    }
-
-    // The enemy was seen to use a kick within windowMs
-    bool KickSeenWithin(uint32 guid, uint32 nowMs, uint32 windowMs) const
-    {
-        OpponentMemorySlot const* slot = Find(guid);
-        return slot && slot->KickSeenMs != 0 && nowMs - slot->KickSeenMs <= windowMs;
-    }
-
-    // Any enemy was seen to use a kick within windowMs
-    bool AnyKickSeenWithin(uint32 nowMs, uint32 windowMs) const
-    {
-        for (OpponentMemorySlot const& slot : Slots)
-            if (slot.Guid != 0 && slot.KickSeenMs != 0 && nowMs - slot.KickSeenMs <= windowMs)
-                return true;
-
-        return false;
-    }
-
-    // Forget what is older than its memory: kicks after kickExpireMs
-    void Expire(uint32 nowMs, uint32 kickExpireMs)
-    {
-        for (OpponentMemorySlot& slot : Slots)
-        {
-            if (slot.KickSeenMs != 0 && nowMs - slot.KickSeenMs > kickExpireMs)
-            {
-                slot.KickSpellId = 0;
-                slot.KickSeenMs = 0;
-            }
-        }
     }
 };
 

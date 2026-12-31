@@ -92,7 +92,7 @@ struct PvpTestCcCounters
     X(Fakes, "fakes") \
     /* G5e: an enemy kick within the baited window after a fake cancel */ \
     X(KicksBaited, "kicksBaited") \
-    /* G5e: enemy kicks seen used (the kick memory) */ \
+    /* G5e: enemy kicks used near the bot */ \
     X(KickSeen, "kickSeen") \
     /* G2a: natural turn flicks started */ \
     X(TurnFlicks, "turnFlicks") \

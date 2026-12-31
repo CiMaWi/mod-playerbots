@@ -103,19 +103,6 @@ void RunFakeChecks(Check&& check)
     check(fakes70 * 100 >= casts * (p70.ChancePct - 3) && fakes70 * 100 <= casts * (p70.ChancePct + 3),
           "skill 70 fakes about 40 % of them (" + std::to_string(fakes70) + ")");
 
-    // Memory expiry: a kick seen used takes its kicker out for KickSeenMs, then it counts again
-    OpponentMemory memory;
-    uint32 const kicker = 4242;
-    uint32 const seenMs = 200000;
-    memory.NoteKick(kicker, 1766, seenMs);
-    auto const live = [&](uint32 atMs, FakeParams const& params)
-    { return FakeKickerLive(memory.KickSeenWithin(kicker, atMs, params.KickSeenMs), params.RemembersKicks); };
-    check(!live(seenMs + 100, p99), "a kick seen 100 ms ago: the kicker is out");
-    check(!live(seenMs + config.KickSeenMs, p99), "a kick seen KickSeenMs ago: still out");
-    check(live(seenMs + config.KickSeenMs + 1, p99), "after KickSeenMs the kicker counts again");
-    check(!memory.KickSeenWithin(7, seenMs + 100, config.KickSeenMs), "another enemy's kick is not this one's");
-    memory.Expire(seenMs + config.KickSeenMs + 1, config.KickSeenMs);
-    check(!memory.AnyKickSeenWithin(seenMs + config.KickSeenMs + 1, 60000), "Expire forgets the kick");
     FakeInput remembered;
     remembered.CastMs = 2500;
     remembered.KickersSeen = 1;

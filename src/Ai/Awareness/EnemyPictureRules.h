@@ -600,6 +600,38 @@ constexpr bool Fits(ToolRow const& row, Enemy const& enemy)
            row.level <= enemy.level && !(enemy.arena && row.spell == 633);  // Lay on Hands, 20 minutes
 }
 
+// The interrupts a player presses himself at one enemy: what a cast broken off on purpose can draw. No stun, no pet's,
+// no charge and no silence around its caster
+constexpr bool IsKick(std::uint32_t firstRank)
+{
+    switch (firstRank)
+    {
+        case 6552:   // Pummel
+        case 72:     // Shield Bash
+        case 34490:  // Silencing Shot
+        case 1766:   // Kick
+        case 15487:  // Silence
+        case 47528:  // Mind Freeze
+        case 47476:  // Strangulate
+        case 57994:  // Wind Shear
+        case 2139:   // Counterspell
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Whether the bot has in mind that the enemy used one of its kicks within the window
+inline bool KickedWithin(Record const* record, std::uint32_t nowMs, std::uint32_t windowMs)
+{
+    if (record)
+        for (Use const& use : record->uses)
+            if (use.tool != NO_TOOL && use.state != UseState::Reset && use.state != UseState::Forgotten &&
+                Since(use.atMs, nowMs) <= windowMs && IsKick(TOOLS[use.tool].spell))
+                return true;
+    return false;
+}
+
 // A clock of the table as the bot has it in mind for this use
 constexpr std::uint32_t ClockMs(std::uint16_t clockS, Use const& use)
 {

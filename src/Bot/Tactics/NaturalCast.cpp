@@ -14,11 +14,11 @@
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
 #include "CellImpl.h"
+#include "EnemyPicture.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "Log.h"
-#include "NaturalReaction.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Player.h"
@@ -100,7 +100,6 @@ void DecideFakeCast(PlayerbotAI* botAI, Player* bot, uint32 spellId, uint32 nowM
 
     PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalCast::Decide")
                                                     : nullptr);
-    OpponentMemory const& memory = botAI->GetTactics().GetOpponentMemory();
     uint64 kickerGuid = 0;
     uint8 kickerClass = 0;
     for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
@@ -111,7 +110,7 @@ void DecideFakeCast(PlayerbotAI* botAI, Player* bot, uint32 spellId, uint32 nowM
             continue;
 
         ++input.KickersSeen;
-        if (!FakeKickerLive(memory.KickSeenWithin(guid.GetCounter(), nowMs, params.KickSeenMs), params.RemembersKicks))
+        if (!FakeKickerLive(EnemyPicture::KickedWithin(botAI, enemy, params.KickSeenMs), params.RemembersKicks))
             continue;
 
         if (input.KickersLive++ == 0)
@@ -206,9 +205,8 @@ FakeStep StepFakeCast(PlayerbotAI* botAI, Player* bot, FakeBotState& state, uint
     ObjectGuid const kickerGuid(state.KickerGuid);
     Player* const kicker = ObjectAccessor::GetPlayer(*bot, kickerGuid);
     bool const threat =
-        FakeKickerInView(bot, kicker, params) && FakeKickerLive(botAI->GetTactics().GetOpponentMemory().KickSeenWithin(
-                                                                    kickerGuid.GetCounter(), nowMs, params.KickSeenMs),
-                                                                params.RemembersKicks);
+        FakeKickerInView(bot, kicker, params) &&
+        FakeKickerLive(EnemyPicture::KickedWithin(botAI, kicker, params.KickSeenMs), params.RemembersKicks);
     if (!threat)
     {
         ++state.Finished;
@@ -238,8 +236,8 @@ std::atomic<uint32> tacticsSeen{0};
 // G5e (NaturalCast.h): a kick aimed at one enemy, cast by any player (OnPlayerSpellCast, the caster's map thread). The
 // filter comes first (the Fake tactic in some bot's mask, a kick, a player target on the caster's
 // map); then the players around the target on that map (the same thread) that are hostile to the caster and bots
-// with the Fake tactic on here note it in their own kick memory, and the target counts tactics.kicksBaited when the
-// kick came within BaitedWindowMs of its fake cancel. No unit pointer is kept; nothing of the caster's AI is read but
+// with the Fake tactic on here count it (tactics.kickSeen), and the target counts tactics.kicksBaited when the kick
+// came within BaitedWindowMs of its fake cancel. No unit pointer is kept; nothing of the caster's AI is read but
 // its skill for the trace line.
 void NoteFakeKickCast(Player* caster, Spell* spell)
 {
@@ -270,7 +268,6 @@ void NoteFakeKickCast(Player* caster, Spell* spell)
         if (!botAI || !botAI->TacticEnabledHere(TacticId::Fake))
             continue;
 
-        botAI->GetTactics().GetOpponentMemory().NoteKick(caster->GetGUID().GetCounter(), info->Id, nowMs);
         botAI->CountTactic(TacticCounter::KickSeen);
         FakeBotState& state = botAI->GetTactics().GetFakeState();
         ++state.KicksSeen;
