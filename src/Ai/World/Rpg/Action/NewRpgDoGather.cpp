@@ -43,6 +43,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "WantedThings.h"
 #include "WorldLog.h"
 #include "WorldLogStatus.h"
 
@@ -625,6 +626,7 @@ bool NewRpgDoGatherAction::TargetNextStop(NewRpgInfo::DoGather& data)
                 data.nodeSpawnId = key;
                 data.nodePos = WorldPosition(creature->mapid, creature->posX, creature->posY, creature->posZ);
                 data.creatureEntry = creature->id;
+                WantedThings::NoteBotChanged(botAI, WantedRules::Bit(WantedRules::Order));
                 data.targetGuid.Clear();
                 data.killedMs = 0;
                 data.skinSeenMs = 0;

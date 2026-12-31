@@ -61,6 +61,7 @@
 #include "Timer.h"
 #include "TravelGraph.h"
 #include "UpkeepNeedRules.h"
+#include "WantedThings.h"
 #include "WorldLog.h"
 
 namespace Planner
@@ -729,9 +730,12 @@ bool EndGiverSkips(PlayerbotAI* botAI, std::function<bool(ObjectGuid const&)> co
 {
     if (!botAI->planner.goals)
         return false;
-    return FailureBook::OrderedToWhere(
-               botAI->planner.goals->failures, [&match](std::uint64_t giver) { return match(ObjectGuid(giver)); },
-               GameMs()) > 0;
+    bool const ended = FailureBook::OrderedToWhere(
+                           botAI->planner.goals->failures,
+                           [&match](std::uint64_t giver) { return match(ObjectGuid(giver)); }, GameMs()) > 0;
+    if (ended)
+        WantedThings::NoteBotChanged(botAI);
+    return ended;
 }
 
 void NoteGatherDanger(PlayerbotAI* botAI, std::uint32_t zone)

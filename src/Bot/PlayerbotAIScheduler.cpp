@@ -454,6 +454,10 @@ bool PlayerbotAI::TookTime()
 // for it (ChainOn); it ends at an action that takes time and after BotEvents::CHAIN_PASSES.
 void PlayerbotAI::RunWorkChain(bool minimal)
 {
+    // Logic cost LI27g: something new came near enough. The step that finds it may be the last check's too, and the
+    // next pass is the one that takes it
+    if (lastWokenBy & BotEvents::Sight)
+        chainLast = nullptr;
     for (uint32 pass = 1; pass <= BotEvents::CHAIN_PASSES; ++pass)
     {
         Action* const ran = std::exchange(chainRan, nullptr);

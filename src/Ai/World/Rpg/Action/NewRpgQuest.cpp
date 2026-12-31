@@ -83,6 +83,7 @@
 #include "Timer.h"
 #include "TravelGraph.h"
 #include "TravelMgr.h"
+#include "WantedThings.h"
 #include "World.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
@@ -202,7 +203,7 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
     Planner::QuestFieldExec::OpenTakes(run.open, run.order,
                                        [&](uint32 questId) { return Takeable(bot, *record, questId); });
     NewRpgInternal::KeepKillValues(GET_PLAYERBOT_AI(bot), needs);  // questing-2 QS25b: the pick's values
-    run.seeks.clear();
+    std::vector<Planner::QuestOrderSeek> const sought = std::exchange(run.seeks, {});
     uint32 at = 0;
     for (Planner::QuestFields::Need const& need : needs)
     {
@@ -214,6 +215,14 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
         ++at;
     }
     AddHelps(bot, run);  // groups-guilds WS13b: after the takes, with their seeks
+    // Logic cost LI27g: a kind of target the last count did not seek may stand in view already
+    if (std::any_of(run.seeks.begin(), run.seeks.end(),
+                    [&sought](Planner::QuestOrderSeek const& seek)
+                    {
+                        return std::none_of(sought.begin(), sought.end(), [&seek](Planner::QuestOrderSeek const& old)
+                                            { return old.entry == seek.entry && old.object == seek.object; });
+                    }))
+        WantedThings::NoteBotChanged(GET_PLAYERBOT_AI(bot), WantedRules::Bit(WantedRules::Order));
     // questing WQ33: a need's refused stand points stay counted until it gains a credit
     Planner::QuestFieldExec::CarryRefusals(before, run.open);
     Planner::QuestFieldExec::NoteCounted(run, getMSTime());
@@ -1256,7 +1265,10 @@ void NewRpgInternal::MarkOrderNeeds(PlayerbotAI* botAI, Planner::QuestOrder cons
     // Once per take and count, so an order's walks still end; an aim that does not move keeps the arrival
     if (run.open.size() != counted)
         AimOrder(bot, *doing);
+    std::size_t const sought = run.seeks.size();
     AddHelps(bot, run);  // groups-guilds WS13b: the share's help needs, with their seeks (no aim: they are the field's)
+    if (run.seeks.size() > sought)
+        WantedThings::NoteBotChanged(botAI, WantedRules::Bit(WantedRules::Order));
 }
 
 bool NewRpgInternal::OrderWorking(PlayerbotAI* botAI, Planner::QuestOrder const& order)

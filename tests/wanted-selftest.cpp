@@ -7,12 +7,15 @@
 // Standalone check of the wanted things' rules (src/Bot/Engine/WantedRules.h): the bands, when an entry asks for a
 // look, when it is settled and when it counts as new; then a random world in which each thing that becomes wanted must
 // ask, with the planted fault of a quest taken without a new sort. Exit code 1 on a failed check.
+#include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <map>
 #include <optional>
 #include <random>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "WantedRules.h"
 
@@ -50,11 +53,13 @@ struct Bench
     std::optional<float> yards;
     bool wants = true;
     int judged = 0;
+    Moment now;
 
     std::uint8_t Step()
     {
+        now.ms += SKIP_MS;  // the bench moves its thing at will: nothing is skipped
         return list.Compare(
-            TestReaches(), [this](std::uint64_t) { return yards; },
+            TestReaches(), now, [this](std::uint64_t) { return yards; },
             [this](std::uint64_t, Kind)
             {
                 ++judged;
@@ -82,11 +87,11 @@ void OneThing()
     bench.yards = 90.0f;
     Check(bench.Step() == Bit(Object), "inside the far line: it asks");
     Check(bench.Step() == Bit(Object) && bench.judged == 1, "no look yet: it asks again, judged once");
-    bench.list.Looked();
+    bench.list.Looked(bench.now.ms);
     Check(!bench.Step(), "looked at: it asks no more");
     bench.yards = 10.0f;
     Check(bench.Step() == Bit(Object), "inside the near line: it asks again");
-    bench.list.Looked();
+    bench.list.Looked(bench.now.ms);
     bench.yards = 50.0f;
     Check(!bench.Step(), "back over the near line: settled");
     bench.yards = 105.0f;
@@ -113,14 +118,65 @@ void Refused()
     Check(!bench.Step(), "a change that says nothing about the use: still refused");
     bench.list.Put(7, Bit(Giver), 2, false);
     Check(bench.Step() == Bit(Giver), "its use changed: judged again");
-    bench.list.Looked();
+    bench.list.Looked(bench.now.ms);
     bench.list.Put(7, Bit(Giver), 2, true);
     Check(bench.Step() == Bit(Giver), "it came into view again: new");
-    bench.list.Looked();
+    bench.list.Looked(bench.now.ms);
     bench.list.Put(7, Bit(Giver) | Bit(Order), 2, false);
     Check(bench.Step() == (Bit(Giver) | Bit(Order)), "wanted as more than before: new");
     bench.list.Put(7, 0, 0, false);
     Check(bench.list.Empty(), "wanted no more: it leaves");
+}
+
+void Renewed()
+{
+    // A refused thing and a looked at one, then a change of the bot
+    Bench refused;
+    refused.wants = false;
+    refused.yards = 20.0f;
+    refused.list.Put(7, Bit(Object), 1, true);
+    refused.Step();
+    Check(refused.list.AnyRefused(), "refused: the list knows it");
+    refused.list.Renew(0);
+    Check(!refused.list.AnyRefused() && !refused.Step() && refused.judged == 2 && refused.list.AnyRefused(),
+          "renewed and still not wanted: judged once more, no look");
+    refused.wants = true;
+    refused.list.Renew(0);
+    Check(refused.Step() == Bit(Object), "renewed and wanted now: it asks");
+
+    Bench looked;
+    looked.yards = 20.0f;
+    looked.list.Put(7, Bit(Giver), 1, true);
+    looked.Step();
+    looked.list.Looked(looked.now.ms);
+    looked.list.Renew(0);
+    Check(!looked.Step(), "looked at: a change that is not about its kind brings no second look");
+    looked.list.Renew(Bit(Giver));
+    Check(looked.Step() == Bit(Giver), "looked at: a change about its kind makes it new");
+}
+
+void Again()
+{
+    // An enemy player in sight: asked for again this long after the last look or refusal
+    Reaches reaches = TestReaches();
+    reaches[Enemy].againMs = 2000;
+    List list;
+    list.Put(7, Bit(Enemy), 1, true);
+    bool wants = true;
+    auto const step = [&](std::uint32_t ms)
+    {
+        return list.Compare(
+            reaches, {ms, 0.0f, 0.0f, 0.0f}, [](std::uint64_t) { return std::optional<float>(30.0f); },
+            [&wants](std::uint64_t, Kind) { return wants; });
+    };
+    Check(step(1000) == Bit(Enemy), "again: a new enemy asks");
+    list.Looked(1000);
+    Check(!step(2000) && step(3000) == Bit(Enemy), "again: 2 s after the look");
+    list.Looked(3000);
+    wants = false;
+    Check(!step(5000) && !step(6000), "again: refused");
+    wants = true;
+    Check(step(7000) == Bit(Enemy), "again: 2 s after the refusal it is judged anew");
 }
 
 void TwoKinds()
@@ -130,7 +186,7 @@ void TwoKinds()
     bench.list.Put(7, Bit(Giver) | Bit(Order), 1, true);
     bench.yards = 95.0f;
     Check(bench.Step() == Bit(Order), "two kinds: the farther one asks first");
-    bench.list.Looked();
+    bench.list.Looked(bench.now.ms);
     bench.yards = 70.0f;
     Check(bench.Step() == Bit(Giver), "two kinds: the other one asks at its own line");
 }
@@ -140,8 +196,9 @@ void TwoKinds()
 enum class Plant
 {
     None,
-    NoSort,  // a quest is taken without a new sort
-    NoNote   // a giver is switched on without a note
+    NoSort,   // a quest is taken without a new sort
+    NoRenew,  // a quest is taken and the view sorted, but what was refused is not judged again
+    NoNote    // a giver is switched on without a note
 };
 
 struct Thing
@@ -200,10 +257,11 @@ int Missed(Plant plant, unsigned seed)
                     taken.erase(quest);
                 if (plant == Plant::NoSort)
                     break;
-                list.Clear();
+                if (plant != Plant::NoRenew)
+                    list.Renew(Bit(Giver) | Bit(Order));
                 for (auto const& [other, seen] : things)
                     if (seen.inView)
-                        put(other, true);
+                        put(other, false);
                 break;
             }
             default:
@@ -211,8 +269,9 @@ int Missed(Plant plant, unsigned seed)
         }
 
         std::set<std::uint64_t> judged;
+        Moment const now{static_cast<std::uint32_t>(step) * SKIP_MS};
         list.Compare(
-            reaches, [&](std::uint64_t guid) -> std::optional<float>
+            reaches, now, [&](std::uint64_t guid) -> std::optional<float>
             { return things[guid].inView ? std::optional<float>(things[guid].yards) : std::nullopt; },
             [&](std::uint64_t guid, Kind)
             {
@@ -221,7 +280,7 @@ int Missed(Plant plant, unsigned seed)
                     judged.insert(guid);
                 return yes;
             });
-        list.Looked();
+        list.Looked(now.ms);
 
         // A thing that was out of view, unwanted or far away is news: it must ask once it is wanted and near
         for (auto const& [other, seen] : things)
@@ -237,13 +296,113 @@ int Missed(Plant plant, unsigned seed)
     return missed;
 }
 
+// What is skipped changes nothing: a bot walks among things that stand and things that walk, no faster than
+// THING_YARDS_PER_SECOND; one list skips, the other measures all, and both ask alike.
+// lies: the planted fault, things that walk are taken for fixed
+void SkipsRight(bool lies, unsigned seed)
+{
+    struct Body
+    {
+        float x, y;
+        bool fixed;
+    };
+    std::mt19937 random(seed);
+    auto const draw = [&random](float limit)
+    { return (static_cast<float>(random() % 20001) / 10000.0f - 1.0f) * limit; };
+    std::vector<Body> bodies;
+    List skips;
+    List measures;
+    for (std::uint64_t id = 0; id < 20; ++id)
+    {
+        bodies.push_back({draw(200.0f), draw(200.0f), id % 3 == 0});
+        std::uint8_t const kinds = Bit(Kind(id % KINDS));
+        skips.Put(id, kinds, 1, true, bodies.back().fixed || lies);
+        measures.Put(id, kinds, 1, true, false);
+    }
+    Reaches const reaches = TestReaches();
+    float x = 0.0f;
+    float y = 0.0f;
+    float aimX = 0.0f;
+    float aimY = 0.0f;
+    int measured = 0;
+    int all = 0;
+    int differ = 0;
+    // The full list's clock runs SKIP_MS and more a step, so it skips nothing
+    for (std::uint32_t step = 1; step <= 20000; ++step)
+    {
+        std::uint32_t const stepMs = WALK_MS;
+        if (step % 40 == 0)
+        {
+            aimX = draw(150.0f);
+            aimY = draw(150.0f);
+        }
+        float const far = std::hypot(aimX - x, aimY - y);
+        float const go = std::min(far, 7.0f * static_cast<float>(stepMs) / 1000.0f);
+        if (far > 0.0f && step % 7)
+        {
+            x += (aimX - x) / far * go;
+            y += (aimY - y) / far * go;
+        }
+        for (Body& body : bodies)
+            if (!body.fixed)
+            {
+                float const reach = THING_YARDS_PER_SECOND * static_cast<float>(stepMs) / 1000.0f / 1.5f;
+                body.x = std::clamp(body.x + draw(reach), -200.0f, 200.0f);
+                body.y = std::clamp(body.y + draw(reach), -200.0f, 200.0f);
+            }
+        auto const yards = [&](std::uint64_t id) { return std::hypot(bodies[id].x - x, bodies[id].y - y); };
+        bool const wants = (step / 100) % 2 == 0;
+        if (step % 100 == 0)
+        {
+            skips.Renew(step % 200 ? Bit(Giver) : 0);
+            measures.Renew(step % 200 ? Bit(Giver) : 0);
+        }
+        std::uint8_t const one = skips.Compare(
+            reaches, {step * stepMs, x, y, 0.0f},
+            [&](std::uint64_t id)
+            {
+                ++measured;
+                return std::optional<float>(yards(id));
+            },
+            [&](std::uint64_t, Kind) { return wants; });
+        std::uint8_t const other = measures.Compare(
+            reaches, {step * SKIP_MS, x, y, 0.0f},
+            [&](std::uint64_t id)
+            {
+                ++all;
+                return std::optional<float>(yards(id));
+            },
+            [&](std::uint64_t, Kind) { return wants; });
+        differ += one != other;
+        if (step % 3 == 0)
+        {
+            skips.Looked(step * stepMs);
+            measures.Looked(step * SKIP_MS);
+        }
+    }
+    std::string const name = ", seed " + std::to_string(seed);
+    if (lies)
+    {
+        Check(differ > 0, "skip: the planted fault is found: things that walk are taken for fixed" + name);
+        return;
+    }
+    Check(differ == 0, "skip: both lists ask alike, " + std::to_string(differ) + " differ" + name);
+    Check(measured * 2 < all,
+          "skip: fewer than half are measured, " + std::to_string(measured) + " of " + std::to_string(all) + name);
+    if (seed == 1)
+        std::cout << "measured " << measured << " of " << all << "\n";
+}
+
 void World()
 {
     for (unsigned seed = 1; seed <= 5; ++seed)
     {
+        SkipsRight(false, seed);
+        SkipsRight(true, seed);
         Check(Missed(Plant::None, seed) == 0,
               "world: each thing that becomes wanted asks, seed " + std::to_string(seed));
         Check(Missed(Plant::NoSort, seed) > 0, "world: the planted fault is found: a quest taken without a new sort");
+        Check(Missed(Plant::NoRenew, seed) > 0, "world: the planted fault is found: the refused not judged again");
         Check(Missed(Plant::NoNote, seed) > 0, "world: the planted fault is found: a giver switched on without a note");
     }
 }
@@ -254,6 +413,8 @@ int main()
     Bands();
     OneThing();
     Refused();
+    Renewed();
+    Again();
     TwoKinds();
     World();
     std::cout << "wanted selftest: " << (checks - failed) << "/" << checks << " checks passed\n";
