@@ -52,6 +52,16 @@ inline uint8 ClampSkill(double value)
     return static_cast<uint8>(std::clamp<long>(std::lround(value), MinSkill, MaxSkill));
 }
 
+// The first roll's curve, which the migration and the default distribution keep
+inline constexpr double LegacyMean = 50.0;
+inline constexpr double LegacyDeviation = 15.0;
+
+// Normal(50, 15) from the seeded (guid, version), clamped
+inline uint8 Roll(uint32 guid, uint32 version)
+{
+    return ClampSkill(LegacyMean + LegacyDeviation * RollZ(guid, version));
+}
+
 inline double NormalCdf(double z) { return 0.5 * std::erfc(-z / std::sqrt(2.0)); }
 
 inline double LegacyPercentile(uint32 guid)
