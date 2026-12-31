@@ -106,6 +106,7 @@ struct Holdings
     std::vector<ItemUse::Record> records;
     std::vector<std::uint32_t> auraGroups;
     std::vector<std::int32_t> auraAmounts;
+    std::vector<std::uint32_t> companionGroups;  // EF4: of companions' auras that took a buff of the bot
     std::array<std::uint32_t, 2> coat{};  // WI8b: the temporary enchantment on the main and the off hand, 0: none
     std::vector<Item*> scrolls;           // WPC36b: the enchant scrolls in the bags (EnchantPieces::ScrollSpellOf)
     std::vector<Item*> gems;              // WI22d: the gems in the bags
@@ -228,8 +229,15 @@ void ReadBags(Player* bot, Holdings& held)
                 }
 }
 
-// The spell groups (with their parents: the store expands groups of groups) of each positive aura on the bot that
-// lasts longer than BUFF_RENEW_MS or has no end, with the largest amount of its effects
+// The spell's groups, with their parents: the store expands groups of groups
+SpellSpellGroupMapBounds GroupsOf(SpellInfo const* info)
+{
+    SpellInfo const* first = info->GetFirstRankSpell();
+    return sSpellMgr->GetSpellSpellGroupMapBounds(first ? first->Id : info->Id);
+}
+
+// The groups of each positive aura on the bot that lasts longer than BUFF_RENEW_MS or has no end, with the largest
+// amount of its effects
 void ReadAuras(Player* bot, Holdings& held)
 {
     for (auto const& [spellId, application] : bot->GetAppliedAuras())
@@ -245,15 +253,27 @@ void ReadAuras(Player* bot, Holdings& held)
         for (std::uint8_t i = 0; i < MAX_SPELL_EFFECTS; ++i)
             if (AuraEffect const* effect = aura->GetEffect(i))
                 amount = std::max(amount, std::abs(effect->GetAmount()));
-        SpellInfo const* info = aura->GetSpellInfo();
-        SpellInfo const* first = info->GetFirstRankSpell();
-        SpellSpellGroupMapBounds const bounds = sSpellMgr->GetSpellSpellGroupMapBounds(first ? first->Id : info->Id);
+        SpellSpellGroupMapBounds const bounds = GroupsOf(aura->GetSpellInfo());
         for (auto group = bounds.first; group != bounds.second; ++group)
         {
             held.auraGroups.push_back(static_cast<std::uint32_t>(group->second));
             held.auraAmounts.push_back(amount);
         }
     }
+}
+
+// EF4: the groups of the auras that took a buff of the bot and whose casters are in its group
+void ReadCompanions(Player* bot, ItemUse::BuffEnds& ends, Holdings& held)
+{
+    Group const* group = bot->GetGroup();
+    auto const inGroup = [group](std::uint64_t owner) { return group && group->IsMember(ObjectGuid(owner)); };
+    for (std::uint32_t const spellId : ends.CompanionSpells(inGroup))
+        if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId))
+        {
+            SpellSpellGroupMapBounds const bounds = GroupsOf(info);
+            for (auto of = bounds.first; of != bounds.second; ++of)
+                held.companionGroups.push_back(static_cast<std::uint32_t>(of->second));
+        }
 }
 
 // WI21b: each held group buff's reach now (GroupGain over the members within its radius); nothing without one
@@ -295,6 +315,8 @@ std::uint64_t SignatureOf(Holdings const& held)
         Mix(hash, held.auraGroups[i]);
         Mix(hash, static_cast<std::uint32_t>(held.auraAmounts[i]));
     }
+    for (std::uint32_t const group : held.companionGroups)
+        Mix(hash, group);
     for (Item const* scroll : held.scrolls)
     {
         Mix(hash, scroll->GetEntry());
@@ -315,6 +337,21 @@ std::uint64_t SignatureOf(Holdings const& held)
     for (ItemUse::BuffReach const& reach : held.reach)
         Mix(hash, static_cast<std::uint32_t>(reach.inReach) << 8 | reach.members);
     return hash;
+}
+
+// Economy 3 EF4: what the bot's last buff of the item ended by (the aura that took its place), how long after its use
+// and how long ago. Nothing at the first use of the item since the login
+WorldLogFormat::Alternatives LastEnd(ItemUse::BuffEnds const& ends, std::uint32_t entry, std::uint32_t nowMs)
+{
+    ItemUse::LastBuff const* last = ends.Find(entry);
+    if (!last)
+        return {};
+    bool const on = last->end == ItemUse::BuffEnd::On;
+    std::uint32_t const endMs = on ? nowMs : last->endMs;
+    return {{ItemUse::BuffEndWord(last->end), static_cast<float>(last->bySpell)},
+            {"by_other", last->byOther ? 1.0f : 0.0f},
+            {"lasted_s", static_cast<float>(getMSTimeDiff(last->usedMs, endMs)) / 1000.0f},
+            {"gone_s", static_cast<float>(getMSTimeDiff(endMs, nowMs)) / 1000.0f}};
 }
 
 // WI22d: the held gems' one socket request (the worn piece they gain most on, GemRules.h; with none, the piece of the
@@ -392,6 +429,7 @@ ItemUse::BuffBot BuffBotOf(PlayerbotAI* botAI, Player* bot, Holdings const& held
     buffBot.ahead = ahead;
     buffBot.auraGroups = held.auraGroups;
     buffBot.auraAmounts = held.auraAmounts;
+    buffBot.companionGroups = held.companionGroups;
     buffBot.statWeights = weights;
     buffBot.thrift = traits ? ItemUse::SpendThrift(*traits) : 0.0f;
     buffBot.daring = traits ? ItemUse::SpendDaring(*traits) : 0.0f;
@@ -675,6 +713,7 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
     if (!held.list.empty())
     {
         ReadAuras(bot, held);
+        ReadCompanions(bot, items.buffEnds, held);
         ReadReach(bot, held);
     }
     std::uint64_t const signature = SignatureOf(held);
@@ -718,8 +757,11 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
     {
         ItemUse::UsableEntry const& entry = held.list[pick.usable];
         std::string const choice = ItemUse::BuffChoice(pick);
+        WorldLogFormat::Alternatives last;
+        if (pick.use)
+            last = LastEnd(items.buffEnds, entry.item.entry, now);
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemBuff, choice, ItemUse::BuffReasonWord(pick.reason),
-                           pick.score, {}, entry.item.entry);
+                           pick.score, last, entry.item.entry);
         if (!pick.use)
             continue;
         // a buff food is eaten sitting: any later use would stand the bot up, so it comes last
