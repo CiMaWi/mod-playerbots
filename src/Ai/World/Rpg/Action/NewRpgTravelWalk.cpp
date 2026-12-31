@@ -232,7 +232,8 @@ bool NewRpgTravelAction::MoveFarTo(WorldPosition dest, WorldPosition const& ownE
     // where it walks all the same (AV4e)
     if (Steering::Walks(botAI))
     {
-        Steering::WalkGoesTo(botAI, ownEnd == WorldPosition() ? dest : ownEnd);
+        travel->walkPlace = ownEnd == WorldPosition() ? dest : ownEnd;
+        Steering::WalkGoesTo(botAI, travel->walkPlace);
         return true;
     }
     // A refusal before the walk (a near teleport far from its last order, PlayerbotAI) orders nothing from here
@@ -455,6 +456,7 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
     WorldPosition const& place = ownEnd == WorldPosition() ? dest : ownEnd;
     WorldPosition const& own = through ? dest : place;
     Steering::NoteWalkEnd(botAI, end.x, end.y, own.GetPositionX(), own.GetPositionY(), own.GetPositionZ(), place);
+    travel.walkPlace = place;
     WalkWatch::Ordered(travel.walkWatch, botAI);
     // WT64i traces (debug log only, no fix): an order taken again without motion (a still strike; the next such order
     // is refused) with the spline it left, and an order beyond the local range taken on its gain alone (LEG_GAIN_YARDS:

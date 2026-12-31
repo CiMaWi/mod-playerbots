@@ -164,14 +164,16 @@ void EndTurn(PlayerbotAI* botAI, std::uint32_t asked);
 // does not see now too (WalkBlocked's `shut` leaves those out); 0: none, or the ground. O(1)
 std::uint64_t WalkCreature(PlayerbotAI const* botAI);
 // Planner PQ9: how the layer holds up the walk that ends at `end`: it waits for the way now, or attacked a creature for
-// it since `sinceMs` (getMSTime). O(list)
+// it since `sinceMs` (getMSTime); `searching`: the wait is for a way search cut short, no answer yet. O(list)
 struct WayHeld
 {
     bool waits = false;
+    bool searching = false;
     bool fought = false;
 };
 WayHeld WayHeldOf(PlayerbotAI const* botAI, Position const& end, std::uint32_t sinceMs);
-// The caller of the walk that ends at `end` gives it up: the layer stops the bot and lets it go. Another walk goes on
+// The caller of the walk that ends at `end`, or that said it walks there (WalkGoesTo), gives it up: the layer stops the
+// bot and lets it go. Another walk goes on
 void LeaveWalk(PlayerbotAI* botAI, Position const& end);
 // Awareness AT2a: the walk's attack found its creature refused (`decision walk refused <word>`, once per creature, word
 // and minute); `why` is a literal. AT62: a creature out of sight (`los`, `sight`) stays chosen instead (`walk chosen

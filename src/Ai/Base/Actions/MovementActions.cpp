@@ -2488,10 +2488,10 @@ bool MoveToLootAction::TakeGiveUp()
     if (!Steering::WalkBlocked(botAI, walkLaunch))
     {
         Steering::WayHeld const held = Steering::WayHeldOf(botAI, walkPoint, walkMs);
-        if (!MoveToLootRules::GivesWay(!walkLoot.IsGameObject(), held.waits, held.fought))
+        if (!MoveToLootRules::GivesWay(!walkLoot.IsGameObject(), held.waits, held.searching, held.fought))
             return false;
-        comesBack = !held.waits;
-        why = held.waits ? "way_waits" : "way_fought";
+        comesBack = !held.waits || held.searching;
+        why = comesBack ? "way_fought" : "way_waits";
         Steering::LeaveWalk(botAI, walkPoint);
     }
 

@@ -7330,6 +7330,7 @@ WayHeld WayHeldOf(PlayerbotAI const* botAI, Position const& end, std::uint32_t s
     WayHeld held;
     held.waits = store->hold == SteeringRules::WalkHold::Wait && store->way && Walks(botAI) &&
                  WayRouteRules::SameEnd(store->way->route.goal, place, nullptr);
+    held.searching = held.waits && store->way->toldWhy == WalkChoiceRules::Why::CutShort;
     held.fought = store->foughtMs && getMSTimeDiff(sinceMs, store->foughtMs) <= getMSTimeDiff(sinceMs, getMSTime()) &&
                   WayRouteRules::SameEnd(store->foughtEnd, place, nullptr);
     return held;
@@ -7339,8 +7340,7 @@ void LeaveWalk(PlayerbotAI* botAI, Position const& end)
 {
     Store* const store = botAI ? botAI->steering.get() : nullptr;
     if (!store || !store->way || !Walks(botAI) ||
-        !WayRouteRules::SameEnd(store->way->route.goal, {end.GetPositionX(), end.GetPositionY(), end.GetPositionZ()},
-                                nullptr))
+        !WayRouteRules::EndsAt(store->way->route, {end.GetPositionX(), end.GetPositionY(), end.GetPositionZ()}))
         return;
     store->way.reset();
     EndTakenWalk(botAI, *store, getMSTime());

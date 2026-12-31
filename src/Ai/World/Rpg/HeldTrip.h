@@ -44,8 +44,9 @@ struct HeldTrip
     // A transport leg's deck move under way (the place aboard, the walk to a leaving row's deck point): its
     // spline's id, 0 none. At its end the corner-cut watch looks once (WatchDeckMove: off_deck)
     uint32 deckSpline{0};
-    WorldPosition walkTo;  // the far walk's destination (NewRpgTravelAction::MoveFarTo); empty: none, or given up
-    bool stepped{false};   // the follower has stepped the trip: its walk clock runs from then (TravelProgress::OwnerOf)
+    WorldPosition walkTo;     // the far walk's destination (NewRpgTravelAction::MoveFarTo); empty: none, or given up
+    WorldPosition walkPlace;  // the place last said to the steering layer: its walk is left by it when the trip ends
+    bool stepped{false};  // the follower has stepped the trip: its walk clock runs from then (TravelProgress::OwnerOf)
     uint16 giversSkipped{0};  // PT2: givers in reach the follower skipped (a far-round approach, a give-up)
     bool aside{false};        // QT38: the follower turned aside to a quest giver in reach; its clocks pause meanwhile
     // A refusal of the follower's judged order (NewRpgTravelWalk.cpp, WT64g), which MoveFarTo ends the leg with
