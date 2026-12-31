@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -2615,10 +2616,12 @@ bool AttackWanted(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::
 
 // `<answer> <why>` when the walk's answer changes (AV4a): value the yards to the creature; the cost left in yards, the
 // fight's price and the wait at this place in seconds, the answers struck, and what a search cut short had used; for
-// `run_past` the health its forecast leaves, for `give_up` the condition that refused one (AV6b). A row has room for
-// five: `give_up struck` has the last strike's numbers in the place of the price, the wait and the answers struck. A
-// player's reach (WP67a) says whether the bot's own flag was up
-void AnswerRow(Player* bot, Store const& store, WalkChoiceRules::WalkOut const& out, std::uint64_t creature)
+// `run_past` the health its forecast leaves, for `give_up` the condition that refused one (AV6b) and `shuts`, the
+// circles that shut the route and 100 for each note on it (awareness-8 BA8). A row has room for five: `give_up struck`
+// has the last strike's numbers in the place of `shuts`, the price, the wait and the answers struck; the wait comes
+// last, where a full row drops it. A player's reach (WP67a) says whether the bot's own flag was up
+void AnswerRow(Player* bot, Store const& store, WalkChoiceRules::WalkOut const& out, WayRoundRules::Input const& in,
+               std::uint64_t creature)
 {
     WayStore const& way = *store.way;
     bool const struck = out.why == WalkChoiceRules::Why::Struck;
@@ -2645,14 +2648,23 @@ void AnswerRow(Player* bot, Store const& store, WalkChoiceRules::WalkOut const& 
             alternatives.Add({"price", circle.fightSeconds});
     }
     if (out.answer == WalkChoiceRules::Answer::GiveUp)
+    {
         alternatives.Add({"no_past", static_cast<float>(out.noPast)});
+        std::uint32_t notes = 0;
+        for (std::size_t c = 0; c < way.circleCount; ++c)
+            if ((way.noted >> c & 1u) &&
+                WayRoundRules::Meets(in, WayRoundRules::CELL_MARGIN_YARDS, in.numbers.sightYards, 1u << c))
+                ++notes;
+        if (!struck)
+            alternatives.Add({"shuts", static_cast<float>(std::popcount(way.state.found.shuts) + 100 * notes)});
+    }
     // The search's way, which a run past does not take
     if (std::isfinite(out.cost) && !past)
         alternatives.Add({"cost", out.cost});
-    if (out.waitAllMs && !struck)
-        alternatives.Add({"waited", static_cast<float>(out.waitAllMs) / 1000.0f});
     if (out.struck && !struck)
         alternatives.Add({"struck", static_cast<float>(out.struck)});
+    if (out.waitAllMs && !struck)
+        alternatives.Add({"waited", static_cast<float>(out.waitAllMs) / 1000.0f});
     if (struck)
     {
         alternatives.Add({"least", out.strikeLeast});
@@ -3051,7 +3063,7 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
         way.toldCreature = out.creature;
         store.walkCreature = WalkChoiceRules::RowCreature(out, in.way, way.state.found.shuts);
         if (row)
-            AnswerRow(bot, store, out, store.walkCreature);
+            AnswerRow(bot, store, out, in.way, store.walkCreature);
     }
     store.walkWord = WalkChoiceRules::WordOf(out.answer);
     if (!held)

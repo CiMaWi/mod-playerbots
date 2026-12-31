@@ -100,7 +100,8 @@ enum class Mutant : std::uint8_t
     GuessThroughThePlayer,
     AnswersLeftWithTheFloor,
     RimAnywhere,
-    NoStepOffTheWall
+    NoStepOffTheWall,
+    UnseenBarsTheEnd
 };
 inline Mutant mutant = Mutant::None;
 inline bool keptShort = false;  // a kept answer that fell short was used: the caller's ground was not asked
@@ -899,7 +900,8 @@ private:
         return shuts;
     }
 
-    // How far a place where the way may end lies outside every circle. walkEnd: the walk's own end, which may lie in
+    // How far a place where the way may end lies outside every circle but those not seen, which only have their price:
+    // a bot that sets out in one would find no end (awareness-8 BA.2). walkEnd: the walk's own end, which may lie in
     // the circle of one creature to fight, or within CELL_MARGIN_YARDS of it (AV.28)
     float EndEdge(Scratch::Sample const& sample, float yards, bool walkEnd) const
     {
@@ -909,6 +911,12 @@ private:
         for (std::uint32_t left = _active; left; left &= left - 1)
         {
             Circle const& circle = _in.circles[Lowest(left)];
+            bool unseen = circle.entry == Entry::Unseen;
+#ifdef WAY_ROUND_RULES_MUTANTS
+            unseen = unseen && !Is(Mutant::UnseenBarsTheEnd);
+#endif
+            if (unseen)
+                continue;
             float const one = EdgeAt(circle, sample.at, yards / _in.speed);
             bool const spared = walkEnd && circle.entry == Entry::Fight && one < CELL_MARGIN_YARDS;
             fights += spared;
