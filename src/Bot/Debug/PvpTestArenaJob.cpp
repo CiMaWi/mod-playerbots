@@ -878,7 +878,7 @@ void PvpTestArenaJob::UpdateStart(Battleground* bg)
 
     if (BgStart::HasSettled(state, bg))
     {
-        BgStart::Finish(state, bg);
+        BgStart::Finish(state, rosters, bg);
         _record.Start = BgStart::Describe(bg);
     }
 }
