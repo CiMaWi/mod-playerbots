@@ -98,6 +98,12 @@ bool IsFireball(Unit const& onyxia, uint32 spellId)
     return spellId == sSpellMgr->GetSpellIdForDifficulty(SPELL_FIREBALL, &onyxia);
 }
 
+bool IsOnyxianWhelp(Unit* unit)
+{
+    return unit && (unit->GetEntry() == Id(OnyNpcs::NPC_ONYXIAN_WHELP) ||
+                    unit->GetEntry() == Id(OnyNpcs::NPC_ONYXIAN_WHELP_40));
+}
+
 Unit* FindOnyxia(Player* bot)
 {
     for (auto const& [guid, ref] : bot->GetThreatMgr().GetThreatenedByMeList())
