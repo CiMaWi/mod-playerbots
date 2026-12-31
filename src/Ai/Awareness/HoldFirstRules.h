@@ -127,6 +127,10 @@ constexpr bool Stands(State state) { return state == State::Pending || state == 
 // neighbours come about 2 s after the hold, and until then the attackers scan lists the held one alone
 constexpr bool FreeEnemy(bool scanned, bool stands, bool targetFree) { return scanned || (stands && targetFree); }
 
+// BA15: while the hold is to come it comes first: nothing else of the bot starts the fight, and its walk orders
+// nothing toward it, so the walk to the held one has one owner (HoldFirst)
+constexpr bool ComesFirst(State state) { return state == State::Pending; }
+
 constexpr char const* Word(State state)
 {
     switch (state)

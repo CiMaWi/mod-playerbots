@@ -76,6 +76,7 @@
 #include "NaturalPath.h"
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
+#include "NewRpgInternal.h"
 #include "ObjectAccessor.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
@@ -2941,6 +2942,9 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
         store.way.reset();
         return !held || Withdraw(botAI, bot, store, "air", now);
     }
+    // BA15: a hold to come owns the walk (HoldFirst): the walk attacks nothing and orders no way while it is pending
+    if (Awareness::HoldPending(botAI))
+        return !held || Withdraw(botAI, bot, store, "hold", now);
     Targets const targets = TargetsOf(botAI, bot);
     std::uint64_t pullNext = 0;
     if (look && AttackWanted(botAI, bot, store, attention, targets, route, pullNext, now))
@@ -5913,7 +5917,8 @@ void WatchStanding(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t 
     std::size_t const unitCount = store.unitCount;
     std::uint32_t const nearMs = store.nearMs;
     FillNear(botAI, bot, store, ROW_STAND_LOOK, false);
-    if (std::uint64_t const cause = StrongNow(botAI, bot, store, false))
+    std::uint64_t const cause = StrongNow(botAI, bot, store, false);
+    if (SteeringRules::StayBegins(cause, [botAI, bot]() { return NewRpgInternal::FollowNearsEdge(botAI, bot); }))
         return Stay(botAI, bot, store, now, cause);
     store.units = units;
     store.unitCount = unitCount;
