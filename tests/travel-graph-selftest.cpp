@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <iostream>
 #include <set>
 #include <string>
@@ -715,22 +716,38 @@ std::uint32_t LockChecks(std::filesystem::path const& root, std::filesystem::pat
               std::to_string(stats.lockedLinks) + " link rows)");
 
     // A level-60 bot in the Blasted Lands and in Stormwind Harbor: routes to Outland and Northrend without locks, none
-    // with tier 1; open goals still have one, and no leg of it passes a closed place
+    // with tier 1; open goals still have one, and no leg of it passes a closed place. The places are points, each
+    // taken by the nearest node with walks: no graph round need keep a node's name or its place
     struct Place
     {
         char const* name;
         std::uint32_t mapId;
         float x;
         float y;
+        float z;
     };
-    Place const blasted = {"Nethergarde Keep flightMaster", 0, -11110.0f, -3437.0f};
-    Place const harbor = {"Stormwind Harbor", 0, -8364.0f, 1228.0f};
-    Place const hellfire = {"Honor Hold flightMaster", OUTLAND_MAP, -666.0f, 2715.0f};
-    Place const northrend = {"Valiance Keep flightMaster", NORTHREND_MAP, 2273.0f, 5172.0f};
-    Place const stormwind = {"Stormwind City innkeeper", 0, -8867.8f, 673.7f};
-    Place const darnassus = {"Darnassus", 1, 9947.0f, 2482.0f};
-    auto const find = [](TravelGraph const& g, Place const& place)
-    { return g.FindNear(place.name, place.mapId, place.x, place.y); };
+    Place const blasted = {"Nethergarde Keep", 0, -11110.2f, -3437.1f, 79.3f};
+    Place const harbor = {"Stormwind Harbor", 0, -8364.2f, 1227.8f, 5.2f};
+    Place const hellfire = {"Honor Hold", OUTLAND_MAP, -665.8f, 2715.5f, 94.2f};
+    Place const northrend = {"Valiance Keep", NORTHREND_MAP, 2273.0f, 5171.8f, 11.2f};
+    Place const stormwind = {"Stormwind City", 0, -8867.8f, 673.7f, 98.0f};
+    Place const darnassus = {"Darnassus", 1, 9948.9f, 2484.5f, 1316.4f};
+    // From the graph without locks, whose links are all there; both graphs hold the same nodes
+    auto const find = [&open](Place const& place)
+    {
+        constexpr std::size_t NODES_ASKED = 10;
+        constexpr float PLACE_YARDS = 150.0f;
+        for (std::uint32_t const index : open.NearestNodes(place.mapId, place.x, place.y, place.z, NODES_ASKED))
+        {
+            TravelGraphNode const& node = open.GetNode(index);
+            auto const links = open.LinksOf(index);
+            if (std::hypot(node.x - place.x, node.y - place.y) <= PLACE_YARDS &&
+                std::any_of(links.begin(), links.end(),
+                            [](TravelGraphLink const& link) { return link.type == TravelLinkType::Walk; }))
+                return index;
+        }
+        return TravelGraph::NO_NODE;
+    };
     struct Case
     {
         Place from;
@@ -742,10 +759,10 @@ std::uint32_t LockChecks(std::filesystem::path const& root, std::filesystem::pat
     for (Case const& route : cases)
     {
         std::string const label = std::string(route.from.name) + " -> " + route.to.name;
-        std::uint32_t const from = find(graph, route.from);
-        std::uint32_t const to = find(graph, route.to);
-        if (!check(from != TravelGraph::NO_NODE && to != TravelGraph::NO_NODE && find(open, route.from) == from &&
-                       find(open, route.to) == to,
+        std::uint32_t const from = find(route.from);
+        std::uint32_t const to = find(route.to);
+        if (!check(from != TravelGraph::NO_NODE && to != TravelGraph::NO_NODE &&
+                       graph.GetNode(from).id == open.GetNode(from).id && graph.GetNode(to).id == open.GetNode(to).id,
                    label + ": places not found"))
             continue;
         TravelRoute::Result const without = RouteAt60(open, from, to);
