@@ -1713,6 +1713,8 @@ void ShiftRow(Player* bot, Store const& store, FightShiftRules::Lead const& lead
     alternatives.Add({"enemies", static_cast<float>(lead.enemyCount)});
     alternatives.Add({"shift", static_cast<float>(store.shift->state.shifts)});
     alternatives.Add({"guid", static_cast<float>(cause.GetCounter())});
+    if (lead.heldBy != FightShiftRules::Held::None)
+        alternatives.Add({FightShiftRules::Word(lead.heldBy), static_cast<float>(lead.heldMs) / 1000.0f});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Shift, "lead", FightShiftRules::Word(lead.pass),
                        FightShiftRules::Apart(lead.from, lead.at), alternatives, cause.GetEntry());
 }
@@ -2422,14 +2424,41 @@ void KeepChosenMark(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules
     own->wanted = true;
 }
 
+// The alternatives of `back clear` (awareness-8 BA10): the creature the walk went round last, `edge` from the rest of
+// the route to its circle (none left: it gives no circle now), the bot's and its pet's yards to it, whom it fights
+WorldLogFormat::Alternatives ClearedOf(Player* bot, Store const& store, WayStore const& way,
+                                       WayRoundRules::Input const& in)
+{
+    WorldLogFormat::Alternatives alternatives;
+    ObjectGuid const guid(store.walkCreature);
+    if (!guid)
+        return alternatives;
+    alternatives.Add({"guid", static_cast<float>(guid.GetCounter())});
+    for (std::size_t c = 0; c < way.circleCount; ++c)
+        if (way.circles[c].id == store.walkCreature)
+            alternatives.Add({"edge", std::min(WayRoundRules::LeastEdge(in, way.circles[c]), 999.0f)});
+    Creature const* const creature = ObjectAccessor::GetCreature(*bot, guid);
+    if (!creature)
+        return alternatives;
+    alternatives.Add({"yards", creature->GetExactDist2d(bot)});
+    Unit const* const pet = bot->GetPet();
+    if (pet)
+        alternatives.Add({"pet", creature->GetExactDist2d(pet)});
+    if (Unit const* const victim = creature->GetVictim())
+        alternatives.Add({"fights", victim == bot ? 1.0f : victim == pet ? 2.0f : 3.0f});
+    return alternatives;
+}
+
 // The walk source withdraws (AS18b, AS18c): a `back` row with its cause and the time it steered; false when the list
 // emptied and the layer handed the bot back
-bool Withdraw(PlayerbotAI* botAI, Player* bot, Store& store, char const* why, std::uint32_t now)
+bool Withdraw(PlayerbotAI* botAI, Player* bot, Store& store, char const* why, std::uint32_t now,
+              WorldLogFormat::Alternatives const& alternatives = {})
 {
     SteeringRules::Clear(store.list, SourceValue(Source::Walk));
     store.hold = SteeringRules::WalkHold::None;
     store.walkWord = nullptr;
-    WalkRow(bot, store, "back", why, static_cast<float>(getMSTimeDiff(store.walkBeginMs, now)), 0);
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Walk, "back", why,
+                       static_cast<float>(getMSTimeDiff(store.walkBeginMs, now)), alternatives, 0);
     store.threatLed = false;
     if (SteeringRules::Active(store.list))
         return true;
@@ -3073,12 +3102,17 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
         for (std::size_t c = 0; c < way.circleCount; ++c)
             way.edges[c] = {way.circles[c].id, way.state.found.leastEdge[c]};
     }
+    WorldLogFormat::Alternatives cleared;
     if (!way.state.on)
+    {
+        if (held && out.answer == Answer::Nothing && out.why == WalkChoiceRules::Why::Clear)
+            cleared = ClearedOf(bot, store, way, in.way);
         FreeWay(way);
+    }
     bool const waits = out.answer == Answer::Wait || out.answer == Answer::GiveUp;
     if (!waits && out.answer != Answer::Round && out.answer != Answer::RunPast &&
         (out.answer != Answer::Fight || in.busy != WalkChoiceRules::Busy::No))
-        return !held || Withdraw(botAI, bot, store, WalkChoiceRules::WordOf(out.why), now);
+        return !held || Withdraw(botAI, bot, store, WalkChoiceRules::WordOf(out.why), now, cleared);
     // The next step has the answer without the players; what the walk source held till now lasts until then
     if (out.straight && waits)
         return true;
@@ -5477,7 +5511,10 @@ void KeepShift(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
     f.speed = me.speed;
     f.petYards = me.petYards;
     if (FightShiftRules::Idle(f, state))
+    {
+        FightShiftRules::NoteHeld(state, FightShiftRules::IdleHeld(f, state), now);
         return;
+    }
     if (!filled)
     {
         FillNear(botAI, bot, store, ROW_SHIFT_NEAR);
@@ -6954,7 +6991,7 @@ void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info)
         store->stand->castWantedMs = FightStandRules::Stamp(now);
         store->stand->castLengthMs = CastLength(botAI->GetBot(), info);
     }
-    if (store->stand && (store->stand->holds || store->stand->castsUntilMs))
+    if ((store->stand && (store->stand->holds || store->stand->castsUntilMs)) || LeadDue(botAI, info))
         return;
     if (SteeringRules::Active(store->list) &&
         FightPlaceRules::StepGoesFirst(store->fightCastWait, store->last.decision.move, store->memory.broken,
@@ -6964,6 +7001,14 @@ void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info)
     store->fightRefusedMs = now;
     store->due = true;
     botAI->AddWork(BotWork::Steer);
+}
+
+bool LeadDue(PlayerbotAI* botAI, SpellInfo const* info)
+{
+    Store const* const store = botAI ? botAI->steering.get() : nullptr;
+    return store && store->fightArmed && store->shift && store->fightRole != FightPlaceRules::Role::Ranged &&
+           store->fightRole != FightPlaceRules::Role::Healer && !info->IsPositive() &&
+           FightShiftRules::LeadDue(store->shift->state, getMSTime());
 }
 
 bool StepsBetweenCasts(PlayerbotAI* botAI)

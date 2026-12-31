@@ -430,6 +430,9 @@ bool StepsBetweenCasts(PlayerbotAI* botAI);
 // CF.122: the bot walks to a melee reach it stands beyond: the cast gate refuses a spell a move breaks as while it
 // moves. One bit
 bool FightWalkFirst(PlayerbotAI* botAI);
+// Awareness-8 BA10: a lead of the fight is due (FightShiftRules::LeadDue) and the bot fights hand to hand: the cast
+// gate refuses a spell on an enemy that a move breaks. O(1)
+bool LeadDue(PlayerbotAI* botAI, SpellInfo const* info);
 // FP5's hold predicate for a spell (FightHold, CastingNow and the cast gate share it): a cast of `castMs` that a move
 // breaks, or a channel that a move breaks
 bool MoveBreaks(SpellInfo const* info, std::int32_t castMs);

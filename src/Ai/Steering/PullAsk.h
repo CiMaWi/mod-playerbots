@@ -23,6 +23,18 @@ namespace Steering
 {
 struct Store;
 
+// What kept a melee bot at its place from its shot
+enum class ShotHeld : std::uint8_t
+{
+    None,
+    Weapon,  // nothing to shoot with, or the creature is gone
+    Moves,
+    Casts,
+    Refused,  // the check before the cast
+    Failed,   // the cast itself
+    Attacks   // it has the creature as its victim already
+};
+
 // The pull's side of a store (Store::pull): made at the first call, freed with its floor 10 s after the last one
 struct PullStore
 {
@@ -32,8 +44,11 @@ struct PullStore
     PullRules::Plan plan;                         // the last one found, with its way, and of whom and when
     std::uint64_t planId = 0;
     std::uint32_t planMs = 0;
-    PullActRules::State act;   // the pull that is carried out
-    std::uint32_t shotMs = 0;  // when a melee bot shot at its creature last, 0: never
+    PullActRules::State act;             // the pull that is carried out
+    std::uint32_t shotMs = 0;            // when a melee bot shot at its creature last, 0: never
+    std::uint8_t shots = 0;              // its shots in this pull
+    ShotHeld shotHeld = ShotHeld::None;  // what held the last try to shoot back, and since when (`target pull_end`)
+    std::uint32_t shotHeldMs = 0;
 };
 
 // Adds the pull to a judgement that left the creature as `many`: found, still asked for (Unknown, `asks`), or none.
