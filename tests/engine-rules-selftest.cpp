@@ -583,6 +583,127 @@ void TestBeside()
     }
 }
 
+// awareness-8 BA3: a melee bot shot from ground it may not enter fights another attacker in reach, else goes out of the
+// shooter's sight, else leaves; the shooter set aside is fought once nobody else is
+void TestShot()
+{
+    auto const shot = [](std::vector<Attacker> others)
+    {
+        Attacker shooter = Striker(Refusal::None, 25.0f);
+        shooter.measured = true;
+        others.push_back(shooter);
+        Facts facts = Attacked(std::move(others));
+        facts.engineInCombat = facts.victim = facts.victimCreature = facts.victimFought = true;
+        facts.wayClosed = facts.melee = facts.victimShoots = true;
+        facts.victimStillMs = 4000;
+        return facts;
+    };
+    auto const ask = [](Facts const& facts)
+    {
+        Memory memory;
+        return Next(facts, memory, 100 * SEC);
+    };
+    Attacker near = Striker(Refusal::None, 2.0f);
+    near.inReach = true;
+    Attacker const far = Striker(Refusal::None, 20.0f);
+
+    // The three states
+    Decision d = ask(shot({far, near}));
+    Check(d.act == Act::Switch && d.unit == 1 && d.row && std::string(Choice(d)) == "switch",
+          "shot: another attacker in reach is fought");
+    Facts corner = shot({far});
+    corner.shelter = true;
+    d = ask(corner);
+    Check(d.act == Act::Hide && d.unit == VICTIM && d.row && std::string(Choice(d)) == "hide",
+          "shot: with a corner near, out of the shooter's sight");
+    corner.attackers.push_back(near);
+    Check(ask(corner).act == Act::Switch, "shot: another in reach goes before the corner");
+    d = ask(shot({far}));
+    Check(d.act == Act::Leave && d.unit == VICTIM && d.row && std::string(Choice(d)) == "leave",
+          "shot: with neither it leaves");
+    Facts noWay = shot({});
+    noWay.wayClosed = false;
+    noWay.noWayMs = NO_WAY_MS;
+    Check(ask(noWay).act == Act::Leave, "shot: the approach finds no way, it leaves");
+
+    // One in reach it may not fight is no other
+    for (Refusal const refusal : {Refusal::Cc, Refusal::Tapped, Refusal::Dropped})
+    {
+        Attacker refused = near;
+        refused.refusal = refusal;
+        Check(ask(shot({refused})).act == Act::Leave, std::string("shot: in reach but refused: ") + Word(refusal));
+    }
+
+    // Whom the rule does not name
+    auto const quietly = [&](auto change, char const* what)
+    {
+        Facts facts = shot({near});
+        change(facts);
+        Check(ask(facts).act == Act::Nothing, std::string("shot: not ") + what);
+    };
+    quietly([](Facts& f) { f.wayClosed = false; }, "with an open way");
+    quietly([](Facts& f) { f.melee = false; }, "a ranged bot");
+    quietly([](Facts& f) { f.victimShoots = false; }, "before a melee creature");
+    quietly([](Facts& f) { f.victimCreature = false; }, "before a player");
+    quietly([](Facts& f) { f.pulls = true; }, "under a pull");
+    quietly([](Facts& f) { f.cast.state = CastState::Preparing; }, "in a cast");
+    quietly([](Facts& f) { f.instanced = true; }, "in an instance");
+    quietly([](Facts& f) { f.held = Held::Leaving; }, "in a flight");
+    quietly([](Facts& f) { f.victimFell = true; }, "while the shooter's health falls");
+    Facts stale = shot({});
+    stale.victimFell = true;
+    stale.victimStillMs = SHOT_STILL_MS;
+    Check(ask(stale).act == Act::Leave, "shot: its health fell 5 s ago, it leaves");
+
+    // A leave that starts no walk is tried again, and holds the 30 s of step 6 not up; a bot told not to leave says so
+    {
+        Memory memory;
+        Facts facts = shot({});
+        int leaves = 0;
+        for (std::uint64_t now = 0; now < 2 * TAKE_RETRY_MS; now += SEC)
+            leaves += Next(facts, memory, now).act == Act::Leave;
+        Check(leaves == 2, "shot: a leave that starts no walk, again after 10 s");
+        facts.victimStillMs = VICTIM_MS;
+        Check(Next(facts, memory, 2 * TAKE_RETRY_MS - SEC).act == Act::Drop,
+              "shot: between the leaves, let go at 30 s");
+        facts = shot({});
+        facts.noRetreat = true;
+        memory = Memory{};
+        d = Next(facts, memory, 0);
+        Check(d.act == Act::Nothing && d.row && d.leave, "shot: it may not leave, the row only");
+    }
+
+    // Set aside for the other one: refused while that lives, fought again at the next ask after it, wherever it stands,
+    // and left when its way is still closed. Never passed over for good, nor left for the mark alone
+    {
+        DropMarks marks;
+        Memory memory;
+        std::uint64_t const shooter = 7;
+        std::uint64_t now = 100 * SEC;
+        Check(Next(shot({near}), memory, now).act == Act::Switch, "aside: the other one first");
+        marks.SetAside(shooter, now);
+        Check(marks.Holds(shooter, now) && marks.Aside(shooter, now), "aside: no pick takes it");
+        Attacker set = Striker(Refusal::Dropped, 25.0f);
+        set.aside = true;
+        Facts facts = Attacked({near, set});
+        facts.attackers[0].measured = true;
+        facts.engineInCombat = facts.victim = facts.victimCreature = facts.victimFell = facts.victimFought = true;
+        facts.melee = true;
+        for (int i = 0; i < 20; ++i)
+            Check(Next(facts, memory, now += SEC).act == Act::Nothing, "aside: the other fight goes on");
+        facts = Attacked({set});
+        d = Next(facts, memory, now += SEC);
+        Check(d.act == Act::Again && d.unit == 0 && d.row, "aside: alone, it is fought again at once");
+        marks.End(shooter);
+        Check(!marks.Holds(shooter, now) && !marks.LiftedMs(shooter, now), "aside: its mark is gone");
+        Check(Next(shot({}), memory, now += 4 * SEC).act == Act::Leave, "aside: its way still closed, it leaves");
+        marks.SetAside(shooter, now);
+        marks.Add(shooter, now + SEC);
+        Check(marks.Holds(shooter, now + SEC) && !marks.Aside(shooter, now + SEC), "aside: a drop after it is a drop");
+        Check(!marks.Aside(shooter, now + DROP_MARK_MS + SEC), "aside: the mark ends");
+    }
+}
+
 // The rule's mutants: each has to fail a check of its own
 void Mutants()
 {
@@ -590,7 +711,10 @@ void Mutants()
          {std::pair{Mutant::OtherNotAsked, "OtherNotAsked"}, std::pair{Mutant::ItselfAsOther, "ItselfAsOther"},
           std::pair{Mutant::GapNotAsked, "GapNotAsked"}, std::pair{Mutant::BesideOff, "BesideOff"},
           std::pair{Mutant::YardsNotAsked, "YardsNotAsked"}, std::pair{Mutant::HeightNotAsked, "HeightNotAsked"},
-          std::pair{Mutant::StrikeNotAsked, "StrikeNotAsked"}, std::pair{Mutant::LiftNotKept, "LiftNotKept"}})
+          std::pair{Mutant::StrikeNotAsked, "StrikeNotAsked"}, std::pair{Mutant::LiftNotKept, "LiftNotKept"},
+          std::pair{Mutant::ShotOff, "ShotOff"}, std::pair{Mutant::ReachNotAsked, "ReachNotAsked"},
+          std::pair{Mutant::ShelterNotAsked, "ShelterNotAsked"}, std::pair{Mutant::HurtNotAsked, "HurtNotAsked"},
+          std::pair{Mutant::AsideAsDropped, "AsideAsDropped"}})
     {
         std::uint64_t const before = failed;
         std::uint64_t const asked = checks;
@@ -599,6 +723,7 @@ void Mutants()
         TestNoWay();
         TestRested();
         TestBeside();
+        TestShot();
         quiet = false;
         mutant = Mutant::None;
         bool const caught = failed > before;
@@ -2072,6 +2197,7 @@ int main()
     TestNoWay();
     TestRested();
     TestBeside();
+    TestShot();
     Mutants();
     TestAskNow();
     ControlCases();

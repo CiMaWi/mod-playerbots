@@ -23,14 +23,19 @@ namespace EngineRules
 enum class Mutant
 {
     None,
-    OtherNotAsked,   // a creature without a way is let go also when no other attacker can be fought
-    ItselfAsOther,   // ... when the only fightable attacker is that creature
-    GapNotAsked,     // the measured unit outlives a rest
-    BesideOff,       // the rule before awareness-8 BA9: hidden and let go last wherever the creature stands
-    YardsNotAsked,   // ... pass at any distance
-    HeightNotAsked,  // ... on any floor
-    StrikeNotAsked,  // ... also of a creature that cannot reach its victim
-    LiftNotKept      // a creature let go a second time waits a whole time again
+    OtherNotAsked,    // a creature without a way is let go also when no other attacker can be fought
+    ItselfAsOther,    // ... when the only fightable attacker is that creature
+    GapNotAsked,      // the measured unit outlives a rest
+    BesideOff,        // the rule before awareness-8 BA9: hidden and let go last wherever the creature stands
+    YardsNotAsked,    // ... pass at any distance
+    HeightNotAsked,   // ... on any floor
+    StrikeNotAsked,   // ... also of a creature that cannot reach its victim
+    LiftNotKept,      // a creature let go a second time waits a whole time again
+    ShotOff,          // the rule before awareness-8 BA3: a melee bot stands before the closed way to a shooter
+    ReachNotAsked,    // ... fights an attacker that neither stands in its reach nor comes to it
+    ShelterNotAsked,  // ... leaves though a place out of the shooter's sight is near
+    HurtNotAsked,     // ... leaves a shooter whose health falls
+    AsideAsDropped    // a shooter set aside is refused for good, as one let go
 };
 inline Mutant mutant = Mutant::None;
 #endif
@@ -50,6 +55,7 @@ constexpr std::uint32_t STUCK_CAST_MS = 1000;       // a cast preparing with no 
 constexpr std::uint32_t NONCOMBAT_GRACE_MS = 2000;  // a non-combat cast with this little left ends by itself
 constexpr std::uint32_t TAKE_RETRY_MS = 10000;      // a leave that started no walk is taken again after this
 constexpr std::uint64_t STALL_MS = 300000;          // the flag on this long with the engine out of combat: a stall row
+constexpr std::uint32_t SHOT_STILL_MS = 5000;       // a shooter whose health fell within this is being fought (BA3)
 constexpr float BESIDE_YARDS = 12.0f;               // an attacker this near, hidden or let go, is fought (BA9)
 constexpr float BESIDE_HEIGHT_YARDS = 4.0f;         // ... on the bot's floor: no more above or below it than this
 constexpr float UNREACHED_MOVED_YARDS = 10.0f;      // an unreached mark sleeps once either has moved farther (KE2e)
@@ -220,6 +226,20 @@ public:
         Put({guid, nowMs + lastMs, false, {}, {}}, nowMs);
     }
 
+    // guid, a shooter whose way is closed, set aside at nowMs (awareness-8 BA3): a mark as a drop's, which the rule
+    // ends once the bot can fight no other attacker
+    void SetAside(std::uint64_t guid, std::uint64_t nowMs)
+    {
+        Put({guid, nowMs + DROP_MARK_MS, false, {}, {}, false, std::nullopt, true}, nowMs);
+    }
+
+    // Whether the unit's running mark set it aside
+    bool Aside(std::uint64_t guid, std::uint64_t nowMs) const
+    {
+        Mark const* mark = Find(guid);
+        return mark && mark->aside && !mark->lifted && nowMs < mark->endMs;
+    }
+
     // guid left as out of reach at nowMs, it and the bot standing at these places. Marked anew while its mark runs, the
     // earlier places count too: the engine leaves it where the bot stood, the core's clock ends the fight in the flight
     void AddUnreached(std::uint64_t guid, std::uint64_t nowMs, Places const& places)
@@ -294,6 +314,7 @@ private:
         Places before;        // those of the mark this one replaced while it ran, else the same as places
         bool lifted = false;  // it refuses nothing now (Lift)
         std::optional<std::uint64_t> liftedMs = std::nullopt;  // kept by the mark that replaces it while it runs
+        bool aside = false;                                    // SetAside's
     };
 
     Mark const* Find(std::uint64_t guid) const
@@ -411,6 +432,8 @@ struct Attacker
     bool strikes = false;   // it reaches its victim (its reach mark does not name it)
     bool noWay = false;     // step 6's unit, and the approach has found no way to it for NO_WAY_MS
     std::optional<std::uint64_t> sinceLiftMs = std::nullopt;  // since its mark was lifted, none if it never was
+    bool inReach = false;  // in the bot's melee range, or a melee attacker on its way there; read for ShotFromClosed
+    bool aside = false;    // Dropped, by DropMarks::SetAside
 };
 
 // Beside the bot: near and on its floor (awareness-8 BA.5)
@@ -442,7 +465,20 @@ inline bool FoughtBeside(Attacker const& attacker)
            !attacker.noWay && Beside(attacker) && !spent;
 }
 
-inline bool IsPassing(Attacker const& attacker) { return IsPassing(attacker.refusal) || FoughtBeside(attacker); }
+// A shooter set aside waits only while the bot can fight another attacker, wherever it stands (awareness-8 BA3)
+inline bool SetAside(Attacker const& attacker)
+{
+#ifdef ENGINE_RULES_MUTANTS
+    if (mutant == Mutant::AsideAsDropped)
+        return false;
+#endif
+    return attacker.refusal == Refusal::Dropped && attacker.aside;
+}
+
+inline bool IsPassing(Attacker const& attacker)
+{
+    return IsPassing(attacker.refusal) || FoughtBeside(attacker) || SetAside(attacker);
+}
 
 inline bool IsLasting(Attacker const& attacker) { return attacker.refusal != Refusal::None && !IsPassing(attacker); }
 
@@ -487,6 +523,9 @@ struct Facts
     std::uint32_t noWayMs = 0;        // the approach has found no way to the unit for this long (NoWayMs)
     bool walkBlocked = false;         // no way leads to it round a creature, and its walk's owner waits to hear so
     bool stealthed = false;
+    bool melee = false;         // the bot fights in melee; read before a closed way alone
+    bool victimShoots = false;  // the measured creature strikes the bot, and from a range
+    bool shelter = false;       // a place it does not see is near (awareness-8 BA3b)
 };
 
 // The approach's answers for one creature: no way, from the first to the last of a row (awareness-8 BA.10). Any other
@@ -527,7 +566,8 @@ enum class Step : std::uint8_t
     Held,           // 3
     Enter,          // 4
     NoneFightable,  // 5: wait, step up, fight again or leave
-    Drop            // 6
+    Drop,           // 6
+    Shot            // before 6's 30 s: a shooter behind closed ground (ShotFromClosed)
 };
 
 enum class Act : std::uint8_t
@@ -537,8 +577,10 @@ enum class Act : std::uint8_t
     Enter,      // attack the unit through the attack action; its row only when the attack takes
     Leave,      // the flight with cause unfightable
     StepUp,     // attack the hidden unit all the same: the combat engine's approach walks into its sight (BA9)
-    Again,      // lift the unit's mark, then attack it (BA9)
-    Drop        // mark the victim (DropMarks), then drop it
+    Again,      // lift the unit's mark, or end it if it was set aside, then attack it (BA9, BA3)
+    Drop,       // mark the victim (DropMarks), then drop it
+    Switch,     // attack the unit in the victim's place and set the victim aside (BA3)
+    Hide        // go where the victim does not see the bot, and let it come (BA3b)
 };
 
 constexpr int NO_UNIT = -1;
@@ -576,6 +618,8 @@ constexpr char const* Choice(Decision const& decision)
             return decision.act == Act::StepUp ? "step_up" : decision.act == Act::Again ? "again" : "wait";
         case Step::Drop:
             return "drop";
+        case Step::Shot:
+            return decision.act == Act::Switch ? "switch" : decision.act == Act::Hide ? "hide" : "leave";
         default:
             return "none";
     }
@@ -637,15 +681,18 @@ inline bool FightInProgress(Facts const& facts)
 }
 
 // What step 5 does about the attackers beside the bot while every refusal passes (BA9): the one let go is fought again,
-// once in the time of its mark; a hidden one is attacked, unless the bot already steps up to one. Not in a cast, a pull
-// or a fight in progress
+// once in the time of its mark, one set aside whenever it comes to that; a hidden one is attacked, unless the bot
+// already steps up to one. Not in a cast, a pull or a fight in progress
 inline Act ActBeside(Facts const& facts, int& unit)
 {
     if (facts.cast.state != CastState::None || facts.pulls || FightInProgress(facts))
         return Act::Nothing;
-    int const again =
-        Nearest(facts, [](Attacker const& attacker)
-                { return attacker.refusal == Refusal::Dropped && !attacker.sinceLiftMs && FoughtBeside(attacker); });
+    int const again = Nearest(facts,
+                              [](Attacker const& attacker)
+                              {
+                                  return SetAside(attacker) || (attacker.refusal == Refusal::Dropped &&
+                                                                !attacker.sinceLiftMs && FoughtBeside(attacker));
+                              });
     if (again != NO_UNIT)
     {
         unit = again;
@@ -737,6 +784,57 @@ inline bool ChosenOutOfWay(Facts const& facts)
            ((facts.walkBlocked && !facts.flag) ||
             (!facts.victimFought && facts.wayClosed && facts.victimStillMs >= BEGIN_MS) ||
             (facts.noWayMs >= NO_WAY_MS && (!facts.victimFought || OtherFightable(facts))));
+}
+
+// Whether step 6's unit shoots a melee bot from where the bot does not get to it (awareness-8 BA3): it stands on its
+// way without a step nearer, or the approach finds none. Not while its health falls: a mate or a throw fights it
+inline bool ShotFromClosed(Facts const& facts)
+{
+    bool hurt = facts.victimFell && facts.victimStillMs < SHOT_STILL_MS;
+#ifdef ENGINE_RULES_MUTANTS
+    if (mutant == Mutant::ShotOff)
+        return false;
+    hurt = hurt && mutant != Mutant::HurtNotAsked;
+#endif
+    return facts.engineInCombat && facts.victim && facts.victimCreature && facts.victimShoots && facts.melee &&
+           (facts.wayClosed || facts.noWayMs >= NO_WAY_MS) && !hurt && !facts.pulls &&
+           facts.cast.state == CastState::None;
+}
+
+// What the bot does about it: another attacker in reach is fought; else it goes where the shooter does not see it; else
+// it leaves. A leave that started no walk is taken again after TAKE_RETRY_MS, and nothing holds step 6 until then
+inline bool AnswerShot(Facts const& facts, Memory& memory, std::uint64_t nowMs, Decision& decision)
+{
+    int const other = Nearest(facts,
+                              [](Attacker const& attacker)
+                              {
+                                  bool inReach = attacker.inReach;
+#ifdef ENGINE_RULES_MUTANTS
+                                  inReach = inReach || mutant == Mutant::ReachNotAsked;
+#endif
+                                  return !attacker.measured && inReach && IsFightable(attacker);
+                              });
+    bool shelter = facts.shelter;
+#ifdef ENGINE_RULES_MUTANTS
+    shelter = shelter && mutant != Mutant::ShelterNotAsked;
+#endif
+    if (other == NO_UNIT && !shelter && nowMs < memory.nextTakeMs)
+        return false;
+    decision.step = Step::Shot;
+    decision.row = true;
+    decision.unit = other != NO_UNIT ? other : VICTIM;
+    decision.valueMs = facts.victimStillMs;
+    if (other != NO_UNIT)
+        decision.act = Act::Switch;
+    else if (shelter)
+        decision.act = Act::Hide;
+    else
+    {
+        decision.leave = true;
+        decision.act = facts.noRetreat ? Act::Nothing : Act::Leave;
+        memory.nextTakeMs = nowMs + TAKE_RETRY_MS;
+    }
+    return true;
 }
 
 // Step 5's leave condition, in one place: a lasting refusal among the attackers from T + UNFIGHTABLE_MS, whatever
@@ -890,8 +988,10 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
     }
 
     // Step 6: a measured creature whose health has not fallen for VICTIM_MS (I3), or one whose way is closed
-    // (ChosenOutOfWay); the act marks it (I5)
+    // (ChosenOutOfWay); the act marks it (I5). Before the 30 s: one that shoots the bot from closed ground
     bool const outOfWay = ChosenOutOfWay(facts);
+    if (!outOfWay && ShotFromClosed(facts) && AnswerShot(facts, memory, nowMs, decision))
+        return decision;
     if (outOfWay || (facts.victim && facts.victimCreature && facts.victimStillMs >= VICTIM_MS))
     {
         decision.wayClosed = outOfWay;

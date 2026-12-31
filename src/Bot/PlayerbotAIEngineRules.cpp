@@ -207,8 +207,11 @@ void PlayerbotAI::AskEngineRules()
         attacker.height = creature->GetPositionZ() - bot->GetPositionZ();
         attacker.strikes = reachesVictim;
         if (refusal == EngineRules::Refusal::Dropped)
+        {
             if (std::optional<std::uint64_t> const lifted = engineDropMarks.LiftedMs(guid.GetRawValue(), gameMs))
                 attacker.sinceLiftMs = gameMs - *lifted;
+            attacker.aside = engineDropMarks.Aside(guid.GetRawValue(), gameMs);
+        }
         facts.attackers.push_back(attacker);
         units.push_back(creature);
     }
@@ -286,6 +289,16 @@ void PlayerbotAI::AskEngineRules()
         }
         facts.walkBlocked = Steering::AttackBlocked(this, victim->GetGUID().GetRawValue());
         facts.stealthed = bot->HasStealthAura();
+        // awareness-8 BA3: who shoots the bot, and who fights it in melee, is asked only before a closed way
+        facts.melee =
+            facts.victimCreature && (facts.wayClosed || facts.noWayMs >= EngineRules::NO_WAY_MS) && IsMelee(bot);
+        if (facts.melee)
+        {
+            facts.victimShoots = victim->GetVictim() == bot && Awareness::CastingOf(victim->ToCreature()).casts;
+            for (std::size_t i = 0; facts.victimShoots && i < units.size(); ++i)
+                facts.attackers[i].inReach = bot->IsWithinMeleeRange(units[i]) ||
+                                             (facts.attackers[i].strikes && !Awareness::CastingOf(units[i]).casts);
+        }
     }
     chosenNotBegun = EngineRules::ChosenNotBegun(facts) ? victim->GetGUID() : ObjectGuid::Empty;
 
@@ -325,15 +338,33 @@ void PlayerbotAI::AskEngineRules()
             // Remembered first (KE2e), so no pick chooses it again while neither moves
             if (unit && decision.refusal == EngineRules::Refusal::Unreachable)
                 CombatTarget::LeaveUnreached(this, unit, "leave");
-            Awareness::TakeFlight(this, Awareness::FlightCause::Unfightable);
+            took = Awareness::TakeFlight(this, Awareness::FlightCause::Unfightable);
+            // One that follows the bot onto open ground is fought there: its mark ends when it alone attacks
+            if (took && decision.step == EngineRules::Step::Shot)
+                engineDropMarks.SetAside(victim->GetGUID().GetRawValue(), gameMs);
             break;
+        case EngineRules::Act::Switch:
+        {
+            // A refusal of the attack action writes no row; the next ask tries again
+            AttackAction attack(this, "attack");
+            took = attack.EnterFight(unit);
+            row = row && took;
+            if (took)
+                engineDropMarks.SetAside(victim->GetGUID().GetRawValue(), gameMs);
+            break;
+        }
         case EngineRules::Act::Again:
         case EngineRules::Act::StepUp:
         {
             // awareness-8 BA9: the attack takes the unit though a corner hides it; the approach then walks into its
             // sight. A refusal is tried again at the next ask
             if (decision.act == EngineRules::Act::Again)
-                engineDropMarks.Lift(unit->GetGUID().GetRawValue(), gameMs);
+            {
+                if (facts.attackers[decision.unit].aside)
+                    engineDropMarks.End(unit->GetGUID().GetRawValue());
+                else
+                    engineDropMarks.Lift(unit->GetGUID().GetRawValue(), gameMs);
+            }
             AttackAction attack(this, "attack");
             took = attack.StepUp(unit);
             break;
@@ -390,6 +421,14 @@ void PlayerbotAI::AskEngineRules()
                                                                                         : 3.0f});
                 if (facts.noWayMs)
                     alternatives.Add({"no_way", static_cast<float>(facts.noWayMs) / 1000.0f});
+                break;
+            case EngineRules::Step::Shot:
+                reason = "shot";
+                alternatives.Add({"shooter", static_cast<float>(victim->GetEntry())});
+                alternatives.Add({"dist", bot->GetDistance(victim)});
+                alternatives.Add({"dz", bot->GetPositionZ() - victim->GetPositionZ()});
+                alternatives.Add({"no_way", static_cast<float>(facts.noWayMs) / 1000.0f});
+                alternatives.Add({"took", took ? 1.0f : 0.0f});
                 break;
             case EngineRules::Step::NoneFightable:
                 // where the bot stands against the attacker it waits on or leaves (CF.113, CF13g's stall trace)
