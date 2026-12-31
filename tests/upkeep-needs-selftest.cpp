@@ -3426,6 +3426,22 @@ void GroupProvisions(UpkeepIndex const& index)
     Check(ask(0).empty(), "both refused and the bags still full: nothing is asked again");
     Check(ask(1).size() == 2, "a slot free: both are asked again");
 
+    // economy-3 EF12: the errand's vendor visit reads the same record, over lines of needs made before the refusal
+    Snapshot priest = Bot(index, CLASS_PRIEST, 20, 100 * GOLD, 20);
+    priest.stock.clear();
+    NeedList const priestNeeds = ComputeNeeds(priest, index, Rates(20));
+    refuse(*LineOf(ask(0), UpkeepStock::Water));
+    auto const atInn = [&](std::uint32_t freeSlots)
+    {
+        std::vector<ShopLine> lines = PlanShopping(priestNeeds, index, priest, VENDOR_INN);
+        DropRefused(lines, BankMail::RefusedKinds(shop, freeSlots, noFit));
+        return lines;
+    };
+    std::vector<ShopLine> const refused = atInn(0);
+    Check(!Line(refused, UpkeepStock::Water) && Line(refused, UpkeepStock::Food),
+          "water refused: the errand's vendor visit asks for food, not for water");
+    Check(Line(atInn(1), UpkeepStock::Water), "a slot free: the errand's vendor visit asks for water again");
+
     std::vector<ProvisionLine> const poor =
         PlanProvisions(bot(CLASS_PRIEST, 20, true, 30 * 200 + 50, 0, 0), food, water);
     show("priest 20 grouped, empty bags, 60.50 silver", poor);

@@ -2694,6 +2694,13 @@ inline std::vector<ShopLine> PlanShopping(NeedList const& list, UpkeepIndex cons
     return lines;
 }
 
+// A vendor visit does not ask for a kind the full bags refused (BankMail::RefusedNow). The visit's needs can be older
+// than the refusal, so the lines are filtered when the vendor is read
+inline void DropRefused(std::vector<ShopLine>& lines, Planner::StockMask refused)
+{
+    std::erase_if(lines, [refused](ShopLine const& line) { return (refused & Planner::StockBit(line.kind)) != 0; });
+}
+
 // The world log's word for a stock kind (upkeep decision rows)
 inline char const* ShopWord(UpkeepStock kind)
 {

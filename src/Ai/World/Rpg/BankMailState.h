@@ -345,6 +345,10 @@ inline bool VisitRuns(BotBankMail const& state) { return state.visit.phase != Vi
 // load brought (no query)
 void BuildBankKnowledge(PlayerbotAI* botAI);
 
+// The stock kinds (Planner::StockMask) the full bags still refuse, read from the live bags; a record a free slot or a
+// lot that fits has ended is dropped (RefusedKinds). The bot's own map thread or the world thread
+std::uint16_t RefusedNow(PlayerbotAI* botAI);
+
 // The visits ended since the server start, by kind and end (any thread)
 using VisitEndCounters = std::array<std::atomic<uint32>, VISIT_END_COUNT>;
 std::string DescribeVisitCounters(VisitKind kind, uint32 started, VisitEndCounters const& ended);

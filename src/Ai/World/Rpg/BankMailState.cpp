@@ -13,6 +13,7 @@
 #include "BankMailService.h"
 #include "BankRulesInput.h"
 #include "GameTime.h"
+#include "InventorySlots.h"
 #include "Item.h"
 #include "Mail.h"
 #include "ObjectMgr.h"
@@ -112,6 +113,17 @@ void RefreshMailKnowledge(Player* bot, MailKnowledge& mail)
     ReadMailUnits(bot, mail);
     mail.expectedCopper = AuctionCopperWaiting(bot, mail);
     mail.refreshedMs = std::max<uint32>(getMSTime(), 1);
+}
+
+std::uint16_t RefusedNow(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    return RefusedKinds(botAI->bankMail.unspent.shop, WorldTravel::FreeGeneralSlots(bot),
+                        [bot](uint32 item, uint32 units)
+                        {
+                            ItemPosCountVec room;
+                            return bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, room, item, units) == EQUIP_ERR_OK;
+                        });
 }
 
 void BuildBankKnowledge(PlayerbotAI* botAI)
