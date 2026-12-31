@@ -18,6 +18,17 @@
 // Pure rules: no bots, no server, so tests/engine-rules-selftest.cpp drives them.
 namespace EngineRules
 {
+#ifdef ENGINE_RULES_MUTANTS
+enum class Mutant
+{
+    None,
+    OtherNotAsked,  // a creature without a way is let go also when no other attacker can be fought
+    ItselfAsOther,  // ... when the only fightable attacker is that creature
+    GapNotAsked     // the measured unit outlives a rest
+};
+inline Mutant mutant = Mutant::None;
+#endif
+
 // Tuning values (CF.68)
 constexpr std::uint32_t ASK_MS = 1000;              // the regular ask while the core's flag or the engine is on
 constexpr std::uint32_t UNFIGHTABLE_MS = 5000;      // a lasting refusal among the attackers: leave after this
@@ -25,6 +36,9 @@ constexpr std::uint32_t UNFIGHTABLE_GAP_MS = 2000;  // attackers gone for less t
 constexpr std::uint32_t PASSING_MS = 60000;         // only passing refusals: leave after this all the same
 constexpr std::uint32_t VICTIM_MS = 30000;          // a victim whose health has not fallen this long is dropped
 constexpr std::uint32_t BEGIN_MS = 5000;            // a chosen fight not begun by then: walk up and strike (AX.4)
+constexpr std::uint32_t NO_WAY_MS = 2000;           // the approach finds no way to a creature this long: let go
+constexpr std::uint32_t NO_WAY_GAP_MS = 4000;       // an answer this long after the last begins that time again
+constexpr std::uint32_t REST_MS = 5000;             // no ask for longer than this ends the measured unit's fight
 constexpr std::uint64_t DROP_MARK_MS = 300000;      // a dropped unit is refused this long from its drop (CF.76)
 constexpr std::uint32_t STUCK_CAST_MS = 1000;       // a cast preparing with no time left this long is interrupted
 constexpr std::uint32_t NONCOMBAT_GRACE_MS = 2000;  // a non-combat cast with this little left ends by itself
@@ -361,6 +375,7 @@ struct Attacker
 {
     Refusal refusal = Refusal::None;  // Judge's result
     float distance = 0.0f;
+    bool measured = false;  // it is step 6's unit
 };
 
 // Step 6's unit (CF.101): the bot's victim; in combat without one, the engine's target if a creature (the core gives
@@ -398,11 +413,21 @@ struct Facts
     bool pulls = false;               // a pull is under way
     bool victimFought = false;        // the measured unit fights somebody, or its health fell since its pick
     bool wayClosed = false;           // the bot stands on its way to the unit's reach and gets no nearer
+    std::uint32_t noWayMs = 0;        // the approach has found no way to the unit for this long (NoWayMs)
     bool walkBlocked = false;         // no way leads to it round a creature, and its walk's owner waits to hear so
     bool stealthed = false;
 };
 
-// The bot's memory between asks; the rule alone writes it, but for victimFell
+// The approach's answers for one creature: no way, from the first to the last of a row (awareness-8 BA.10). Any other
+// answer for it ends the row; another creature, or a gap, begins a new one
+struct NoWayRow
+{
+    std::uint64_t unit = 0;  // 0 for none
+    std::uint32_t firstMs = 0;
+    std::uint32_t lastMs = 0;
+};
+
+// The bot's memory between asks; the rule alone writes it, but for victimFell and noWay
 struct Memory
 {
     bool unfightable = false;  // attackers, none fightable, since unfightableSinceMs (T)
@@ -419,6 +444,7 @@ struct Memory
     std::uint64_t stallSinceMs = 0;
     bool stallWritten = false;  // the stall row of this stretch
     bool victimFell = false;    // the measured unit's health fell since its pick (kept by the ask, for victimFought)
+    NoWayRow noWay;             // the approach's answers (NoteWay, PlayerbotAI::NoteWay)
 };
 
 enum class Step : std::uint8_t
@@ -453,7 +479,7 @@ struct Decision
     bool enter = false;               // step 2: the same ask enters the fight at the unit (KG.3)
     Refusal refusal = Refusal::None;  // the reason of a wait or a leave: the unit's refusal
     Held held = Held::None;           // the reason of a held row
-    bool wayClosed = false;           // the reason of a drop: no way to an unfought unit (else no progress)
+    bool wayClosed = false;           // the reason of a drop: no way to the unit (else no progress)
     int unit = NO_UNIT;               // index into Facts::attackers, or VICTIM
     std::uint64_t valueMs = 0;        // ms since T (wait, leave), ms left (casts), ms still (drop)
 };
@@ -498,6 +524,19 @@ inline bool AnyFightable(Facts const& facts)
     return Nearest(facts, [](Refusal refusal) { return refusal == Refusal::None; }) != NO_UNIT;
 }
 
+// An attacker the bot can fight in place of step 6's unit
+inline bool OtherFightable(Facts const& facts)
+{
+#ifdef ENGINE_RULES_MUTANTS
+    if (mutant == Mutant::OtherNotAsked)
+        return true;
+    if (mutant == Mutant::ItselfAsOther)
+        return AnyFightable(facts);
+#endif
+    return std::any_of(facts.attackers.begin(), facts.attackers.end(), [](Attacker const& attacker)
+                       { return !attacker.measured && attacker.refusal == Refusal::None; });
+}
+
 // A fight in progress (I4): the engine in combat and its victim's health fell within VICTIM_MS of its pick or last
 // fall. A victim that evades every attack is none (KD.1): its health cannot fall
 inline bool FightInProgress(Facts const& facts)
@@ -520,6 +559,37 @@ constexpr std::uint32_t StillSince(std::uint32_t sinceMs, std::uint32_t askedMs,
     return forAir ? sinceMs + (nowMs - askedMs) : sinceMs;
 }
 
+// Whether the measured unit's fight ended unseen: nobody asks out of combat (a death, a rest), so the time since the
+// last ask is none in which the fight got nowhere (awareness-8 BA.10). The same unit chosen again is a new pick
+inline bool Rested(std::uint32_t askedMs, std::uint32_t nowMs)
+{
+#ifdef ENGINE_RULES_MUTANTS
+    if (mutant == Mutant::GapNotAsked)
+        return false;
+#endif
+    return nowMs - askedMs > REST_MS;
+}
+
+// The approach's answer for the unit now
+constexpr void NoteWay(NoWayRow& row, std::uint64_t unit, bool noWay, std::uint32_t nowMs)
+{
+    if (!noWay)
+    {
+        if (row.unit == unit)
+            row = {};
+        return;
+    }
+    if (row.unit != unit || nowMs - row.lastMs > NO_WAY_GAP_MS)
+        row = {unit, nowMs, nowMs};
+    row.lastMs = nowMs;
+}
+
+// How long the approach has found no way to the unit
+constexpr std::uint32_t NoWayMs(NoWayRow const& row, std::uint64_t unit, std::uint32_t nowMs)
+{
+    return row.unit == unit && nowMs - row.lastMs <= NO_WAY_GAP_MS ? row.lastMs - row.firstMs : 0;
+}
+
 // Whether the rule is asked at this update: at a time set for it, each ASK_MS of a fight, and at once while the bot,
 // not in combat, is held at a walk given up on the way to its chosen creature: the hold lasts one turn of the AI
 // (SteeringRules::EndTurn), and ChosenOutOfWay reads it. In combat that rule lets the hold be. O(1), at every update
@@ -540,13 +610,15 @@ inline bool ChosenNotBegun(Facts const& facts)
 // A chosen creature nobody fights yet, whose way is still closed at BEGIN_MS (AX.4): it is let go, as no walk up can
 // begin that fight. One that fights somebody keeps step 6's VICTIM_MS. One whose walk was given up at another creature
 // (Steering::AttackBlocked) goes at once, but not in combat: the walk's owner hears nothing there, and it may be the
-// creature that strikes the bot
+// creature that strikes the bot. One the approach finds no way to goes after NO_WAY_MS (awareness-8 BA.10); if it
+// fights somebody, only when the bot can fight another attacker instead
 inline bool ChosenOutOfWay(Facts const& facts)
 {
     return facts.engineInCombat && facts.victim && facts.victimCreature && !facts.pulls &&
            facts.cast.state == CastState::None &&
            ((facts.walkBlocked && !facts.flag) ||
-            (!facts.victimFought && facts.wayClosed && facts.victimStillMs >= BEGIN_MS));
+            (!facts.victimFought && facts.wayClosed && facts.victimStillMs >= BEGIN_MS) ||
+            (facts.noWayMs >= NO_WAY_MS && (!facts.victimFought || OtherFightable(facts))));
 }
 
 // Step 5's leave condition, in one place: a lasting refusal among the attackers from T + UNFIGHTABLE_MS, whatever
@@ -690,8 +762,8 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
         return decision;
     }
 
-    // Step 6: a measured creature whose health has not fallen for VICTIM_MS (I3), or one not fought yet whose way is
-    // closed; the act marks it (I5)
+    // Step 6: a measured creature whose health has not fallen for VICTIM_MS (I3), or one whose way is closed
+    // (ChosenOutOfWay); the act marks it (I5)
     bool const outOfWay = ChosenOutOfWay(facts);
     if (outOfWay || (facts.victim && facts.victimCreature && facts.victimStillMs >= VICTIM_MS))
     {

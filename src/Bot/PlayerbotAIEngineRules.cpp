@@ -147,6 +147,11 @@ bool PlayerbotAI::ChosenNotBegun() const
     return !chosenNotBegun.IsEmpty() && currentState == BOT_STATE_COMBAT && !bot->IsInCombat();
 }
 
+void PlayerbotAI::NoteWay(ObjectGuid creature, bool noWay)
+{
+    EngineRules::NoteWay(engineMemory.noWay, creature.GetRawValue(), noWay, getMSTime());
+}
+
 void PlayerbotAI::AskEngineRules()
 {
     uint32 const nowMs = getMSTime();
@@ -156,12 +161,15 @@ void PlayerbotAI::AskEngineRules()
                              bot->IsInCombat(), Steering::AwaitedGiveUp(this) != 0))
         return;
     engineAskDue = false;
+    if (EngineRules::Rested(engineAskedMs, nowMs))
+        engineVictim.Clear();
     engineVictimFallMs =
         EngineRules::StillSince(engineVictimFallMs, engineAskedMs, nowMs, BotMotion::StoreOf(*this).breath.holding);
     engineAskedMs = nowMs;
     if (!bot->IsAlive())
     {
         engineMemory = EngineRules::Memory{};
+        engineVictim.Clear();
         chosenNotBegun.Clear();
         return;
     }
@@ -262,6 +270,9 @@ void PlayerbotAI::AskEngineRules()
         facts.pulls = Steering::Pulls(this);
         facts.victimFought = engineMemory.victimFell || victim->GetVictim();
         facts.wayClosed = Steering::WayClosed(this, victim->GetGUID().GetRawValue());
+        facts.noWayMs = EngineRules::NoWayMs(engineMemory.noWay, victim->GetGUID().GetRawValue(), nowMs);
+        for (std::size_t i = 0; i < units.size(); ++i)
+            facts.attackers[i].measured = units[i] == victim;
         facts.walkBlocked = Steering::AttackBlocked(this, victim->GetGUID().GetRawValue());
         facts.stealthed = bot->HasStealthAura();
     }
@@ -355,6 +366,8 @@ void PlayerbotAI::AskEngineRules()
                 alternatives.Add({"measure", measure == EngineRules::Measure::Victim    ? 1.0f
                                              : victim->ToCreature()->IsEvadingAttacks() ? 2.0f
                                                                                         : 3.0f});
+                if (facts.noWayMs)
+                    alternatives.Add({"no_way", static_cast<float>(facts.noWayMs) / 1000.0f});
                 break;
             case EngineRules::Step::NoneFightable:
                 // where the bot stands against the attacker it waits on or leaves (CF.113, CF13g's stall trace)

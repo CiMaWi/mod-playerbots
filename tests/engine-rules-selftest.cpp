@@ -14,8 +14,10 @@
 #include <iostream>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
+#define ENGINE_RULES_MUTANTS
 #include "EngineRules.h"
 
 using namespace EngineRules;
@@ -24,6 +26,7 @@ namespace
 {
 std::uint64_t failed = 0;
 std::uint64_t checks = 0;
+bool quiet = false;  // a mutant's failures are the proof
 
 void Check(bool ok, std::string const& what)
 {
@@ -31,7 +34,7 @@ void Check(bool ok, std::string const& what)
     if (ok)
         return;
     ++failed;
-    if (failed <= 40)
+    if (failed <= 40 && !quiet)
         std::cout << "FAIL: " << what << "\n";
 }
 
@@ -292,6 +295,120 @@ void TestChosenOutOfWay()
                   f.victimFought = true;
               }),
           "walk blocked: in combat no");
+}
+
+// awareness-8 BA.10: a creature the approach finds no way to is let go after NO_WAY_MS; one that fights somebody only
+// when the bot can fight another attacker instead
+void TestNoWay()
+{
+    Facts chosen;
+    chosen.engineInCombat = true;
+    chosen.victim = true;
+    chosen.victimCreature = true;
+    chosen.victimStillMs = 2000;
+    chosen.noWayMs = 2000;
+    auto const drops = [&chosen](auto change)
+    {
+        Memory memory;
+        Facts facts = chosen;
+        change(facts);
+        Decision const d = Next(facts, memory, 0);
+        return d.act == Act::Drop && d.unit == VICTIM && d.row && d.wayClosed;
+    };
+    Attacker const itself{Refusal::None, 3.0f, true};
+    auto const strikes = [itself](Facts& f, std::vector<Attacker> others)
+    {
+        f.flag = true;
+        f.victimFought = true;
+        f.attackers = std::move(others);
+        f.attackers.push_back(itself);
+    };
+    Check(drops([](Facts&) {}), "no way: let go at 2,000 ms");
+    Check(!drops([](Facts& f) { f.noWayMs = 1999; }), "no way: 1,999 ms no");
+    Check(!drops([](Facts& f) { f.victimCreature = false; }), "no way: a player no");
+    Check(!drops([](Facts& f) { f.pulls = true; }), "no way: a pull no");
+    Check(!drops([](Facts& f) { f.cast.state = CastState::Preparing; }), "no way: a cast under way no");
+    Check(!drops([](Facts& f) { f.instanced = true; }), "no way: open world only");
+    Check(!drops([](Facts& f) { f.held = Held::Order; }), "no way: a held bot no");
+    Check(!drops([](Facts& f) { f.victimFought = true; }), "no way: a creature a mate fights no");
+    Check(!drops([&](Facts& f) { strikes(f, {}); }), "no way: the bot's only attacker no");
+    Check(!drops([&](Facts& f) { strikes(f, {A(Refusal::Unreachable, 5.0f)}); }),
+          "no way: beside an attacker it cannot fight either no");
+    Check(!drops([&](Facts& f) { strikes(f, {A(Refusal::Cc, 5.0f)}); }), "no way: beside a controlled one no");
+    Check(drops([&](Facts& f) { strikes(f, {A(Refusal::None, 5.0f)}); }), "no way: another attacker to fight yes");
+
+    // The approach's answers, about one a second
+    NoWayRow row;
+    std::uint32_t since = 0;
+    for (std::uint32_t now = 1000; now <= 5000 && !since; now += 1000)
+    {
+        NoteWay(row, 7, true, now);
+        since = NoWayMs(row, 7, now) >= NO_WAY_MS ? now : 0;
+    }
+    Check(since == 3000, "no way: the third refusal in 2 s");
+    Check(NoWayMs(row, 8, 3000) == 0, "no way: of that creature alone");
+    Check(NoWayMs(row, 7, 3000 + NO_WAY_GAP_MS) == 2000 && NoWayMs(row, 7, 3001 + NO_WAY_GAP_MS) == 0,
+          "no way: an old answer says nothing");
+    NoteWay(row, 8, false, 3500);
+    Check(NoWayMs(row, 7, 3500) == 2000, "no way: a way to another creature leaves it");
+    NoteWay(row, 7, false, 4000);
+    NoteWay(row, 7, true, 5000);
+    Check(NoWayMs(row, 7, 5000) == 0, "no way: a way found begins it again");
+    NoteWay(row, 7, true, 5001 + NO_WAY_GAP_MS);
+    Check(NoWayMs(row, 7, 5001 + NO_WAY_GAP_MS) == 0, "no way: a gap begins it again");
+    NoteWay(row, 9, true, 11000);
+    Check(NoWayMs(row, 9, 11000) == 0, "no way: another creature begins its own");
+}
+
+// awareness-8 BA.10: the still time belongs to one fight. The ask's own use of Rested: the measured unit is forgotten,
+// so the same creature is a new pick
+void TestRested()
+{
+    // Picked at 1 s and asked every second to 5 s; the bot dies, rises and chooses the same creature again
+    auto const still = [](std::uint32_t againMs)
+    {
+        std::uint64_t unit = 0;
+        std::uint32_t asked = 0;
+        std::uint32_t since = 0;
+        for (std::uint32_t const now : {1000u, 2000u, 3000u, 4000u, 5000u, againMs})
+        {
+            if (Rested(asked, now))
+                unit = 0;
+            since = StillSince(since, asked, now, false);
+            asked = now;
+            if (unit != 7)
+            {
+                unit = 7;
+                since = now;
+            }
+        }
+        return againMs - since;
+    };
+    Check(still(45000) == 0, "rested: chosen again after 40 s, no time still");
+    Check(still(8000) == 7000, "rested: a slow update of 3 s runs on");
+    Check(still(10000) == 9000 && still(10001) == 0, "rested: from more than 5 s on");
+}
+
+// The rule's mutants: each has to fail a check of its own
+void Mutants()
+{
+    for (auto const& [change, name] :
+         {std::pair{Mutant::OtherNotAsked, "OtherNotAsked"}, std::pair{Mutant::ItselfAsOther, "ItselfAsOther"},
+          std::pair{Mutant::GapNotAsked, "GapNotAsked"}})
+    {
+        std::uint64_t const before = failed;
+        std::uint64_t const asked = checks;
+        mutant = change;
+        quiet = true;
+        TestNoWay();
+        TestRested();
+        quiet = false;
+        mutant = Mutant::None;
+        bool const caught = failed > before;
+        failed = before;
+        checks = asked;
+        Check(caught, std::string("mutant survived: ") + name);
+    }
 }
 
 // When the rule is asked (CNL8): a give-up is held for one turn of the AI, so it does not wait for the regular ask
@@ -1719,6 +1836,9 @@ int main()
     TestChosenNotBegun();
     TestStillForAir();
     TestChosenOutOfWay();
+    TestNoWay();
+    TestRested();
+    Mutants();
     TestAskNow();
     ControlCases();
     Search();
