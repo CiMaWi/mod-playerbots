@@ -9,8 +9,8 @@
 
 #include "TacticFollowers.h"
 
-// CS5 design 6.4: the check hook's live test admits a bot whenever the opponent memory's own guard can pass, and no bot
-// it has nothing to do for. ObserveOpponents opens or closes the memory against the running match: an open memory or a
+// CS5 design 6.4: the check hook's live test admits a bot whenever the seen bars' own guard can pass, and no bot
+// it has nothing to do for. ObserveOpponents opens or closes them against the running match: open bars or a
 // probe of a match. check(ok, what) as TacticChecks.h's TacticCheck.
 template <typename Check>
 void RunFollowerChecks(Check const& check)
@@ -20,7 +20,7 @@ void RunFollowerChecks(Check const& check)
         auto const probed = static_cast<TacticContext>(index);
         bool const match = probed == TacticContext::Arena || probed == TacticContext::Battleground;
         check(TacticCheckLive(false, false, probed) == match, "a bot is live in a match alone");
-        check(TacticCheckLive(false, true, probed), "a bot whose memory is open is live until a check closes it");
+        check(TacticCheckLive(false, true, probed), "a bot whose bars are open is live until a check closes it");
         check(TacticCheckLive(true, false, probed), "a bot the harness counts is live");
     }
 }

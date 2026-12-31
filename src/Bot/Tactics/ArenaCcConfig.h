@@ -31,7 +31,6 @@ struct CcConfig
     uint32 CcWrongTargetPctAtSkill1 = 50;  // the CC goes on whoever is near instead of the CC target (Wisdom)
     uint32 CcWrongTargetPctAtSkill99 = 0;
     uint32 CcPatientHoldMs = 3000;  // a patient bot (Patience 100) holds its CC this long for the kill window
-    // G4c-b: 1 = the bot remembers the dispels and trinkets of each enemy it saw this match (the opponent memory)
     // The bot's own CC kept (OwnCc). Avoid: OwnBreakPct is the share of the bot's
     // damage that breaks its team's breakable CC (Focus); from OwnBreakNeverFromSkill (Focus) a bot never breaks it
     // (100: every bot below full ability can).

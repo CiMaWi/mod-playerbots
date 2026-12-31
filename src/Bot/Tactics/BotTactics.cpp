@@ -163,12 +163,12 @@ void BotTactics::LogPreGateMisses(uint32 work) const
 }
 
 // The check hook (CS5 design 4.1): UpdateAI calls it at each AI check after RefreshNaturalTiming. busyModel: the
-// natural reaction's busy bot runs here (UpdateAI's own-cast rules read it too). The opponent memory runs only for a
-// bot the live test admits (design 6.4, TacticFollowers.h): the harness counts it, its memory is open, or it is in a
+// natural reaction's busy bot runs here (UpdateAI's own-cast rules read it too). The seen bars are kept only for a
+// bot the live test admits (design 6.4, TacticFollowers.h): the harness counts it, its bars are open, or it is in a
 // match. True when live.
 bool BotTactics::OnCheck(uint32 nowMs, bool busyModel, TacticContext probed)
 {
-    if (!TacticCheckLive(botAI->IsPvpTestCounting(), opponentMemory.MatchId != 0, probed))
+    if (!TacticCheckLive(botAI->IsPvpTestCounting(), seenBars.MatchId != 0, probed))
     {
         if (sPlayerbotAIConfig.Lone.TestMissLog)
             LogLiveMiss();
@@ -240,7 +240,7 @@ void BotTactics::LogLiveMiss() const
 {
     Battleground* const battleground = bot->GetBattleground();
     bool const match = battleground && battleground->GetStatus() == STATUS_IN_PROGRESS;
-    if (match || opponentMemory.MatchId != 0)
+    if (match || seenBars.MatchId != 0)
         LOG_INFO("playerbots", "Live miss: ObserveOpponents {}", bot->GetName());
 }
 

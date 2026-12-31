@@ -99,7 +99,8 @@ struct HealersSeen
     }
 };
 
-// An enemy the bot has seen heal: a heal bar now, or a heal among its last casts in the opponent memory (DT.12)
+// An enemy the bot has seen heal: a heal bar now, or one of its last two casts begun was a heal (DT.12). The
+// picture knows a heal only when it is through, so it cannot tell a healer that is always interrupted
 bool SeenHealing(PlayerbotAI* botAI, Unit* unit);
 
 #endif

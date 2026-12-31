@@ -426,15 +426,15 @@ SkillReaction::Additions SkillMultiplier::PriceOf(ActionClass const& actionClass
 
         if (spell && spell->GetSpellInfo())
         {
-            // The bar the memory has in view (a pushback moves its end) or the one seen now
-            OpponentMemory const& memory = botAI->GetTactics().GetOpponentMemory();
+            // The bar the bot has in view (a pushback moves its end) or the one seen now
+            SeenBars const& bars = botAI->GetTactics().GetSeenBars();
             uint32 const guid = target->GetGUID().GetCounter();
             uint32 const spellId = spell->GetSpellInfo()->Id;
-            OpponentMemorySlot const* slot = memory.Find(guid);
+            SeenBar const* slot = bars.Find(guid);
             uint32 const endMs = slot && slot->ViewEndMs != 0 && slot->SpellId == spellId
                                      ? slot->ViewEndMs
                                      : nowMs + static_cast<uint32>(std::max(0, spell->GetCastTimeRemaining()));
-            price.Expects = memory.Expects(guid, spellId, endMs, params.Memory.EndToleranceMs);
+            price.Expects = bars.Expects(guid, spellId, endMs, params.Memory.EndToleranceMs);
         }
     }
 

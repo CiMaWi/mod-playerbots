@@ -296,8 +296,7 @@ struct CcReferenceDr
     }
 };
 
-// What a player sees of a cast: its kind (ArenaInterrupt.h) from the DBC (ArenaInterruptSpells.h), and the cancels the
-// opponent memory counts
+// What a player sees of a cast: its kind (ArenaInterrupt.h) from the DBC (ArenaInterruptSpells.h)
 void RunInterruptSelftest(ChatHandler* handler)
 {
     namespace Int = ArenaInterrupt;
@@ -379,31 +378,6 @@ void RunInterruptSelftest(ChatHandler* handler)
               Acore::StringFormat("spell {} is a kick aimed at one enemy: {}", spellId, expected ? "yes" : "no"));
     }
 
-    // Three cancels seen from a caster: its fake rate
-    OpponentMemory memory;
-    memory.Clear(1);
-    constexpr uint32 Faker = 77;
-    constexpr uint32 Honest = 78;
-    constexpr uint32 GreaterHeal = 2060;
-    constexpr uint32 HealMs = 2500;
-    constexpr uint32 Tolerance = 100;
-    constexpr uint32 MinCasts = 3;
-    uint32 nowMs = 10000;
-    for (uint32 cast = 0; cast < 3; ++cast)
-    {
-        memory.NoteCast(Faker, GreaterHeal, nowMs + HealMs, nowMs, Tolerance);
-        memory.NoteCast(Honest, GreaterHeal, nowMs + HealMs, nowMs, Tolerance);
-        memory.NoteCastGone(Faker, nowMs + 500, Tolerance, false);
-        nowMs += HealMs;
-        memory.NoteCastGone(Honest, nowMs, Tolerance, false);
-        nowMs += 1000;
-    }
-
-    OpponentMemorySlot const* const fakerSlot = memory.Find(Faker);
-    check(fakerSlot && fakerSlot->CancelsSeen == 3 && fakerSlot->CastsSeen == 3,
-          "the memory saw three cancels in three casts");
-    check(memory.FakeRate(Faker, MinCasts) == 1.0f && memory.FakeRate(Honest, MinCasts) == 0.0f,
-          "fake rate 1 for the faker, 0 for the honest caster");
     handler->PSendSysMessage("TACTICS selftest interrupt: {} ({} checks, {} failed)", failures ? "FAIL" : "PASS",
                              checks, failures);
 }

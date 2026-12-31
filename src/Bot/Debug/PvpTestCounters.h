@@ -83,9 +83,6 @@ struct PvpTestCcCounters
     /* G5b: kicks at an enemy with no cast bar left (a fake or a finished cast), and damage interrupts while \
        another enemy in spell range and sight cast a heal */ \
     X(IntWasted, "intWasted") \
-    /* G5b: enemy heals the bot saw finish (the opponent memory's casts seen to their end), counted once per heal \
-       by the lowest-guid bot of the group alive in the map */ \
-    X(IntHealDone, "intHealDone") \
     /* G4e: interrupts on an enemy that was not the bot's target */ \
     X(SwitchKick, "switchKick") \
     /* G5e: casts the bot cancelled on purpose as a bait */ \

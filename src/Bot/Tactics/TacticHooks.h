@@ -21,7 +21,7 @@ inline bool BotTactics::AnyOn() const { return AnyTacticOnHere(botAI->GetTacticM
 // tactic. The hooks of cc are live in every arena with an empty mask: they go only with their replacement. A hook
 // starts with one test, and a bot without the tactic pays only that. The test is AnyOn(), or the state's pointer
 // where the state can outlast the tactic (a cleared mask, a left arena) and the hook must still act on it.
-// What runs with no tactic on (the harness counts, the opponent memory, the traces) is no hook.
+// What runs with no tactic on (the harness counts, the seen bars, the traces) is no hook.
 struct TacticHooks
 {
     // Before a cast. Tactic natural (the turn), owner pvp/positioning (VP): the cast waits for the bot's turn. Only
