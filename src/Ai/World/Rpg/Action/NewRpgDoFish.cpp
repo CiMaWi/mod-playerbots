@@ -18,6 +18,7 @@
 #include "EventLog.h"
 #include "FishGearState.h"
 #include "FishRules.h"
+#include "FishStand.h"
 #include "GameObject.h"
 #include "GoToRules.h"
 #include "GoalInterface.h"
@@ -77,7 +78,7 @@ constexpr float OFFSHORE_YARDS[] = {0.0f, 5.0f, 10.0f};  // open water: the near
 constexpr float STAND_REACH_YARDS = 4.0f;
 constexpr float MESH_REACH_YARDS = 0.75f;  // at 1.4 yd from such a stand the sector was dry (WR16b run 7)
 constexpr float MESH_JUDGE_YARDS = 60.0f;  // a stand this near the bot is judged from its path's end
-constexpr uint32 MESH_TRIES = 4;           // stands judged by their path's end per probe
+constexpr uint32 MESH_TRIES = 8;           // stands of a list judged by their path's end per probe
 constexpr float HERE_YARDS = 4.0f;         // a bot this near the place tries to fish where it stands
 constexpr float ON_FOOT_YARDS = 20.0f;     // a bot this near its stand walks on (KeepsOnFoot)
 constexpr uint32 MAX_PROBES = 3;
@@ -275,6 +276,43 @@ uint32 SectorWet(Player* bot, float x, float y, float z, float facing, WorldPosi
     return wet;
 }
 
+// A test bot's line on a stand (economy-3 EF6b): each point of the cast sector towards the water, by distance and from
+// the right to the left: w wet, d no ground, water or depth there; the middle one's sight and what the bot is in there
+void TraceSector(PlayerbotAI* botAI, char const* when, WorldPosition const& from, WorldPosition const& water)
+{
+    if (!botAI->testConstraints)
+        return;
+    Player* const bot = botAI->GetBot();
+    Map* map = bot->GetMap();
+    uint32 const phase = bot->GetPhaseMask();
+    float const x = from.GetPositionX();
+    float const y = from.GetPositionY();
+    float const z = from.GetPositionZ();
+    float const facing = std::atan2(water.GetPositionY() - y, water.GetPositionX() - x);
+    std::string points;
+    for (float const yards : SECTOR_YARDS)
+        for (float const offset : {-SECTOR_RADIANS, 0.0f, SECTOR_RADIANS})
+            points += FishableLevel(map, phase, x + std::cos(facing + offset) * yards,
+                                    y + std::sin(facing + offset) * yards, z) == INVALID_HEIGHT
+                          ? 'd'
+                          : 'w';
+    float const mx = x + std::cos(facing) * SECTOR_YARDS[1];
+    float const my = y + std::sin(facing) * SECTOR_YARDS[1];
+    float const level = FishableLevel(map, phase, mx, my, z);
+    bool const sight =
+        level != INVALID_HEIGHT && map->isInLineOfSight(x, y, z + bot->GetCollisionHeight(), mx, my, level + 0.5f,
+                                                        phase, LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing);
+    float const ground = map->GetHeight(phase, x, y, z + HEIGHT_SEARCH_YARDS, true);
+    LiquidData const& liquid = map->GetLiquidData(phase, x, y, z, bot->GetCollisionHeight(), {});
+    LOG_INFO(
+        "playerbots",
+        "[Probe] {} fish sector {}: from ({:.1f}, {:.1f}, {:.2f}) ground {:.2f} to water ({:.1f}, {:.1f}, {:.2f}), "
+        "points {}, sight {}, eye {:.2f} yd, liquid {} level {:.2f}, in water {}, mounted {}",
+        bot->GetName(), when, x, y, z, ground, water.GetPositionX(), water.GetPositionY(), water.GetPositionZ(), points,
+        sight, bot->GetCollisionHeight(), static_cast<uint32>(liquid.Status), liquid.Level, bot->IsInWater(),
+        bot->IsMounted());
+}
+
 // What a probe's rings held (the test trace)
 struct StandCounts
 {
@@ -384,27 +422,40 @@ float ChanceHere(Player* bot, bool atPool)
     return static_cast<float>(Fish::CatchChance(bot->GetSkillValue(SKILL_FISHING), *base, atPool));
 }
 
+Fish::Stand StandOf(WorldPosition const& stand, WorldPosition const& water)
+{
+    return {stand.GetPositionX(), stand.GetPositionY(), water.GetPositionX(), water.GetPositionY()};
+}
+
 // Where the walk to a stand ends: the mesh's path end from the bot, when the bot is near and the path carries it to
-// within STAND_REACH_YARDS (GoTo::Carried, the walk's own judge). The cast sector is judged from there: false when it
-// is dry (the stand is not taken). A stand the mesh does not carry the bot to stays as probed: the walk judges it
-bool MeshStand(Player* bot, WorldPosition& stand, WorldPosition const& water, bool& onMesh)
+// within STAND_REACH_YARDS (GoTo::Carried, the walk's own judge). The stand is moved there and its cast sector judged
+// from it. A stand too far off to judge stays as probed: the walk judges it
+Fish::StandWalk MeshStand(Player* bot, WorldPosition& stand, WorldPosition const& water, bool& onMesh)
 {
     onMesh = false;
     if (bot->GetExactDist2d(stand.GetPositionX(), stand.GetPositionY()) > MESH_JUDGE_YARDS)
-        return true;
+        return Fish::StandWalk::Wet;
     PathGenerator path(bot);
     path.CalculatePath(stand.GetPositionX(), stand.GetPositionY(), stand.GetPositionZ());
     G3D::Vector3 const& end = path.GetActualEndPosition();
     if (!GoTo::Carried(static_cast<uint32>(path.GetPathType()), stand.GetExactDist(end.x, end.y, end.z),
                        STAND_REACH_YARDS))
-        return true;
+        return Fish::StandWalk::Unreached;
     WorldPosition aim;
     float const facing = std::atan2(water.GetPositionY() - end.y, water.GetPositionX() - end.x);
     if (SectorWet(bot, end.x, end.y, end.z, facing, aim) < SECTOR_WET)
-        return false;
+        return Fish::StandWalk::Dry;
     stand = WorldPosition(bot->GetMapId(), end.x, end.y, end.z);
     onMesh = true;
-    return true;
+    return Fish::StandWalk::Wet;
+}
+
+// The stand did not hold: neither it nor where the walk to it ended is taken again
+void LeaveStand(Player* bot, NewRpgInfo::DoFish& data)
+{
+    data.refused.push_back(StandOf(data.stand, data.water));
+    data.refused.push_back(StandOf(WorldPosition(bot), data.water));
+    data.stand = WorldPosition();
 }
 
 // A test bot's watching tick: the longest gap between two of them while the cast is out
@@ -633,7 +684,8 @@ bool NewRpgDoFishAction::Execute(Event /*event*/)
         SectorWet(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), facing, aim) < SECTOR_WET)
     {
         Trace(data, bot->IsInWater() ? "stand in water" : "stand sector dry");
-        data.stand = WorldPosition();
+        TraceSector(botAI, "refused", WorldPosition(bot), data.water);
+        LeaveStand(bot, data);
         if (data.probes >= MAX_PROBES)
             Finish(NO_WATER);
         return true;
@@ -664,7 +716,7 @@ bool NewRpgDoFishAction::Execute(Event /*event*/)
         Trace(data, "cast refused");
         data.refusedCasts = Fish::RefusedAfter(data.refusedCasts, false);
         if (Fish::StandLost(data.refusedCasts))
-            data.stand = WorldPosition();
+            LeaveStand(bot, data);
         return true;
     }
     data.castMs = std::max<uint32>(getMSTime(), 1);
@@ -679,50 +731,54 @@ bool NewRpgDoFishAction::Probe(NewRpgInfo::DoFish& data)
 {
     if (data.probes >= MAX_PROBES)
         return false;
-    // A later probe takes a later stand of the same order (the one before was refused or did not hold)
-    uint32 const skip = data.probes++;
+    ++data.probes;
     data.refusedCasts = 0;
     data.pool = ObjectGuid::Empty;
     auto const started = std::chrono::steady_clock::now();
     StandCounts counts;
-    std::size_t passed = 0;  // stands of the ways before
     char const* way = nullptr;
     uint32 meshDry = 0;  // stands whose path's end has a dry sector
-    auto const take = [&](std::vector<WorldPosition> const& stands, WorldPosition const& water)
+    // The first stand the walk does not reach, with its water and pool: taken only when no way has another, since the
+    // walk ends short of it, where nobody judged the water (fish-westfall-A: 9.7 yd short, out of the water's sight)
+    WorldPosition shortStand;
+    WorldPosition shortWater;
+    ObjectGuid shortPool;
+    auto const take = [&](std::vector<WorldPosition> const& points, WorldPosition const& water, ObjectGuid pool)
     {
-        if (skip >= passed + stands.size())
+        std::vector<Fish::Stand> stands;
+        for (WorldPosition const& point : points)
+            stands.push_back(StandOf(point, water));
+        WorldPosition stand;
+        bool onMesh = false;
+        Fish::StandPick const pick = Fish::PickStand(stands, data.refused, MESH_TRIES,
+                                                     [&](std::size_t i)
+                                                     {
+                                                         stand = points[i];
+                                                         Fish::StandWalk const walk =
+                                                             MeshStand(bot, stand, water, onMesh);
+                                                         return Fish::Judged{walk, StandOf(stand, water)};
+                                                     });
+        meshDry += pick.dry;
+        if (pick.unreached && !shortStand.IsValid())
         {
-            passed += stands.size();
+            shortStand = points[*pick.unreached];
+            shortWater = water;
+            shortPool = pool;
+        }
+        if (!pick.taken)
             return false;
-        }
-        // Spread over the list: the next probe's stand lies apart from the refused one; from there the first whose
-        // walk ends with water in its sector (MeshStand). A way after one whose stands all failed starts at its first
-        std::size_t const step = std::max<std::size_t>(stands.size() / MAX_PROBES, 1);
-        std::size_t const first = std::min((skip > passed ? skip - passed : 0) * step, stands.size() - 1);
-        for (std::size_t i = first; i < stands.size() && i < first + MESH_TRIES; ++i)
-        {
-            WorldPosition stand = stands[i];
-            if (!MeshStand(bot, stand, water, data.standOnMesh))
-            {
-                ++meshDry;
-                continue;
-            }
-            data.stand = stand;
-            data.water = water;
-            return true;
-        }
-        passed += stands.size();
-        return false;
+        data.stand = stand;
+        data.water = water;
+        data.pool = pool;
+        data.standOnMesh = onMesh;
+        return true;
     };
     // A live pool near the place first (the surer catch, FishRules.h)
     if (GameObject* pool = NearestPool(botAI, data.shore))
     {
         WorldPosition const water(pool->GetMapId(), pool->GetPositionX(), pool->GetPositionY(), pool->GetPositionZ());
-        if (take(Stands(bot, water, Fish::POOL_RINGS, counts), water))
-        {
-            data.pool = pool->GetGUID();
+        if (take(Stands(bot, water, Fish::POOL_RINGS, counts), water, pool->GetGUID()))
             way = "pool";
-        }
     }
     // The bot on dry ground at the place with water in its cast sector: it fishes where it stands
     if (!way && !bot->IsInWater() &&
@@ -733,11 +789,12 @@ bool NewRpgDoFishAction::Probe(NewRpgInfo::DoFish& data)
             float const facing = 2.0f * static_cast<float>(M_PI) * i / HERE_DIRECTIONS;
             if (SectorWet(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), facing, aim) < SECTOR_WET)
                 continue;
-            if (take({WorldPosition(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())},
-                     aim))
+            if (!Fish::Refused(data.refused, StandOf(WorldPosition(bot), aim)))
             {
+                data.stand = WorldPosition(bot);
+                data.water = aim;
+                data.standOnMesh = true;  // no walk
                 way = "here";
-                data.standOnMesh = true;  // where it stands
             }
             break;
         }
@@ -755,12 +812,20 @@ bool NewRpgDoFishAction::Probe(NewRpgInfo::DoFish& data)
                 if (level == INVALID_HEIGHT)
                     continue;
                 if (take(Stands(bot, WorldPosition(bot->GetMapId(), x, y, level), Fish::OPEN_RINGS, counts),
-                         WorldPosition(bot->GetMapId(), x, y, level)))
+                         WorldPosition(bot->GetMapId(), x, y, level), ObjectGuid::Empty))
                 {
                     way = "open";
                     break;
                 }
             }
+    }
+    if (!way && shortStand.IsValid())
+    {
+        data.stand = shortStand;
+        data.water = shortWater;
+        data.pool = shortPool;
+        data.standOnMesh = false;
+        way = "short";
     }
     if (botAI->testConstraints)
         LOG_INFO(
@@ -771,6 +836,7 @@ bool NewRpgDoFishAction::Probe(NewRpgInfo::DoFish& data)
             std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count());
     if (!way)
         return false;
+    TraceSector(botAI, "taken", data.stand, data.water);
     data.chance = ChanceHere(bot, !data.pool.IsEmpty());
     return true;
 }
@@ -852,7 +918,7 @@ bool NewRpgDoFishAction::Watch(NewRpgInfo::DoFish& data)
         TraceMiss(botAI, data, "no_channel", nullptr);
         data.refusedCasts = Fish::RefusedAfter(data.refusedCasts, false);
         if (Fish::StandLost(data.refusedCasts))
-            data.stand = WorldPosition();
+            LeaveStand(bot, data);
     }
     CastOver(data);
     return true;

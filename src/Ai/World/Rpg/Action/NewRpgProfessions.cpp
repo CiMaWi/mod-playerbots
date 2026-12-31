@@ -24,6 +24,7 @@
 #include "Creature.h"
 #include "ErrandRules.h"
 #include "EventLog.h"
+#include "GameTime.h"
 #include "GoalInterface.h"
 #include "GoalModel.h"
 #include "GuildBankStore.h"
@@ -238,6 +239,7 @@ struct RunMarket
     std::shared_ptr<AuctionIndex::Snapshot const> index;
     AuctionHouseEntry const* house = nullptr;
     std::vector<AuctionRules::BuyLine> buyList;
+    AuctionMemory::SellerMemory memory;  // the bot's own listings: it buys none of them
 };
 
 RunMarket MarketOfRun(PlayerbotAI* botAI, Player* bot)
@@ -247,7 +249,10 @@ RunMarket MarketOfRun(PlayerbotAI* botAI, Player* bot)
     if (market.index)
         market.house = AuctionHouseMgr::GetAuctionHouseEntryFromFactionTemplate(bot->GetFaction());
     if (market.house)
+    {
         market.buyList = Planner::BuyListOf(botAI, {}, [](uint32) { return std::numeric_limits<uint32>::max(); });
+        market.memory = AuctionMemory::MemoryOf(bot->GetGUID().GetCounter());
+    }
     return market;
 }
 
@@ -276,7 +281,10 @@ void FillReagent(PlayerbotAI* botAI, Player* bot, RunMarket const& market, World
                      { return want.item == unit.Item && want.owner == AuctionRules::LineOwner::Path; });
     AuctionIndex::ItemEntry const* entry = buyLine != market.buyList.end() ? market.index->Find(unit.Item) : nullptr;
     if (entry)
-        WorldTravel::FillHouse(line, unit, *buyLine, entry->offers, static_cast<uint8>(market.house->houseId));
+        WorldTravel::FillHouse(
+            line, unit, *buyLine, entry->offers, static_cast<uint8>(market.house->houseId),
+            [&market, now = static_cast<int64>(GameTime::GetGameTime().count())](AuctionIndex::OfferLine const& lot)
+            { return BankMail::StillForSale(lot, market.memory, now); });
 }
 
 // A recipe's reagents on the line (FillReagent)
@@ -532,6 +540,16 @@ void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot co
 
     BankMail::TownRun& run = botAI->bankMail.townRun;
     botAI->bankMail.saleRun = {};  // economy EC40b: a new trip buys its own
+    std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
+    run.kept = WorldTravel::KeptRun(run.kept, {run.recipe, run.crafted ? run.left : 0},
+                                    [bot, &index](uint32 kept)
+                                    {
+                                        Recipes::Recipe const* const recipe = index ? index->RecipeOf(kept) : nullptr;
+                                        // A recipe lost with its profession would never turn grey (skill 0)
+                                        return recipe && bot->HasSpell(Recipes::CastSpell(kept)) &&
+                                               bot->GetPureSkillValue(recipe->skill) < recipe->grey;
+                                    });
+    run.left = 0;
     run.recipe = at ? line.Recipe : 0;
     run.casts = at ? town.Casts : 0;
     run.lag = line.LagPoints;

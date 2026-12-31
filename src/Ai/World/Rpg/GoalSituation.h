@@ -207,16 +207,17 @@ struct SessionGoal
 };
 
 // What a plan's fill had for the gather session under way (economy EC57, the trace of a session replaced): an option of
-// the fill, its line's own circuit (OfferSessionGoal), or why neither
+// the fill, its line's own circuit (OfferSessionGoal), or why neither. A fishing session says only Bags
+// (economy-3 EF13)
 enum class SessionOffer : std::uint8_t
 {
-    None,  // no gather session under way as the plan was asked
+    None,  // no session under way that a fill answers for, as the plan was asked
     Held,
     Offered,
     NoPlace,  // the session's first stop not found again, or on another map
     NoStop,   // no usable stop of the line left worth its walk
     Stalled,  // the zone's gathering ended for danger
-    Bags,     // no room for a take
+    Bags,     // no room for a take, or for a catch
     Count
 };
 constexpr std::array<std::string_view, static_cast<std::size_t>(SessionOffer::Count)> SESSION_OFFER_WORDS{
