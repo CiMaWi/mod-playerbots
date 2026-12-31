@@ -7578,7 +7578,7 @@ Asked HiddenPlace(PlayerbotAI* botAI, Position& place, HiddenWish const& wish)
         std::size_t const count = HidesFrom(botAI, bot, hidden, wish, nearest);
         // Outside a fight nobody fills the near picture, whose creatures' reach is shut ground
         FillNear(botAI, bot, store, ROW_NEAR);
-        FightCover::Begin(bot, query, {nearest.data(), count}, wish.walk, wish.healers, now);
+        FightCover::Begin(bot, query, {nearest.data(), count}, wish.walk, wish.healers, !wish.from[0], now);
     }
     std::vector<FightCoverRules::Circle> const shut = StandShut(botAI, bot, store, BotOf(bot), now);
     FightCoverRules::Place& found = hidden.found;

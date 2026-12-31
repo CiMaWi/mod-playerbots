@@ -625,6 +625,19 @@ void TestShot()
     noWay.wayClosed = false;
     noWay.noWayMs = NO_WAY_MS;
     Check(ask(noWay).act == Act::Leave, "shot: the approach finds no way, it leaves");
+    // Two shooters without a way: one is not let go for the other (batch B's end). A leave that started no walk lets it
+    Facts two = noWay;
+    two.attackers.push_back(far);
+    Check(ask(two).act == Act::Leave, "shot: ... nor to a second shooter, it leaves");
+    {
+        Memory memory;
+        Check(Seeks(two, memory, 0), "shot: two shooters, a place out of their sight is looked for");
+        two.shelter = true;
+        Check(Next(two, memory, 0).act == Act::Hide, "shot: two shooters, out of their sight");
+        two.shelter = false;
+        Check(Next(two, memory, SEC).act == Act::Leave && Next(two, memory, 2 * SEC).act == Act::Drop,
+              "shot: a leave that starts no walk, then the other one");
+    }
 
     // One in reach it may not fight is no other
     for (Refusal const refusal : {Refusal::Cc, Refusal::Tapped, Refusal::Dropped})

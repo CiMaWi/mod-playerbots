@@ -269,7 +269,8 @@ struct HiddenWish
 {
     float walk = FightCoverRules::SEARCH_WALK_YARDS;  // the longest walk, at most FightCoverRules::HIDDEN_WALK_MOST
     bool healers = true;  // false: a place that only enemy healers see will do (ShownHealer; unknown ones count)
-    // The units to hide from instead of the enemy players, creatures too; 0: none (awareness-8 BA3b)
+    // The units to hide from instead of the enemy players, creatures too; 0: none (awareness-8 BA3b). They shoot the
+    // bot, so a higher one is searched as fast as a level one (FightCover::Begin's `slices`)
     std::array<std::uint64_t, 5> from{};
     bool operator==(HiddenWish const&) const = default;
 };

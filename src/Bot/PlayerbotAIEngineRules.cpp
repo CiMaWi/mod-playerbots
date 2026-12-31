@@ -45,7 +45,7 @@
 namespace
 {
 constexpr uint32 HEARTHSTONE_SPELL = 8690;  // the stone's spell
-constexpr float HIDE_WALK_YARDS = 24.0f;    // to a place out of a shooter's sight: some 4 s under its fire
+constexpr float HIDE_WALK_YARDS = 14.0f;    // to a place out of a shooter's sight: 2 s under its fire, and 2 s find it
 
 // A cast that takes the bot away: the hearthstone and the route planner's class teleports (KG.2)
 bool IsWayOut(uint32 spellId)

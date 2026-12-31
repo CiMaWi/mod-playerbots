@@ -847,8 +847,8 @@ inline bool MayHide(Memory const& memory, std::uint64_t nowMs)
 // in HIDE_AGAIN_MS
 inline bool Seeks(Facts const& facts, Memory& memory, std::uint64_t nowMs)
 {
-    if (facts.held != Held::None || facts.instanced || ChosenOutOfWay(facts) || !ShotFromClosed(facts) ||
-        OtherInReach(facts) != NO_UNIT || !MayHide(memory, nowMs))
+    if (facts.held != Held::None || facts.instanced || !ShotFromClosed(facts) || OtherInReach(facts) != NO_UNIT ||
+        !MayHide(memory, nowMs))
         return false;
     if (!memory.seekMs || nowMs - *memory.seekMs >= HIDE_AGAIN_MS)
         memory.seekMs = nowMs;
@@ -1092,9 +1092,10 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
     }
 
     // Step 6: a measured creature whose health has not fallen for VICTIM_MS (I3), or one whose way is closed
-    // (ChosenOutOfWay); the act marks it (I5). Before the 30 s: one that shoots the bot from closed ground
+    // (ChosenOutOfWay); the act marks it (I5). Before both, one that shoots the bot from closed ground: of two such
+    // shooters neither is let go for the other
     bool const outOfWay = ChosenOutOfWay(facts);
-    if (!outOfWay && ShotFromClosed(facts) && AnswerShot(facts, memory, nowMs, decision))
+    if (ShotFromClosed(facts) && AnswerShot(facts, memory, nowMs, decision))
         return decision;
     if (outOfWay || (facts.victim && facts.victimCreature && facts.victimStillMs >= VICTIM_MS))
     {
