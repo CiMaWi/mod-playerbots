@@ -11,6 +11,7 @@
 #include "Group.h"
 #include "MaraShared.h"
 #include "NamedObjectContext.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -38,7 +39,7 @@ protected:
     }
 };
 
-// What the group's ranged damage dealers attack, so melee keep out of a pulse only for a sludge they are killing.
+// The sludges the group's ranged damage dealers attack, so melee keep out of a pack only while it is being shot.
 class MaraudonRangedDpsTargetsValue : public ObjectGuidListCalculatedValue
 {
 public:
@@ -63,10 +64,11 @@ protected:
                 continue;
 
             // A person casting has no victim, only the unit selected.
-            if (Unit* victim = member->GetVictim())
-                targets.push_back(victim->GetGUID());
-            else if (member->IsInCombat() && member->GetTarget())
-                targets.push_back(member->GetTarget());
+            Unit* target = member->GetVictim();
+            if (!target && member->IsInCombat())
+                target = ObjectAccessor::GetUnit(*member, member->GetTarget());
+            if (Maraudon::HasPoisonShock(target))
+                targets.push_back(target->GetGUID());
         }
 
         return targets;

@@ -5,7 +5,8 @@
  */
 
 // Standalone check of which sludges a bot keeps out of (dungeons-5 DN13, src/Ai/Dungeon/Mara/MaraRules.h): melee
-// only those a ranged damage dealer attacks, everyone else all of them. Build (Git Bash, module root):
+// the whole pack while a ranged damage dealer attacks one of it, else none; everyone else always all of them.
+// Build (Git Bash, module root):
 //   clang-cl /nologo /std:c++20 /EHsc /W4 /WX /Od /I src/Ai/Dungeon/Mara tests/mara-rules-selftest.cpp
 #include <cstdint>
 #include <cstdio>
@@ -43,9 +44,9 @@ int main()
 
     Check(SludgesToLeave(true, attackers, Units{}).empty(), "melee go in while no ranged one fights");
     Check(SludgesToLeave(true, attackers, Units{ELSEWHERE}).empty(), "melee go in while the ranged one is elsewhere");
-    Check(SludgesToLeave(true, attackers, Units{SLUDGE}) == Units{SLUDGE}, "melee leave the one being shot");
-    Check(SludgesToLeave(true, attackers, Units{ELSEWHERE, OTHER_SLUDGE}) == Units{OTHER_SLUDGE},
-          "melee leave the second one");
+    Check(SludgesToLeave(true, attackers, Units{SLUDGE}) == attackers, "melee leave the pack while one of it is shot");
+    Check(SludgesToLeave(true, attackers, Units{ELSEWHERE, OTHER_SLUDGE}) == attackers,
+          "melee leave the pack while the second one is shot");
     Check(SludgesToLeave(true, Units{}, Units{SLUDGE}).empty(), "a unit outside the fight is not left");
     Check(SludgesToLeave(false, attackers, Units{}) == attackers, "others step away from every one");
 

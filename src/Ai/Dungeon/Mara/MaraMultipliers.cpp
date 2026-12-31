@@ -27,7 +27,7 @@ float MaraudonHazardApproachMultiplier::GetValue(Action* action)
         return 1.0f;
 
     bool const tank = PlayerbotAI::IsTank(bot);
-    // Not to a sludge while a ranged one is killing it. Melee damage dealers don't go to a target in its
+    // Not to a sludge while a ranged one is killing one of the pack. Melee damage dealers don't go to a target in its
     // pulse either; the tank still does, so he keeps hold of the pull.
     GuidVector const leave = SludgesToLeave(true, AI_VALUE_REF(GuidVector, "attackers"),
                                             AI_VALUE_REF(GuidVector, "maraudon ranged dps targets"));
