@@ -5,6 +5,7 @@
  */
 
 #include "MaraActions.h"
+#include "MaraRules.h"
 #include "MaraShared.h"
 #include "Playerbots.h"
 #include "Timer.h"
@@ -17,7 +18,9 @@ bool MaraudonMoveAwayFromPoisonShockAction::Execute(Event /*event*/)
 {
     float const radius = PoisonShockRadius();
     auto const& attackers = AI_VALUE_REF(GuidVector, "attackers");
-    Unit* sludge = GetNearestPoisonShockMob(bot, attackers, radius + POISON_SHOCK_MARGIN);
+    GuidVector const leave =
+        SludgesToLeave(PlayerbotAI::IsMelee(bot), attackers, AI_VALUE_REF(GuidVector, "maraudon ranged dps targets"));
+    Unit* sludge = GetNearestPoisonShockMob(bot, leave, radius + POISON_SHOCK_MARGIN);
     if (!sludge)
         return false;
 
@@ -69,7 +72,10 @@ bool MaraudonMoveAwayFromPoisonShockAction::Execute(Event /*event*/)
 // A queued step can run after the target or the group changed, so the trigger's gate runs again.
 bool MaraudonMoveAwayFromPoisonShockAction::isUseful()
 {
-    return ShouldLeavePoisonShock(bot, AI_VALUE(bool, "maraudon ranged dps near"), AI_VALUE(Unit*, "current target"));
+    GuidVector const leave = SludgesToLeave(PlayerbotAI::IsMelee(bot), AI_VALUE_REF(GuidVector, "attackers"),
+                                            AI_VALUE_REF(GuidVector, "maraudon ranged dps targets"));
+    return GetNearestPoisonShockMob(bot, leave, PoisonShockRadius() + POISON_SHOCK_MARGIN) &&
+           ShouldLeavePoisonShock(bot, AI_VALUE(Unit*, "current target"));
 }
 
 bool MaraudonSetPetStanceAction::Execute(Event /*event*/)

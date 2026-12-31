@@ -38,30 +38,38 @@ protected:
     }
 };
 
-class MaraudonRangedDpsNearValue : public CalculatedValue<bool>
+// What the group's ranged damage dealers attack, so melee keep out of a pulse only for a sludge they are killing.
+class MaraudonRangedDpsTargetsValue : public ObjectGuidListCalculatedValue
 {
 public:
-    MaraudonRangedDpsNearValue(PlayerbotAI* botAI)
-        : CalculatedValue<bool>(botAI, "maraudon ranged dps near", Maraudon::RANGED_DPS_CHECK_INTERVAL)
+    MaraudonRangedDpsTargetsValue(PlayerbotAI* botAI)
+        : ObjectGuidListCalculatedValue(botAI, "maraudon ranged dps targets", Maraudon::RANGED_DPS_CHECK_INTERVAL)
     {
     }
 
 protected:
-    bool Calculate() override
+    GuidVector Calculate() override
     {
+        GuidVector targets;
         Group* group = bot->GetGroup();
         if (!group)
-            return PlayerbotAI::IsRangedDps(bot);
+            return targets;
 
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (member && member->IsAlive() && member->IsInMap(bot) &&
-                bot->GetDistance(member) <= sPlayerbotAIConfig.SightDistance && PlayerbotAI::IsRangedDps(member))
-                return true;
+            if (!member || !member->IsAlive() || !member->IsInMap(bot) ||
+                bot->GetDistance(member) > sPlayerbotAIConfig.SightDistance || !PlayerbotAI::IsRangedDps(member))
+                continue;
+
+            // A person casting has no victim, only the unit selected.
+            if (Unit* victim = member->GetVictim())
+                targets.push_back(victim->GetGUID());
+            else if (member->IsInCombat() && member->GetTarget())
+                targets.push_back(member->GetTarget());
         }
 
-        return false;
+        return targets;
     }
 };
 
@@ -101,7 +109,7 @@ public:
     VanillaDungeonMaraudonValueContext()
     {
         creators["maraudon noxious clouds"] = &VanillaDungeonMaraudonValueContext::noxious_clouds;
-        creators["maraudon ranged dps near"] = &VanillaDungeonMaraudonValueContext::ranged_dps_near;
+        creators["maraudon ranged dps targets"] = &VanillaDungeonMaraudonValueContext::ranged_dps_targets;
         creators["maraudon idle enemies"] = &VanillaDungeonMaraudonValueContext::idle_enemies;
         creators["maraudon pet hold since"] = &VanillaDungeonMaraudonValueContext::pet_hold_since;
     }
@@ -109,7 +117,7 @@ public:
 private:
     static UntypedValue* noxious_clouds(PlayerbotAI* botAI) { return new MaraudonNoxiousCloudsValue(botAI); }
 
-    static UntypedValue* ranged_dps_near(PlayerbotAI* botAI) { return new MaraudonRangedDpsNearValue(botAI); }
+    static UntypedValue* ranged_dps_targets(PlayerbotAI* botAI) { return new MaraudonRangedDpsTargetsValue(botAI); }
 
     static UntypedValue* idle_enemies(PlayerbotAI* botAI) { return new MaraudonIdleEnemiesValue(botAI); }
 

@@ -53,8 +53,8 @@ bool IsSpotNearPoisonShock(Player* bot, GuidVector const& attackers, Position co
 
 bool IsSpotNearIdleEnemy(Player* bot, GuidVector const& units, Position const& spot);
 
-// Melee leave a sludge only to a ranged damage dealer nearby; everyone else steps away.
-bool ShouldLeavePoisonShock(Player* bot, bool rangedDpsNear, Unit* target);
+// Asked once a sludge the bot has to leave (MaraRules.h) is in reach: the tank may stay to hold another mob.
+bool ShouldLeavePoisonShock(Player* bot, Unit* target);
 
 bool IsHazardTarget(Unit* target, std::vector<Position> const& clouds);
 

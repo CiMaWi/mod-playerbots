@@ -979,6 +979,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "mara-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Dungeon/Mara"
+            ],
+            "success": "mara-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "follow-far-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"

@@ -5,6 +5,7 @@
  */
 
 #include "MaraMultipliers.h"
+#include "MaraRules.h"
 #include "MaraShared.h"
 #include "MovementActions.h"
 #include "Playerbots.h"
@@ -26,13 +27,15 @@ float MaraudonHazardApproachMultiplier::GetValue(Action* action)
         return 1.0f;
 
     bool const tank = PlayerbotAI::IsTank(bot);
-    // Not to a sludge while ranged can kill it. Melee damage dealers don't go to a target in its pulse
-    // either; the tank still does, so he keeps hold of the pull.
-    if (AI_VALUE(bool, "maraudon ranged dps near"))
+    // Not to a sludge while a ranged one is killing it. Melee damage dealers don't go to a target in its
+    // pulse either; the tank still does, so he keeps hold of the pull.
+    GuidVector const leave = SludgesToLeave(true, AI_VALUE_REF(GuidVector, "attackers"),
+                                            AI_VALUE_REF(GuidVector, "maraudon ranged dps targets"));
+    if (!leave.empty())
     {
-        auto const& attackers = AI_VALUE_REF(GuidVector, "attackers");
         float const reach = PoisonShockRadius() + POISON_SHOCK_MARGIN;
-        if (tank ? HasPoisonShock(target) : IsSpotNearPoisonShock(bot, attackers, target->GetPosition(), reach))
+        if (tank ? HasPoisonShock(target) && std::find(leave.begin(), leave.end(), target->GetGUID()) != leave.end()
+                 : IsSpotNearPoisonShock(bot, leave, target->GetPosition(), reach))
             return 0.0f;
     }
 
