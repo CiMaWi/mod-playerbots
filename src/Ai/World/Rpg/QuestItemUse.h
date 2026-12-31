@@ -108,7 +108,8 @@ inline WorldTravel::QuestItemTie QuestItemTieOf(Player* bot, ItemTemplate const&
     return tie;
 }
 
-// The bot owns the item as a quest item (WorldTravel::OwnedQuestItem): it never sells or destroys it
+// The bot owns the item as a quest item (WorldTravel::OwnedQuestItem). A persistent bot may sell or destroy the units
+// beyond what its quests count (ItemAnswer::RoomRulesOf); any other bot sells and destroys none
 inline bool OwnsQuestItem(Player* bot, ItemTemplate const& proto)
 {
     return WorldTravel::OwnedQuestItem(QuestItemTieOf(bot, proto, LogWantOfItem(bot, proto)));

@@ -432,10 +432,11 @@ void CheckRoomRules()
     // Quest items (QU.3, CN.57)
     rules("an owned quest item", {.ownedQuestItem = true, .questItem = true, .bookOrQuest = true, .bound = true},
           STAYS);
-    rules("an owned one its quest counts, the units beyond too",
-          {.ownedQuestItem = true, .questWants = true, .questItem = true, .bookOrQuest = true, .bound = true}, STAYS);
-    rules("a material a quest counts: sold beyond its count, never destroyed",
-          {.ownedQuestItem = true, .questWants = true, .priced = true}, SOLD_ONLY);
+    rules("an owned one its quest counts: the claim keeps the units",
+          {.ownedQuestItem = true, .questWants = true, .questItem = true, .bookOrQuest = true, .bound = true},
+          ORDINARY);
+    rules("a material a quest counts", {.ownedQuestItem = true, .questWants = true, .priced = true}, ORDINARY);
+    rules("a material a quest needs without a count", {.ownedQuestItem = true, .priced = true}, STAYS);
     rules("a quest starter", {.startsQuest = true, .questItem = true, .priced = true}, STAYS);
     rules("a quest-bound item of no quest (Gnoll Paw)", {.questItem = true, .bookOrQuest = true, .bound = true},
           ORDINARY);
@@ -450,8 +451,8 @@ void CheckRoomRules()
     rules("a potion of a strength vendors know", {.usable = true, .potionEach = 5000}, {.spareWorth = 5000});
     rules("a bound one", {.bound = true, .usable = true, .potionEach = 5000}, STAYS);
     rules("a potion no ordinary one matches", {.usable = true}, SOLD_ONLY);
-    rules("what a vendor sells and never buys back (arrows, spices)", {.vendorSells = true}, SOLD_ONLY);
-    rules("a mount a vendor sells", {.vendorSells = true, .bound = true}, SOLD_ONLY);
+    rules("what a vendor sells and never buys back (arrows, spices)", {.vendorSells = true}, ORDINARY);
+    rules("a mount a vendor sells", {.vendorSells = true, .bound = true}, ORDINARY);
     rules("a looted mount no vendor has", {.bound = true}, STAYS);
     rules("what a vendor sells and buys back", {.priced = true, .vendorSells = true}, ORDINARY);
     rules("a quest item of no quest a vendor sells", {.questItem = true, .bookOrQuest = true, .vendorSells = true},
@@ -463,6 +464,38 @@ void CheckRoomRules()
     rules("conjured water of a higher level", {.conjured = true, .food = true}, ORDINARY);
     rules("a second healthstone", {.conjured = true, .usable = true}, ORDINARY);
     rules("a bound mana gem", {.bound = true, .conjured = true, .usable = true}, ORDINARY);
+}
+
+// EF.1: what a quest wants stays by its count, and what a vendor sells and never buys back goes first without a claim
+void CheckLetGo()
+{
+    Slots const grey = Worth({1}, {}, Vendor(1));
+    Slots const dear = Worth({1}, {}, Vendor(90000));
+
+    // Full bags: 60 cloth, 10 of them for a quest, and a piece worth more
+    RoomRules const cloth = RoomRulesOf({.ownedQuestItem = true, .questWants = true, .priced = true});
+    Slots const bags = Bags({dear, WorthBy({20, 20, 20}, {{Claim::Quest, 10}}, Sale(13, 40), cloth)});
+    CheckGiven("60 cloth, 10 for a quest: a stack beyond goes", bags, 1, {2});
+    CheckGiven("both stacks beyond go", bags, 2, {2, 3});
+    CheckGiven("the 10 stay, the dear piece goes", bags, 3, {2, 3, 0});
+    CheckGiven("the 10 never go", bags, 4, {});
+
+    // A quest's only item, by its count or as a source item without one
+    Thing const relic{
+        .ownedQuestItem = true, .questWants = true, .questItem = true, .bookOrQuest = true, .bound = true};
+    CheckGiven("a quest's only item", WorthBy({1}, {{Claim::Quest, 1}}, {}, RoomRulesOf(relic)), 1, {});
+    Thing source = relic;
+    source.questWants = false;
+    CheckGiven("a quest's source item", WorthBy({1}, {}, {}, RoomRulesOf(source)), 1, {});
+
+    RoomRules const arrows = RoomRulesOf({.vendorSells = true});
+    CheckGiven("arrows the bot cannot shoot go before a grey piece", Bags({grey, WorthBy({200}, {}, {}, arrows)}), 1,
+               {1});
+    Slots const shot = Bags({grey, WorthBy({200}, {{Claim::Ammo, 200}}, {}, arrows)});
+    CheckGiven("arrows it shoots stay, the grey piece goes", shot, 1, {0});
+    CheckGiven("arrows it shoots never go", shot, 2, {});
+
+    CheckGiven("a mount no vendor sells", WorthBy({1}, {}, {}, RoomRulesOf({.bound = true})), 1, {});
 }
 
 void CheckOrdinaryPotion()
@@ -849,6 +882,7 @@ int main()
     CheckFullBags();
     CheckUntouchable();
     CheckRoomRules();
+    CheckLetGo();
     CheckOrdinaryPotion();
     CheckDecidedItems();
     CheckRandom();
