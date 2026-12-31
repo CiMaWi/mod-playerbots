@@ -13,21 +13,14 @@
 #include <optional>
 #include <vector>
 
+#include "FishStandTypes.h"
+
 // Which of the shore's points a fisher takes for its stand (economy-3 EF6b). Free of the game's headers
 // (tests/fish-rules-selftest.cpp)
 namespace Fish
 {
 // Two stands this near towards one water are one: a stand refused a step away is refused again
 inline constexpr float STAND_APART_YARDS = 3.0f;
-
-// A stand and the water it faces
-struct Stand
-{
-    float x{0.0f};
-    float y{0.0f};
-    float waterX{0.0f};
-    float waterY{0.0f};
-};
 
 // Where the walk to a stand ends
 enum class StandWalk : std::uint8_t

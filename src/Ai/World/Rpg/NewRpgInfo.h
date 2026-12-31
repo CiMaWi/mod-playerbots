@@ -16,7 +16,7 @@
 
 #include "Define.h"
 #include "ErrandTypes.h"
-#include "FishStand.h"
+#include "FishStandTypes.h"
 #include "GatherMemoryState.h"
 #include "GatherRateTypes.h"
 #include "ObjectGuid.h"
