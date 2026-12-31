@@ -91,8 +91,7 @@ bool KnivesNotDueTrigger::IsActive() { return !botAI->HasStrategy("aoe", BOT_STA
 bool SlicePointsTrigger::IsActive()
 {
     Unit* const target = AI_VALUE(Unit*, "current target");
-    // Stealthed before a player, the energy is the opener's
-    if (target && target->IsPlayer() && bot->HasStealthAura())
+    if (rogue::EnergyIsOpeners(target && target->IsPlayer(), bot->HasStealthAura()))
         return false;
     ComboFinishRules::SliceFacts facts;
     facts.hasTarget = target != nullptr;

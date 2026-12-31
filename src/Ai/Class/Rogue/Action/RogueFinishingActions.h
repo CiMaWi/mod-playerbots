@@ -21,6 +21,8 @@ class CastSliceAndDiceAction : public CastMeleeSpellAction
 {
 public:
     CastSliceAndDiceAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "slice and dice") {}
+    // Not after a Vanish of the same look: the row's trigger was asked before it
+    bool isUseful() override;
 };
 
 class CastExposeArmorAction : public CastDebuffSpellAction
