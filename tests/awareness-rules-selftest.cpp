@@ -15077,6 +15077,129 @@ bool FreeWayTrailHomeCase()
     return beside && free && bent.Look().kind == WayKind::Look;
 }
 
+// BA1b: a look again only for a way the last one named, 3 s after it at the soonest, across the clock's wrap too
+bool FlightLookCase()
+{
+    FlightLook last;
+    bool const first = MayLook(last, 5);
+    last = FlightLook{true, WayKind::Look, 0xFFFFFF00u, {}};
+    bool const early = MayLook(last, 0xFFFFFF00u + 2999);
+    bool const due = MayLook(last, 0xFFFFFF00u + 3000);
+    last.kind = WayKind::Trail;
+    bool const trail = MayLook(last, 0xFFFFFF00u + 3000);
+    last.kind = WayKind::None;
+    return first && !early && due && trail && !MayLook(last, 0xFFFFFF00u + 60000);
+}
+
+// BA1b: a creature 12 yd above a way, its band 5, shuts it only where the way climbs to it; one the bot stands under
+// is entered there too
+bool FlightHeightCase()
+{
+    FreeWayCase c;
+    std::vector<Spot> const way = {{0.0f, 0.0f}, {-20.0f, 0.0f}, {-40.0f, 0.0f}};
+    std::vector<float> const flat = {0.0f, 0.0f, 0.0f};
+    std::vector<float> const climbs = {0.0f, 0.0f, 8.0f};
+    WayCircles above;
+    above.units[above.count++] = {2, -40.0f, 0.0f, 10.0f, 0.0f, 0.0f, 12.0f, 5.0f};
+    std::vector<WayCircle> const overhead = {{2, 0.0f, 0.0f, 10.0f, 0.0f, 0.0f, 12.0f, 5.0f}};
+    std::vector<float> const stairs = {0.0f, 8.0f, 12.0f};
+    return LevelWith(above, 0.0f).count == 0 && LevelWith(above, 6.0f).count == 1 &&
+           WayShut(way, c.chasers, above.List(), 7.0f) && !WayShut(way, c.chasers, above.List(), 7.0f, flat) &&
+           WayShut(way, c.chasers, above.List(), 7.0f, climbs) && !WayShut(way, c.chasers, overhead, 7.0f, flat) &&
+           WayShut(way, c.chasers, overhead, 7.0f, stairs);
+}
+
+// BA1b's live cases (the hub's tools/awareness/aw-flight-way-gen.js), whose layouts this holds: the bot at 0, 0, the
+// trail back to the west in leaps of 20 yd, the layout's x along it
+FreeWayCase LiveLayout(std::vector<Spot> const& standing, float yards, std::vector<Spot> const& homes)
+{
+    FreeWayCase c;
+    c.trail = FlightTrailOf(0, {{-60.0f, 0.0f, 1000}, {-40.0f, 0.0f, 2000}, {-20.0f, 0.0f, 3000}, {0.0f, 0.0f, 4000}});
+    c.ask.step = FlightTrailStep(c.trail, 0, 0.0f, 0.0f);
+    std::vector<FlightChaser> chasers;
+    for (Spot const& home : homes)
+    {
+        chasers.push_back(FlightChaserAt(100 + chasers.size(), -home.x, -home.y, 11, 0, 0.01));
+        chasers.back().homeX = -home.x;
+        chasers.back().homeY = -home.y;
+    }
+    c.chasers.count = 0;
+    for (FlightChaser const& chaser : chasers)
+        c.chasers.units[c.chasers.count++] = chaser;
+    for (Spot const& at : standing)
+        c.circles.push_back({200 + c.circles.size(), -at.x, -at.y, yards});
+    return c;
+}
+
+// The pocket: closed across the trail and on both sides of it, open 67.5 degrees off
+void TestLiveLayouts()
+{
+    for (float const yards : {12.0f, 13.0f, 15.0f})
+    {
+        FreeWayCase pocket =
+            LiveLayout({{28.0f, 21.0f}, {48.0f, 20.0f}, {52.0f, 0.0f}, {48.0f, -20.0f}, {28.0f, -21.0f}}, yards,
+                       {{-8.0f, -4.0f}, {-8.0f, 0.0f}, {-8.0f, 4.0f}});
+        FreeWayAnswer const way = pocket.Look();
+        Check(way.kind == WayKind::Look && way.turn == 67.5f && way.ways == 2,
+              "live layout: the pocket shuts the trail and all ways but the two 67.5 degrees off it");
+    }
+    // Quest 315's camp as a bot stood in it that died there: the trail back runs into the next creature
+    for (float const yards : {18.0f, 19.0f, 20.0f})
+    {
+        FreeWayCase camp = LiveLayout(
+            {{12.9f, 19.6f}, {30.2f, 3.2f}, {-25.6f, -6.6f}, {-26.0f, 26.6f}, {29.7f, 50.4f}, {-0.8f, 50.6f}}, yards,
+            {{-14.0f, 9.5f}, {-4.8f, 4.2f}, {8.4f, 0.8f}});
+        FreeWayAnswer const way = camp.Look();
+        Check(way.kind == WayKind::Look && way.turn >= 45.0f, "live layout: a free way leads out of quest 315's camp");
+    }
+}
+
+// BA1b: a flight on its way: the points passed, what is left of it, and what its row says
+void TestFlightLook()
+{
+    Check(FlightLookCase(), "flight look: again only for a named way, 3 s after the last look at the soonest");
+    Check(FlightHeightCase(), "flight look: a creature on another floor shuts a way only where the way comes to it");
+
+    FreeWayCase camp;
+    camp.circles = {{2, -30.0f, 0.0f, 18.0f}};
+    FreeWayAnswer const way = camp.Look();
+    // From the home to the east 90 degrees and more lead there; of the seven left three run through the camp
+    Check(way.ways == 4 && way.turn == 45.0f && WayRowId(way) == (4u | 45u << 8 | 2u << 16),
+          "flight look: the row counts the free ways, the degrees off the trail and the kind");
+    camp.circles.clear();
+    FreeWayAnswer const trail = camp.Look();
+    Check(trail.kind == WayKind::Trail && camp.asked == 1 && WayRowId(trail) == (7u | 1u << 16),
+          "flight look: a free trail is named without a turn, the straight ways counted, the ground asked once");
+    Check(camp.Look([](std::span<Spot const>) { return false; }).ways == 7,
+          "flight look: ways the ground ends are counted, so a row with ways and none named says the ground");
+
+    // 26 yd on along the way, 8 yd beside it: two points passed; the trail back passes only where it is reached
+    FlightLook const looked{true, WayKind::Look, 0, {}};
+    float const share = std::sqrt(0.5f);
+    TrailPoint const second = TrailBack(way.trail, 1);
+    float const side = second.y < 0.0f ? -1.0f : 1.0f;
+    float const x = -26.0f * share + 8.0f * share;
+    float const y = side * (26.0f * share + 8.0f * share);
+    std::uint8_t const step = WayStep(looked, way.trail, 0, x, y);
+    Check(step == 2 && WayStep(FlightLook{true, WayKind::Trail, 0, {}}, way.trail, 0, x, y) == 0,
+          "flight look: a way ahead is passed beside its points, the trail back at them");
+    WayAsk rest = camp.ask;
+    rest.here = {x, y};
+    rest.step = step;
+    WayBack const left = WayBackOf(rest, way.trail);
+    std::span<Spot const> const route(left.route.data(), left.count);
+    std::vector<WayCircle> const behind = {{5, -6.0f * share, side * 6.0f * share, 6.0f}};
+    std::vector<WayCircle> const ahead = {{5, -48.0f * share, side * 48.0f * share, 8.0f}};
+    Check(left.count == 4 && !WayShut(route, camp.chasers, std::span<WayCircle const>(behind), 7.0f) &&
+              WayShut(route, camp.chasers, std::span<WayCircle const>(ahead), 7.0f),
+          "flight look: a creature on the rest of the way shuts it, one behind the bot does not");
+    rest.step = way.trail.count;
+    WayBack const used = WayBackOf(rest, way.trail);
+    Check(!WayShut(std::span<Spot const>(used.route.data(), used.count), camp.chasers,
+                   std::span<WayCircle const>(ahead), 7.0f),
+          "flight look: a way used up is not shut");
+}
+
 void TestFreeWay()
 {
     FreeWayCase open;
@@ -15159,10 +15282,12 @@ void TestFreeWay()
     picture.units[3].type = UnitType::Player;
     picture.units[4].busy = Busy::Evading;
     picture.units[4].homeX = 50.0f;
+    picture.units[4].homeZ = 7.0f;
+    picture.units[4].bandYards = 5.0f;
     WayCircles const seen = WayCirclesOf(picture);
     Check(seen.List().size() == 3 && seen.units[0].yards == 15.0f && seen.units[0].moveX == 2.0f &&
               seen.units[1].yards == 19.0f && seen.units[2].guid == 24 && seen.units[2].x == 50.0f &&
-              seen.units[2].moveX == 0.0f,
+              seen.units[2].moveX == 0.0f && seen.units[2].z == 7.0f && seen.units[2].bandYards == 5.0f,
           "free way: the circles are the picture's creatures that would attack");
 }
 
@@ -15334,6 +15459,10 @@ void TestFreeWayMutants()
     flightMutant = FlightMutant::WayHomeForgotten;
     Check(!FreeWayHomeCase(), "mutant: a way to the chaser's home fails its case");
     Check(!FreeWayTrailHomeCase(), "mutant: a trail to the chaser's home fails its case");
+    flightMutant = FlightMutant::WayLookUnspaced;
+    Check(!FlightLookCase(), "mutant: a look with no time between fails its case");
+    flightMutant = FlightMutant::WayAnyHeight;
+    Check(!FlightHeightCase(), "mutant: a creature that shuts a way at any height fails its case");
     flightMutant = FlightMutant::None;
 }
 
@@ -20017,6 +20146,8 @@ int main(int argc, char** argv)
     TestAt6bGenerated();
     TestAs11aNamed();
     TestFreeWay();
+    TestFlightLook();
+    TestLiveLayouts();
     TestFreeWayGenerated();
     TestFreeWayMutants();
     TestAs27bNamed();

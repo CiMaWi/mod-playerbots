@@ -227,6 +227,8 @@ constexpr Set SIMBUFFS = Bit(75);
 // class-combat-5 KG6: the bot has full ability (no reaction delay, no overlooks), one bot and not the server setting
 // (bit 76)
 constexpr Set FULLABILITY = Bit(76);
+// awareness-8 BA1b: a flight from creatures does not look round for a free way, the old arm (bit 77)
+constexpr Set NOWAY = Bit(77);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -400,6 +402,8 @@ constexpr Row ROWS[] = {
      "instance entry (mod-dungeon-clear ApplyEntryDefaults): simulated flask and food effects from its next entry on; "
      "nothing to apply"},
     {"fullability", Kind::Other, FULLABILITY, "BotSkill::Full: the bot has full ability; nothing to apply"},
+    {"noway", Kind::Other, NOWAY,
+     "a flight's entries (awareness-8 BA1b LookRound): the flight looks for no free way; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -504,6 +508,8 @@ inline bool HearthAllowed(Set set) { return !(set & HEARTH); }
 inline bool LeaveJudged(Set set) { return !(set & LEAVEHOLD); }
 // the retreat from creatures takes a flight only while this holds (awareness AW17: `noretreat`, the stay arm)
 inline bool Retreats(Set set) { return !(set & NORETREAT); }
+// a flight looks round for a free way only while this holds (awareness-8 BA1b: `noway`, the old arm)
+inline bool LooksForWay(Set set) { return !(set & NOWAY); }
 // the rpg quest pick accepts and the quest log upkeep drops only while this holds (a turn-in stays allowed)
 inline bool QuestChoicesAllowed(Set set) { return !(set & NOQUEST); }
 // the dungeon's take list (DungeonQuests.cpp ListOf) is computed while the bot may take a quest, or under takequest
