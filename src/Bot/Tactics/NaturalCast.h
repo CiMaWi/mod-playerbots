@@ -23,9 +23,9 @@
 // KickMemoryFromSkill, by its picture of the enemy: KickedWithin). With a kicker in view the bot fakes with
 // a chance by Knowledge, at most every RepeatMs (Patience) and MaxPerMinute, and draws the cancel point of the bar
 // from Patience with a log-normal spread; the pre-gate stepper cancels the cast at that instant if the kicker still
-// sees it, else the cast finishes. Nothing tells a kicker it faces a fake (DT.12): its own memory of seen cancels is
-// all it has. Every draw comes from a hash of the bot, the cast's start and the spell (no RNG state). The game side is
-// in NaturalCast.cpp; the numbers are FakeConfig's.
+// sees it, else the cast finishes. Nothing tells a kicker it faces a fake (DT.12), and it keeps no count of the cancels
+// it saw. Every draw comes from a hash of the bot, the cast's start and the spell (no RNG state). The game side is in
+// NaturalCast.cpp; the numbers are FakeConfig's.
 
 // The player classes (SharedDefines.h Classes) whose kick is aimed at one enemy
 constexpr uint8 FAKE_CLASS_WARRIOR = 1;       // Pummel, Shield Bash

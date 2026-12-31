@@ -26,7 +26,7 @@ namespace PvpCatalogueRules
 using namespace PvpItemGroups;
 
 // The tier of an item named "<prefix> Gladiator's ...", or NoTier
-uint8 TierOfName(std::string const& name, std::vector<std::vector<std::string>> const& tiers)
+inline uint8 TierOfName(std::string const& name, std::vector<std::vector<std::string>> const& tiers)
 {
     std::string const lower = Lower(name);
     size_t const pos = lower.find(" gladiator's");
@@ -42,7 +42,7 @@ uint8 TierOfName(std::string const& name, std::vector<std::vector<std::string>> 
 }
 
 // The lower requirement: an offer a bot can buy first, then rating, arena points and honor
-bool Cheaper(PvpCatalogue::Offer const& a, PvpCatalogue::Offer const& b)
+inline bool Cheaper(PvpCatalogue::Offer const& a, PvpCatalogue::Offer const& b)
 {
     return std::tie(a.TokenCost, a.Rating, a.ArenaPoints, a.Honor) <
            std::tie(b.TokenCost, b.Rating, b.ArenaPoints, b.Honor);
@@ -50,10 +50,9 @@ bool Cheaper(PvpCatalogue::Offer const& a, PvpCatalogue::Offer const& b)
 
 // The usable offers, the lowest requirement per item. stepOf (the open steps' items) set: only its items, which may
 // cost items only, and the trinkets that free from control; null: every PvP offer bought with honor or arena points
-std::unordered_map<uint32, PvpCatalogue::Offer const*> BestOffers(std::vector<PvpCatalogue::Offer> const& offers,
-                                                                  uint32 cap,
-                                                                  std::unordered_map<uint32, uint8> const* stepOf,
-                                                                  PvpCatalogue::SkipCounts& skipped)
+inline std::unordered_map<uint32, PvpCatalogue::Offer const*> BestOffers(
+    std::vector<PvpCatalogue::Offer> const& offers, uint32 cap, std::unordered_map<uint32, uint8> const* stepOf,
+    PvpCatalogue::SkipCounts& skipped)
 {
     uint8 const floor = PvpCatalogue::LevelFloor(cap);
     std::unordered_map<uint32, PvpCatalogue::Offer const*> best;
@@ -91,7 +90,7 @@ std::unordered_map<uint32, PvpCatalogue::Offer const*> BestOffers(std::vector<Pv
     return best;
 }
 
-PvpCatalogue::CatalogueItem ToCatalogueItem(PvpCatalogue::Offer const& offer, uint8 tier)
+inline PvpCatalogue::CatalogueItem ToCatalogueItem(PvpCatalogue::Offer const& offer, uint8 tier)
 {
     PvpCatalogue::CatalogueItem item;
     item.Entry = offer.Entry;
@@ -107,7 +106,7 @@ PvpCatalogue::CatalogueItem ToCatalogueItem(PvpCatalogue::Offer const& offer, ui
     return item;
 }
 
-void SortCatalogue(std::vector<PvpCatalogue::CatalogueItem>& catalogue)
+inline void SortCatalogue(std::vector<PvpCatalogue::CatalogueItem>& catalogue)
 {
     std::sort(catalogue.begin(), catalogue.end(),
               [](PvpCatalogue::CatalogueItem const& a, PvpCatalogue::CatalogueItem const& b)

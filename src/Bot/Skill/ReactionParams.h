@@ -163,7 +163,7 @@ struct ReactionReevalParams
 
 struct ReactionMemoryParams  // G0h3-b
 {
-    // A cast gone within EndToleranceMs of its bar's end finished
+    // Two bars of one spell that end within EndToleranceMs are the same cast
     uint32 EndToleranceMs = 150;
 };
 

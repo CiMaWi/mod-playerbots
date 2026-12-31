@@ -35,7 +35,6 @@ using PvpCatalogueRules::Cheaper;
 namespace
 {
 constexpr uint32 CcBreakSpell = 42292;  // removes movement impairing and loss of control effects: the PvP trinket
-
 }  // namespace
 
 void PvpCatalogue::Load()
