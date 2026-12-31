@@ -134,9 +134,9 @@ std::uint64_t GameMs() { return GameTime::GetGameTime().count() * 1000ULL; }
 
 namespace
 {
-// Awareness-7 AZ13 (AZ.6): the row of a quest's creature, `quest_field creature_mark` (written; reason killed or shut)
+// Awareness-7 AZ13 (AZ.6): the row of a creature's mark, `quest_field creature_mark` (written; reason killed or shut)
 // or `creature_clear` (reason FailureBook::Ended::why); value the creature's entry, alternatives the level and the
-// minutes of the pause as written, ref the quest
+// minutes of the pause as written, ref a quest of the order that wrote it
 void LogCreature(Player* bot, std::string_view choice, std::string_view reason, FailureBook::Entry const& entry)
 {
     constexpr float MS_PER_MINUTE = 60000.0f;
@@ -144,22 +144,23 @@ void LogCreature(Player* bot, std::string_view choice, std::string_view reason, 
         bot, WorldLogFormat::DecisionKind::QuestField, choice, reason,
         static_cast<float>(FailureBook::CreatureOf(entry.subject)),
         {{"level", static_cast<float>(entry.level)}, {"pause_min", static_cast<float>(entry.pauseMs) / MS_PER_MINUTE}},
-        FailureBook::QuestOf(entry.subject));
+        entry.quests.empty() ? 0 : entry.quests.front());
 }
 }  // namespace
 
 void LogCreatureMarks(Player* bot, GoalApply::BotGoals const& goals, std::string_view reason,
-                      std::vector<QuestCreature> const& written)
+                      std::vector<GoalApply::Marked> const& marked)
 {
-    for (QuestCreature const& there : written)
+    for (GoalApply::Marked const& one : marked)
         if (FailureBook::Entry const* const entry =
-                FailureBook::LiveOf(goals.failures, FailureBook::CreatureSubject(there.quest, there.creature),
-                                    FailureBook::Cause::CreatureThere, bot->GetLevel(), GameMs()))
+                one.joined ? nullptr
+                           : FailureBook::LiveOf(goals.failures, FailureBook::CreatureSubject(one.creature),
+                                                 FailureBook::Cause::CreatureThere, bot->GetLevel(), GameMs()))
             LogCreature(bot, "creature_mark", reason, *entry);
 }
 
 // The credits since the last call, the quests that left the log and the entries that ended, a judged danger's and a
-// quest's creature's with a row:
+// creature's mark's with a row:
 // before the book is read, and around each write to it (FailureBook::ReadProgress)
 void SettleFailures(Player* bot, GoalApply::BotGoals& goals)
 {

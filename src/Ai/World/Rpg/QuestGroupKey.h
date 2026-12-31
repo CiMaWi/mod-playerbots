@@ -60,11 +60,8 @@ inline void MixDanger(Mix& mix, Goals::Situation const& situation)
         mix(entry.level);
     }
     mix(situation.remembered.danger.size());
-    for (QuestCreature const& closed : situation.remembered.creatures)
-    {
-        mix(closed.quest);
-        mix(closed.creature);
-    }
+    for (std::uint32_t const creature : situation.remembered.creatures)
+        mix(creature);
     mix(situation.remembered.creatures.size());
 }
 

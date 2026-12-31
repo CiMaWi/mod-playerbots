@@ -284,11 +284,12 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrderRun const& run, QuestOrderEnd end)
 // end in place does above; any other end (a take-over) leaves the order to be given again and counts nothing but
 // where the bot left it (questing-4 QU35, GoalApply::NoteOrderLeft). O(1). A status danger is as OnOrderEnd's
 void OnOrderFailed(PlayerbotAI* botAI, QuestOrderRun const& run, StatusEnd::Outcome outcome, char const* note);
-// Awareness-7 AZ13 (AZ.6): a creature of this entry killed the bot. While its route's running order is field work, the
-// death counts for the order's quests; the second to the same creature on the same quest closes the quest's nodes
-// beside it (FailureBook, `quest_field creature_mark killed`) and asks a new plan. So does the third order of a quest
-// in a row whose ways the same creature shut (`creature_mark shut`, OnOrderEnd and OnOrderFailed). The bot's map
-// thread; O(the book)
+// Awareness-7 AZ13, awareness-8 BA12 (BA.3): a creature of this entry killed the bot. While its route's running order
+// is field work, the death counts, whatever the quest; the second to the same creature writes its mark (FailureBook,
+// `quest_field creature_mark killed`), which closes the nodes of those orders and the nodes beside the creature for
+// every quest, and asks a new plan. So does the third order in a row whose ways the same creature shut (`creature_mark
+// shut`, OnOrderEnd and OnOrderFailed). While the mark holds, one more death or shut order closes its node at once. The
+// bot's map thread; O(the book)
 void NoteKilledBy(PlayerbotAI* botAI, std::uint32_t creature);
 // Groups-guilds WS18g (WS.65): an errand trip's status ended. While the route's running order is the member's share of
 // its group's service stop, a finished trip that gave something of its needs (GoalApply::ServiceGave) ends it done, a
@@ -303,7 +304,8 @@ void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome);
 // thousandths), the row's alternative `own`
 void NoteDangerJudged(PlayerbotAI* botAI, QuestOrder const& order, DangerNode const& left, std::uint32_t own);
 // A credit at an order's node, the strongest fight begun alone there `taken` (QuestOrderRun::taken; in a group none):
-// what failed at the node is forgotten, a judged danger only by a fight as strong (GoalApply::NoteNodeSuccess, WS.40;
+// what failed at the node is forgotten, a creature's mark that closes the node too (`creature_clear credit`), a judged
+// danger only by a fight as strong (GoalApply::NoteNodeSuccess, WS.40;
 // `quest_field danger_clear held`) or as the credit of a quest it is about (`credit`). The bot's map thread. True: no
 // judged danger holds there now, also when a read of the book found the credit first
 bool NoteCreditAt(PlayerbotAI* botAI, std::uint32_t node, DangerNode const& taken);
