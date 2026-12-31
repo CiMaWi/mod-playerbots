@@ -387,7 +387,12 @@ void PlayerbotAI::WakeForDue()
 void PlayerbotAI::SleepUntil(uint32 timerMs)
 {
     bool const asked = std::exchange(orderWaitAsked, false);
-    uint32 const fallbackMs = GetReactDelay();
+    uint32 const reactMs = GetReactDelay();
+    sleepPaced = reactPaced;
+    // LI27a: under the test constraint `noclock` neither the regular nor the standing look comes; the travel pace's
+    // looks, events, timers and the order's wait stay
+    bool const noClock = TestConstraints::ClockStopped(testConstraints) && !sleepPaced;
+    uint32 const fallbackMs = noClock ? TestConstraints::NO_CLOCK_MS : reactMs;
     bool byTimer = false;
     uint32 const sleepMs = BotEvents::SleepMs(fallbackMs, timerMs, byTimer);
     if (!byTimer)
@@ -400,12 +405,15 @@ void PlayerbotAI::SleepUntil(uint32 timerMs)
             sleepCause = fallbackMs <= BotEvents::STEP_CHECK_MS ? BotEvents::Cause::Step : BotEvents::Cause::Fallback;
             // Logic cost LH18: a check that ended in the order's wait names its next one, where the poll's step would
             // follow it. It stays a `step` check (the `Standing poll:` rows)
-            if (asked && fallbackMs == BotEvents::STEP_CHECK_MS && !holdDelay && !thinkDelay)
+            if (asked && reactMs == BotEvents::STEP_CHECK_MS && !holdDelay && !thinkDelay)
             {
                 uint32 const now = getMSTime();
                 uint32 const dueMs = NewRpgHelpers::OrderWaitMs(this, now);
-                if (dueMs > nextAICheckDelay)
-                    SetOrderWait(dueMs, nextAICheckDelay, now);
+                uint32 const stepMs = noClock ? BotEvents::STEP_CHECK_MS : nextAICheckDelay;
+                if (dueMs > stepMs)
+                    SetOrderWait(dueMs, stepMs, now);
+                else if (noClock && dueMs && WakeIn(dueMs))
+                    sleepCause = BotEvents::Cause::Timer;
             }
         }
         return;

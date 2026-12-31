@@ -14,6 +14,7 @@
 
 #include "BotEvents.h"
 #include "BotStepRows.h"
+#include "ClockFinds.h"
 
 namespace
 {
@@ -236,6 +237,32 @@ int main()
                       EmptyEventKinds(BotEvents::Kill | BotEvents::Packet)[1] == BotEvents::Packet,
                   "empty event: the higher bit is counted too (a lowest-bit-only rule fails)");
         }
+    }
+
+    // LI27a: what only the clock finds
+    {
+        using ClockFinds::Done;
+        using ClockFinds::Look;
+        Done const act{false, false, false, "", "loot"};
+        Check(ClockFinds::FindName({Cause::Fallback}, "do quest", act) == "Clock find: regular, do quest, loot",
+              "find: a regular look's action");
+        Check(ClockFinds::FindName({Cause::Step}, "idle", act) == "Clock find: step, idle, loot",
+              "find: a standing look's action");
+        Check(ClockFinds::FindName({Cause::Step, 0, false, true}, "idle", act) == "Clock find: pace, idle, loot",
+              "find: a paced look is named pace");
+        // A planted wrong cause: none of these is the clock's, so no rule may call them a find
+        for (Look const& look : {Look{Cause::Event}, Look{Cause::Timer}, Look{Cause::Hold},
+                                 Look{Cause::Fallback, BotEvents::Kill}, Look{Cause::Step, 0, true}})
+            Check(ClockFinds::FindName(look, "idle", act).empty(), "find: a look something asked for is none");
+        Check(ClockFinds::FindName({Cause::Fallback}, "idle", Done{}).empty(), "find: nothing done is none");
+        Check(ClockFinds::What({true, true, true, "invite", "a"}) == "command" &&
+                  ClockFinds::What({false, true, true, "invite", "a"}) == "reply" &&
+                  ClockFinds::What({false, false, true, "invite", "a"}) == "packet invite" &&
+                  ClockFinds::What({false, false, true, "", "a"}) == "plan" &&
+                  ClockFinds::What({false, false, false, "", "a"}) == "a",
+              "find: command, reply, packet, plan, action");
+        Check(ClockFinds::NoOpReason("random bot update") && !ClockFinds::NoOpReason("loot"), "find: the no-ops");
+        Check(ClockFinds::ChanceName("often", "do quest") == "Chance trigger: often, do quest", "chance: name");
     }
 
     std::cout << "bot-events selftest: " << (checks - failed) << "/" << checks << " checks passed\n";

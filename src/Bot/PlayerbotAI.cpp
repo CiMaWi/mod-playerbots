@@ -56,6 +56,7 @@
 #include "CheckMountStateAction.h"
 #include "ChunkPass.h"
 #include "ClassQuestCompletion.h"
+#include "ClockFinds.h"
 #include "CombatNames.h"
 #include "CombatRecord.h"
 #include "CombatStepRows.h"
@@ -669,6 +670,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // The scheduler's record of this check: what brought it (the idle line, the counts by cause)
     lastCause = std::exchange(sleepCause, BotEvents::Cause::Fallback);
     lastWokenBy = std::exchange(wokenBy, 0);
+    lastOrderDue = std::exchange(orderDue, false);
+    lastPaced = std::exchange(sleepPaced, false);
     if (PerfMonitor::IsEnabled())
         PerfMonitor::CountCall(
             sPerfMonitor.acquire(PERF_MON_TOTAL, std::string("Scheduler check: ") + BotEvents::CauseName(lastCause)));
@@ -1087,6 +1090,11 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         stepBefore = SnapStep(bot, rpgInfo);
         BotStepRows::tally.part = BotStepRows::PartOther;
         BotStepRows::tally.action.clear();
+        BotStepRows::tally.findAction.clear();
+        BotStepRows::tally.packet.clear();
+        BotStepRows::tally.command = false;
+        BotStepRows::tally.reply = false;
+        BotStepRows::tally.planned = false;
     }
 
     // What the bot had in view at its last check is still its event (Reaction.h, Away)
@@ -1131,6 +1139,13 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         if (lastCause == BotEvents::Cause::Event && outcome == BotStepRows::Outcome::None)
             for (std::uint32_t const bit : BotStepRows::EmptyEventKinds(lastWokenBy))
                 PerfMonitor::CountCall(EmptyEventRow(bit, status));
+        // LI27a: a find of the clock
+        std::string const find =
+            ClockFinds::FindName({lastCause, lastWokenBy, lastOrderDue, lastPaced}, BotStepRows::StatusWord(status),
+                                 {BotStepRows::tally.command, BotStepRows::tally.reply, BotStepRows::tally.planned,
+                                  BotStepRows::tally.packet, BotStepRows::tally.findAction});
+        if (!find.empty())
+            PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, find));
     }
 
     // A cast begun in this check: its window prices a reaction to what begins meanwhile (ReactionBusyState)
@@ -1328,6 +1343,8 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
             }
 
             ChatReplyAction::ChatReplyDo(bot, it->m_type, it->m_guid1, it->m_msg, it->m_chanName, it->m_name);
+            if (PerfMonitor::IsEnabled())
+                BotStepRows::tally.reply = true;
             it = replies.erase(it);
         }
 
@@ -1429,7 +1446,10 @@ void PlayerbotAI::HandleCommands()
             continue;
         }
 
-        if (!helper.ParseChatCommand(command, owner) && it->GetType() == CHAT_MSG_WHISPER)
+        bool const parsed = helper.ParseChatCommand(command, owner);
+        if (parsed && PerfMonitor::IsEnabled())
+            BotStepRows::tally.command = true;
+        if (!parsed && it->GetType() == CHAT_MSG_WHISPER)
         {
             // ostringstream out; out << "Unknown command " << command;
             // TellPlayer(out);
@@ -6671,7 +6691,9 @@ void PlayerbotAI::RecordQuestAbandoned(uint32 questId, QuestAbandonReason reason
 uint32 PlayerbotAI::GetReactDelay()
 {
     // Out of combat travel sets its own pace (BotTravel::PaceMs: a transport leg's scan, the loot's pace)
-    if (std::optional<uint32> const paceMs = bot->IsInCombat() ? std::nullopt : botTravel->PaceMs())
+    std::optional<uint32> const paceMs = bot->IsInCombat() ? std::nullopt : botTravel->PaceMs();
+    reactPaced = paceMs.has_value();
+    if (paceMs)
         return *paceMs;
     // A standing bot with work looks again soon (questing WQ55): the regular check's seconds are for a bot on its
     // way, which the end of its move wakes, and for one without work. Work is a quest, an errand trip, a plan

@@ -1092,6 +1092,12 @@ protected:
     uint32 lastWokenBy = 0;
     BotEvents::Cause sleepCause = BotEvents::Cause::Fallback;
     BotEvents::Cause lastCause = BotEvents::Cause::Fallback;
+    // LI27a: whether the last check ended the order's wait at its due time; whether the travel pace timed the sleep
+    // before it (GetReactDelay says which, SleepUntil keeps it)
+    bool lastOrderDue = false;
+    bool reactPaced = false;
+    bool sleepPaced = false;
+    bool lastPaced = false;
     Action* chainRan = nullptr;
     Action* chainLast = nullptr;
     uint32 chainLastMs = 0;

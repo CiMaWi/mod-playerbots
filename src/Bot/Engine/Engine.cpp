@@ -23,6 +23,7 @@
 #include "ByteBuffer.h"
 #include "CandidateRules.h"
 #include "CastSource.h"
+#include "ClockFinds.h"
 #include "CombatNames.h"
 #include "CombatRecord.h"
 #include "CombatStepRows.h"
@@ -1394,6 +1395,10 @@ bool Engine::ListenAndExecute(Action* action, Event event)
     // LG16: the action that took the check's step = the first executed one (counter only, PerfMonitor on)
     if (actionExecuted && BotStepRows::tally.action.empty() && PerfMonitor::IsEnabled())
         BotStepRows::tally.action = action->getName();
+    // LI27a: the first that did something, for the `Clock find:` row
+    if (actionExecuted && PerfMonitor::IsEnabled() && BotStepRows::tally.findAction.empty() &&
+        !ClockFinds::NoOpReason(action->getName()))
+        BotStepRows::tally.findAction = action->getName();
 
     actionExecuted = actionExecutionListeners.OverrideResult(action, actionExecuted, event);
     actionExecutionListeners.After(action, actionExecuted, event);

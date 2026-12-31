@@ -181,6 +181,13 @@ struct Tally
     std::uint32_t valueHandleHits = 0;
     // LI19: nanoseconds in Engine::DoNextAction, counted only with the PerfMonitor on
     std::uint64_t engineNs = 0;
+    // LI27a: what the check did, for the `Clock find:` row (ClockFinds.h); reset as the check begins, with the
+    // PerfMonitor on. The action is the first executed one that is no no-op, unlike `action`
+    bool command = false;
+    bool reply = false;
+    bool planned = false;
+    std::string packet;
+    std::string findAction;
 };
 
 inline thread_local Tally tally;

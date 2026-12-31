@@ -10,8 +10,10 @@
 #include <string>
 
 #include "Awareness.h"
+#include "BotStepRows.h"
 #include "CastWatch.h"
 #include "CharmInfo.h"
+#include "ClockFinds.h"
 #include "CombatTallyState.h"
 #include "CombatTarget.h"
 #include "Corpse.h"
@@ -26,6 +28,7 @@
 #include "NewRpgTriggers.h"
 #include "ObjectGuid.h"
 #include "PartyMemberWithoutItemValue.h"
+#include "PerfMonitor.h"
 #include "PetRules.h"
 #include "PetsAction.h"
 #include "Player.h"
@@ -325,7 +328,18 @@ bool RandomTrigger::IsActive()
     if (k < 1)
         k = 1;
 
-    return (rand() % k) == 0;
+    if ((rand() % k) != 0)
+        return false;
+
+    // LI27a: how often each chance trigger fires, by the bot's status (a counter only)
+    if (PerfMonitor::IsEnabled())
+    {
+        uint32 const status =
+            BotStepRows::StatusIndex(static_cast<int>(botAI->rpgInfo.GetStatus()), bot->IsInCombat(), bot->IsAlive());
+        PerfMonitor::CountCall(
+            sPerfMonitor.acquire(PERF_MON_TOTAL, ClockFinds::ChanceName(getName(), BotStepRows::StatusWord(status))));
+    }
+    return true;
 }
 
 bool OftenTrigger::IsActive()
