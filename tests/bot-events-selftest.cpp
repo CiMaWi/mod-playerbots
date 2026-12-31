@@ -262,6 +262,18 @@ int main()
                   ClockFinds::What({false, false, false, "", "a"}) == "a",
               "find: command, reply, packet, plan, action");
         Check(ClockFinds::NoOpReason("random bot update") && !ClockFinds::NoOpReason("loot"), "find: the no-ops");
+        // LI27c: what brings no look is no find; a request is one (a planted name must not be left out)
+        for (char const* const name :
+             {"xpgain", "cast failed", "group destroyed", "receive emote", "receive text emote"})
+            Check(ClockFinds::LeftOutReason(name) &&
+                      ClockFinds::FindName({Cause::Fallback}, "idle", Done{false, false, false, name, ""}).empty(),
+                  "find: a packet left out is none");
+        for (char const* const name : {"group invite", "loot roll", "trade status", "item push result"})
+            Check(!ClockFinds::LeftOutReason(name) &&
+                      ClockFinds::What({false, false, false, name, "a"}) == std::string("packet ") + name,
+                  "find: a request is one");
+        Check(ClockFinds::What({false, false, false, "xpgain", "loot"}) == "loot" && ClockFinds::NoOpReason("xp gain"),
+              "find: a packet left out hides no action");
         Check(ClockFinds::ChanceName("often", "do quest") == "Chance trigger: often, do quest", "chance: name");
     }
 

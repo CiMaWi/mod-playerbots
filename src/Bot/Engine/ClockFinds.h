@@ -43,6 +43,24 @@ inline char const* NoOpReason(std::string_view action)
     // manager's housekeeping, not something the bot found
     if (action == "random bot update")
         return "says true without acting; the manager's housekeeping";
+    // Forgets the deaths in a row and may tell of the kill in chat. Every look handles the packets it finds before it
+    // decides, so whatever reads that count after the experience came reads it forgotten, whenever the look comes
+    if (action == "xp gain")
+        return "handled before any decision that reads the count of deaths";
+    return nullptr;
+}
+
+// A packet the bot has a handler for and that brings no look (LI27c): it comes in masses, or leads to nothing. Its
+// reason, or nullptr for one that wakes the bot. Found by the clock, it is no find either
+inline char const* LeftOutReason(std::string_view packet)
+{
+    if (packet == "xpgain")
+        return "its action's work is handled before any decision that reads it (NoOpReason)";
+    if (packet == "cast failed" || packet == "group destroyed")
+        return "no strategy has an action for it";
+    // An emote that names the bot wakes it all the same (PlayerbotAI::HandleBotOutgoingPacket)
+    if (packet == "receive emote" || packet == "receive text emote")
+        return "others' emotes: every player around gets them";
     return nullptr;
 }
 
@@ -60,7 +78,7 @@ inline std::string What(Done const& done)
         return "command";
     if (done.reply)
         return "reply";
-    if (!done.packet.empty())
+    if (!done.packet.empty() && !LeftOutReason(done.packet))
         return "packet " + done.packet;
     if (done.planned)
         return "plan";

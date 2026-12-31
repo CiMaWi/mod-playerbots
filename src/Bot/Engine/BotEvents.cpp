@@ -22,6 +22,7 @@
 #include "NewRpgAction.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "PlayerScript.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
@@ -341,10 +342,24 @@ public:
             CastWatch::Gone(spell, caster);
     }
 };
+
+class BotEventsPlayerScript : public PlayerScript
+{
+public:
+    BotEventsPlayerScript() : PlayerScript("BotEventsPlayerScript", {PLAYERHOOK_ON_PLAYER_RESURRECT}) {}
+
+    // A mate that comes back to life is news to its whole group, as its death is: who waited for it goes on
+    void OnPlayerResurrect(Player* player, float /*restorePercent*/, bool& /*applySickness*/) override
+    {
+        if (player)
+            NotifyGroup(player, BotEvents::AllyHurt);
+    }
+};
 }  // namespace
 
 void AddBotEventScripts()
 {
     new BotEventsUnitScript();
     new BotEventsSpellScript();
+    new BotEventsPlayerScript();
 }

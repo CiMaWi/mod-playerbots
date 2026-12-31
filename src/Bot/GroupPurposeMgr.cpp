@@ -17,6 +17,7 @@
 #include "AssemblyConfig.h"
 #include "AssemblyMgr.h"
 #include "AssemblyRules.h"
+#include "BotEvents.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "CompanyWishes.h"
@@ -1442,6 +1443,41 @@ void GroupPurposeMgr::DeleteRow(uint32 asker)
     PlayerbotsDatabase.Execute(stmt);
 }
 
+namespace
+{
+// The asker of a purpose and its group's bots, wherever they are: only noted, their own updates read the view
+void WakeParty(GroupPurposeMgr::ViewEntry const& entry)
+{
+    auto const wake = [](Player* player)
+    {
+        if (PlayerbotAI* const botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
+            botAI->Notify(BotEvents::Work);
+    };
+    wake(ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(entry.asker)));
+    Group const* const group = entry.group ? sGroupMgr->GetGroupByGUID(entry.group) : nullptr;
+    for (GroupReference const* ref = group ? group->GetFirstMember() : nullptr; ref; ref = ref->next())
+        wake(ref->GetSource());
+}
+
+// LI27c: a purpose that came, changed (its plan, step, meeting place, who waits) or ended wakes those it is about; the
+// view is published at every change of any purpose, so only the changed ones
+void WakeChanged(GroupPurposeMgr::View const& was, GroupPurposeMgr::View const& now)
+{
+    for (auto const& [asker, entry] : now.byAsker)
+    {
+        auto const old = was.byAsker.find(asker);
+        if (old == was.byAsker.end() || !(old->second == entry))
+            WakeParty(entry);
+    }
+    for (auto const& [asker, entry] : was.byAsker)
+    {
+        auto const next = now.byAsker.find(asker);
+        if (next == now.byAsker.end() || next->second.group != entry.group)
+            WakeParty(entry);
+    }
+}
+}  // namespace
+
 void GroupPurposeMgr::Publish()
 {
     auto view = std::make_shared<View>();
@@ -1472,7 +1508,10 @@ void GroupPurposeMgr::Publish()
             view->byGroup.emplace(purpose->group, entry);
     }
 
-    viewSlot.Publish(std::move(view));
+    std::shared_ptr<View const> const was = CurrentView();
+    std::shared_ptr<View const> const now = std::move(view);
+    viewSlot.Publish(now);
+    WakeChanged(*was, *now);
     _generation.fetch_add(1, std::memory_order_release);
 }
 

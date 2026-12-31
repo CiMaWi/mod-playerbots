@@ -67,6 +67,8 @@ public:
         DungeonCompanyRules::Facts run;
         // A set-out raid's leader stood inside (WPE34, GroupPurposeRules::WayInOf): the others go in behind it
         bool leaderIn = false;
+
+        bool operator==(ViewEntry const&) const = default;
     };
     struct View
     {

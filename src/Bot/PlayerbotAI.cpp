@@ -384,19 +384,23 @@ void PacketHandlingHelper::Handle(ExternalEventHelper& helper)
     }
 }
 
-void PacketHandlingHelper::AddPacket(WorldPacket const& packet)
+bool PacketHandlingHelper::AddPacket(WorldPacket const& packet)
 {
     if (packet.empty())
-        return;
+        return false;
     // assert(handlers);
     // assert(packet);
     // assert(packet.GetOpcode());
     // The opcode test first and without the lock: most packets have no handler
-    if (handlers.find(packet.GetOpcode()) == handlers.end())
-        return;
+    auto const handler = handlers.find(packet.GetOpcode());
+    if (handler == handlers.end())
+        return false;
 
-    std::lock_guard<std::mutex> const guard(queueLock);
-    queue.push(WorldPacket(packet));
+    {
+        std::lock_guard<std::mutex> const guard(queueLock);
+        queue.push(WorldPacket(packet));
+    }
+    return !ClockFinds::LeftOutReason(handler->second);
 }
 
 PlayerbotAI::PlayerbotAI()
@@ -503,6 +507,8 @@ PlayerbotAI::PlayerbotAI(Player* bot)
     botOutgoingPacketHandlers.AddHandler(SMSG_TRADE_STATUS_EXTENDED, "trade status extended");
     botOutgoingPacketHandlers.AddHandler(SMSG_LOOT_RESPONSE, "loot response");
     botOutgoingPacketHandlers.AddHandler(SMSG_ITEM_PUSH_RESULT, "item push result");
+    // LI27c: an open roll is voted by this wake, not by chance at a look (the trigger "very often")
+    botOutgoingPacketHandlers.AddHandler(SMSG_LOOT_START_ROLL, "loot roll");
     botOutgoingPacketHandlers.AddHandler(SMSG_LOOT_ROLL_WON, "loot roll won");
     botOutgoingPacketHandlers.AddHandler(SMSG_PARTY_COMMAND_RESULT, "party command");
     botOutgoingPacketHandlers.AddHandler(SMSG_LEVELUP_INFO, "levelup");
@@ -1319,10 +1325,12 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     // after it; the replies not due yet go back in front of any queued meanwhile
     std::vector<WorldPacket> heard;
     std::list<ChatQueuedReply> replies;
+    bool commands = false;
     {
         std::lock_guard<std::mutex> const guard(chatLock);
         heard.swap(chatInbox);
         replies.splice(replies.end(), chatReplies);
+        commands = !chatCommands.empty();
     }
 
     for (WorldPacket const& packet : heard)
@@ -1355,7 +1363,7 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
         }
     }
 
-    if (!chatCommands.empty())
+    if (commands)
     {
         PerfMonitorScope const commandsScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAI commands"));
         HandleCommands();
@@ -1422,29 +1430,39 @@ void PlayerbotAI::HandleCommands()
 {
     ExternalEventHelper helper(aiObjectContext);
 
-    for (auto it = chatCommands.begin(); it != chatCommands.end();)
+    // One by one, each taken out under chatLock and handled after it, those queued meanwhile too; the ones not due yet
+    // go back in front
+    std::list<ChatCommandHolder> later;
+    std::list<ChatCommandHolder> taken;
+    while (true)
     {
-        time_t& checkTime = it->GetTime();
+        taken.clear();
+        {
+            std::lock_guard<std::mutex> const guard(chatLock);
+            if (chatCommands.empty())
+            {
+                chatCommands.splice(chatCommands.begin(), later);
+                return;
+            }
+            taken.splice(taken.begin(), chatCommands, chatCommands.begin());
+        }
+
+        auto const it = taken.begin();
+        time_t const checkTime = it->GetTime();
         if (checkTime && GetEpochTime().count() < checkTime)
         {
-            ++it;
+            later.splice(later.end(), taken);
             continue;
         }
 
         // The sender may have logged out or lost permission while the command waited; drop it silently.
         Player* owner = ObjectAccessor::FindPlayer(it->GetOwnerGuid());
         if (!owner || !GetSecurity()->CheckLevelFor(it->GetRequiredLevel(), true, owner))
-        {
-            it = chatCommands.erase(it);
             continue;
-        }
 
         std::string const& command = it->GetCommand();
         if (command.empty())
-        {
-            it = chatCommands.erase(it);
             continue;
-        }
 
         bool const parsed = helper.ParseChatCommand(command, owner);
         if (parsed && PerfMonitor::IsEnabled())
@@ -1455,9 +1473,34 @@ void PlayerbotAI::HandleCommands()
             // TellPlayer(out);
             // helper.ParseChatCommand("help");
         }
-
-        it = chatCommands.erase(it);
     }
+}
+
+void PlayerbotAI::QueueCommand(ChatCommandHolder const& command)
+{
+    {
+        std::lock_guard<std::mutex> const guard(chatLock);
+        chatCommands.push_back(command);
+    }
+    Notify(BotEvents::Packet);
+}
+
+uint32 PlayerbotAI::ChatDueMs()
+{
+    std::lock_guard<std::mutex> const guard(chatLock);
+    if (chatReplies.empty() && chatCommands.empty())
+        return std::numeric_limits<uint32>::max();
+
+    // Their times are whole seconds of the system clock (GetEpochTime)
+    time_t due = std::numeric_limits<time_t>::max();
+    for (ChatQueuedReply const& reply : chatReplies)
+        due = std::min(due, reply.m_time);
+    for (ChatCommandHolder& command : chatCommands)
+        due = std::min(due, command.GetTime());
+    int64 const nowMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(Acore::Time::SystemNow().time_since_epoch()).count();
+    int64 const leftMs = static_cast<int64>(due) * IN_MILLISECONDS - nowMs;
+    return static_cast<uint32>(std::clamp<int64>(leftMs, 0, std::numeric_limits<uint32>::max()));
 }
 
 // Filled before any map thread runs, so that two of them never fill it at once
@@ -1472,8 +1515,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fr
     if (BotKind::LeaderAsksLeave(bot, &fromPlayer, type, text))
     {
         currentChat = std::pair<ChatMsg, time_t>(CHAT_MSG_WHISPER, 0);
-        chatCommands.push_back(
-            ChatCommandHolder("guild leave", fromPlayer.GetGUID(), PLAYERBOT_SECURITY_DENY_ALL, type));
+        QueueCommand(ChatCommandHolder("guild leave", fromPlayer.GetGUID(), PLAYERBOT_SECURITY_DENY_ALL, type));
         return;
     }
 
@@ -1586,7 +1628,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fr
             }
         }
 
-        chatCommands.push_back(
+        QueueCommand(
             ChatCommandHolder(remaining, fromPlayer.GetGUID(), requiredLevel, type, GetEpochTime().count() + index));
     }
     else if (filtered == "reset")
@@ -1637,7 +1679,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fr
 
     else
     {
-        chatCommands.push_back(ChatCommandHolder(filtered, fromPlayer.GetGUID(), requiredLevel, type));
+        QueueCommand(ChatCommandHolder(filtered, fromPlayer.GetGUID(), requiredLevel, type));
     }
 }
 
@@ -1834,8 +1876,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
     if (BotKind::LeaderAsksLeave(bot, fromPlayer, type, text))
     {
         currentChat = std::pair<ChatMsg, time_t>(CHAT_MSG_WHISPER, 0);
-        chatCommands.push_back(
-            ChatCommandHolder("guild leave", fromPlayer->GetGUID(), PLAYERBOT_SECURITY_DENY_ALL, type));
+        QueueCommand(ChatCommandHolder("guild leave", fromPlayer->GetGUID(), PLAYERBOT_SECURITY_DENY_ALL, type));
         return;
     }
 
@@ -1936,7 +1977,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
             }
         }
 
-        chatCommands.push_back(
+        QueueCommand(
             ChatCommandHolder(remaining, fromPlayer->GetGUID(), requiredLevel, type, GetEpochTime().count() + index));
     }
     else if (filtered == "reset")
@@ -2002,7 +2043,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
     }
     else
     {
-        chatCommands.push_back(ChatCommandHolder(filtered, fromPlayer->GetGUID(), requiredLevel, type));
+        QueueCommand(ChatCommandHolder(filtered, fromPlayer->GetGUID(), requiredLevel, type));
     }
 }
 
@@ -2024,10 +2065,6 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
         packet.read<uint8>(5) == SPELL_FAILED_UNIT_NOT_INFRONT)
         CountTactic(TacticCounter::FaceFails);
     ItemUse::NoteHandlerAnswer(botItems.get(), packet);  // WI26: the item handler's answer to a use in flight
-
-    // The work chain (questing WQ55): the loot window the bot asked for is open, its next check takes the loot
-    if (packet.GetOpcode() == SMSG_LOOT_RESPONSE)
-        Notify(BotEvents::Packet);
 
     switch (packet.GetOpcode())
     {
@@ -2072,17 +2109,31 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
 
             return;
         }
+        case SMSG_TEXT_EMOTE:  // one that names the bot brings its look, the others' come in masses (LI27c)
+        {
+            botOutgoingPacketHandlers.AddPacket(packet);
+            // The source (uint64), the emote, its variant and the name's length (uint32 each), the name
+            constexpr size_t NAME_AT = 20;
+            std::string const& name = bot->GetName();
+            if (packet.size() > NAME_AT + name.size() &&
+                name == reinterpret_cast<char const*>(packet.contents() + NAME_AT))
+                Notify(BotEvents::Packet);
+            return;
+        }
         case SMSG_MESSAGECHAT:  // do not react to self or if not ready to reply
         {
-            if (!sPlayerbotAIConfig.RandomBotTalk)
+            if (!sPlayerbotAIConfig.RandomBotTalk || !Hears(packet))
                 return;
 
-            // The sender's thread: only queued, the bot's own update decides (HandleChatPacket); a bot that has not
-            // updated meanwhile keeps the first CHAT_INBOX_LIMIT
-            std::lock_guard<std::mutex> const guard(chatLock);
-            if (chatInbox.size() < CHAT_INBOX_LIMIT)
+            // The sender's thread: only queued, the bot's own update decides (HandleChatPacket), and at once (LI27c); a
+            // bot that has not updated meanwhile keeps the first CHAT_INBOX_LIMIT
+            {
+                std::lock_guard<std::mutex> const guard(chatLock);
+                if (chatInbox.size() >= CHAT_INBOX_LIMIT)
+                    return;
                 chatInbox.push_back(packet);
-
+            }
+            Notify(BotEvents::Packet);
             return;
         }
         case SMSG_FORCE_MOVE_ROOT:    // CMSG_FORCE_MOVE_ROOT_ACK
@@ -2180,7 +2231,9 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
             NoteItemPush(this, packet);  // PW18: a wearable push noted for the upgrade check; the trigger reads it too
             [[fallthrough]];
         default:
-            botOutgoingPacketHandlers.AddPacket(packet);
+            // What someone wants of the bot, and what it waits for (the loot window, questing WQ55), wakes it (LI27c)
+            if (botOutgoingPacketHandlers.AddPacket(packet))
+                Notify(BotEvents::Packet);
     }
 }
 
@@ -2215,6 +2268,32 @@ int32 PlayerbotAI::CalculateGlobalCooldown(uint32 spellid)
         return sPlayerbotAIConfig.GlobalCoolDown;
 
     return sPlayerbotAIConfig.ReactDelay;
+}
+
+bool PlayerbotAI::Hears(WorldPacket const& packet) const
+{
+    // The type (uint8), the language (uint32), the sender (uint64), 4 unused bytes, a channel line's channel
+    constexpr size_t HEAD = 17;
+    constexpr std::string_view WORLD_CHANNEL{"World", 6};  // with its closing zero
+    if (packet.size() <= HEAD || packet.read<uint32>(1) == static_cast<uint32>(LANG_ADDON) ||
+        ObjectGuid(packet.read<uint64>(5)) == bot->GetGUID())
+        return false;
+
+    switch (packet.read<uint8>(0))
+    {
+        case CHAT_MSG_CHANNEL:
+            return packet.size() < HEAD + WORLD_CHANNEL.size() ||
+                   std::string_view(reinterpret_cast<char const*>(packet.contents() + HEAD), WORLD_CHANNEL.size()) !=
+                       WORLD_CHANNEL;
+        case CHAT_MSG_SAY:
+        case CHAT_MSG_PARTY:
+        case CHAT_MSG_YELL:
+        case CHAT_MSG_WHISPER:
+        case CHAT_MSG_GUILD:
+            return true;
+        default:
+            return false;
+    }
 }
 
 // The bot's own update: the chat it heard (queued by HandleBotOutgoingPacket), with its pause and reply rolls
@@ -2335,12 +2414,14 @@ void PlayerbotAI::HandleChatPacket(WorldPacket const& packet)
 
 void PlayerbotAI::HandleMasterIncomingPacket(WorldPacket const& packet)
 {
-    masterIncomingPacketHandlers.AddPacket(packet);
+    if (masterIncomingPacketHandlers.AddPacket(packet))
+        Notify(BotEvents::Packet);
 }
 
 void PlayerbotAI::HandleMasterOutgoingPacket(WorldPacket const& packet)
 {
-    masterOutgoingPacketHandlers.AddPacket(packet);
+    if (masterOutgoingPacketHandlers.AddPacket(packet))
+        Notify(BotEvents::Packet);
 }
 
 void PlayerbotAI::ChangeEngine(BotState type)

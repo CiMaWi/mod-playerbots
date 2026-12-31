@@ -33,13 +33,13 @@ enum Kind : std::uint32_t
     AuraOff = 1u << 5,      // an aura left it (a control's end, a buff run out)
     AuraGone = 1u << 6,     // an aura it had put on another unit ended (a damage-over-time effect, a control)
     EnemyCast = 1u << 7,    // a unit it fights began a spell, or one began a spell at it
-    AllyHurt = 1u << 8,     // a group member's health fell through a band, or it died
+    AllyHurt = 1u << 8,     // a group member's health fell through a band, or it died or came back to life
     Kill = 1u << 9,         // a unit it fought died (its kill, its group's, its kill credit)
     Hit = 1u << 10,         // its own hit landed (a rage user's rage comes with it)
     CastEnd = 1u << 11,     // its cast or channel ended: done, failed or interrupted (the edge)
     MoveEnd = 1u << 12,     // it stopped moving (the edge)
     VictimGone = 1u << 13,  // the unit it attacked is no longer its victim (the edge)
-    Packet = 1u << 14,      // a packet it waits for came (the loot window)
+    Packet = 1u << 14,      // someone wants something of it: a packet it answers, a command, heard chat
     Died = 1u << 15,        // it died
     Steer = 1u << 16,       // the steering layer's state changed, an entry of a high rank broke, or it handed back
     Work = 1u << 17,        // its work changed outside its check: its plan's job finished, its group's spot moved, a

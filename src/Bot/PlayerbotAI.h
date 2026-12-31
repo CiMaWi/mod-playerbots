@@ -394,7 +394,8 @@ class PacketHandlingHelper
 public:
     void AddHandler(uint16 opcode, std::string const handler);
     void Handle(ExternalEventHelper& helper);
-    void AddPacket(WorldPacket const& packet);
+    // Queues a packet that has a handler; true when it also brings the bot's next look (ClockFinds::LeftOutReason)
+    bool AddPacket(WorldPacket const& packet);
 
 private:
     std::map<uint16, std::string> handlers;  // filled by the constructor, read only afterwards
@@ -1046,9 +1047,16 @@ protected:
     BotState currentState;
     ChatHelper chatHelper;
     std::list<ChatCommandHolder> chatCommands;
+    // Any thread: the sender's. The command is queued and the bot looks at it at once, or at the command's own time
+    void QueueCommand(ChatCommandHolder const& command);
+    // The time to the first queued reply or command, 0 for one that is due; UINT32_MAX for none
+    uint32 ChatDueMs();
+    // Whether a chat line may get an answer (HandleChatPacket): no system line, no monster's, not the bot's own
+    bool Hears(WorldPacket const& packet) const;
     // Chat the bot hears (SMSG_MESSAGECHAT while Playerbots.RandomBotTalk) arrives on the sender's thread: the hook
     // only queues it, and the bot's own update decides on it (HandleChatPacket) and sends the replies that are due.
-    // chatLock (a leaf, never held while a packet or a reply is handled) guards chatInbox and chatReplies
+    // chatLock (a leaf, never held while a packet, a reply or a command is handled) guards chatInbox, chatReplies and
+    // chatCommands
     void HandleChatPacket(WorldPacket const& packet);
     std::mutex chatLock;
     std::vector<WorldPacket> chatInbox;

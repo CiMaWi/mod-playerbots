@@ -24,9 +24,14 @@ bool AcceptResurrectAction::Execute(Event event)
         return false;
 
     // The core refuses accepts during the corpse-reclaim delay and deletes the
-    // request; hold until the delay ends. The pending trigger re-runs this action.
+    // request; hold until the delay ends. The pending trigger re-runs this action, at a look a second (LI27c: the core
+    // tells only whether the delay runs, not for how long).
+    constexpr uint32 DELAY_LOOK_MS = 1000;
     if (bot->HasResurrectRequestTimer() && !bot->InArena() && bot->HasCorpseReclaimDelay())
+    {
+        botAI->LookAgainIn(DELAY_LOOK_MS);
         return false;
+    }
 
     WorldPacket packet(CMSG_RESURRECT_RESPONSE, 8 + 1);
     packet << _casterGuid;

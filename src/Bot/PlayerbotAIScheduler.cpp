@@ -258,11 +258,12 @@ bool PlayerbotAI::SleepsOutGap(uint32 nowMs)
 
 // The first thing the bot waits for and can foresee: its cast's end, and in combat the end of its global cooldown,
 // the next cooldown to end, the energy a trigger found missing, a short wait an action asked for (a turn before a
-// cast). UINT32_MAX for none
+// cast), its next chat reply. UINT32_MAX for none
 uint32 PlayerbotAI::NextTimerMs()
 {
-    uint32 next = std::numeric_limits<uint32>::max();
-    uint32 const askedMs = std::exchange(lookAgainMs, next);
+    // LI27c: a reply or a command put off to its time and the look a rule asked for, for a dead bot too
+    uint32 const chatMs = ChatDueMs();
+    uint32 next = std::min(chatMs, std::exchange(lookAgainMs, std::numeric_limits<uint32>::max()));
     if (!bot->IsAlive())
         return next;
 
@@ -283,7 +284,6 @@ uint32 PlayerbotAI::NextTimerMs()
         return std::min(left, std::max<uint32>(lookMs, sPlayerbotAIConfig.ReactDelay));
     }
 
-    next = askedMs;
     // A bot on its way sleeps for seconds: under water no longer than its breath allows (water-movement WM8b)
     if (motion)
         next = std::min(next, motion->breath.lookMs);
@@ -408,7 +408,8 @@ void PlayerbotAI::SleepUntil(uint32 timerMs)
             if (asked && reactMs == BotEvents::STEP_CHECK_MS && !holdDelay && !thinkDelay)
             {
                 uint32 const now = getMSTime();
-                uint32 const dueMs = NewRpgHelpers::OrderWaitMs(this, now);
+                // No later than what else the bot can foresee (LI27c: its next chat reply)
+                uint32 const dueMs = std::min(NewRpgHelpers::OrderWaitMs(this, now), timerMs);
                 uint32 const stepMs = noClock ? BotEvents::STEP_CHECK_MS : nextAICheckDelay;
                 if (dueMs > stepMs)
                     SetOrderWait(dueMs, stepMs, now);
