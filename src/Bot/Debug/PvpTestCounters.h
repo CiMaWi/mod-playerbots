@@ -67,10 +67,6 @@ struct PvpTestCcCounters
     X(OwnBreakDot, "ownBreakDot") \
     /* G4c-b: own breaks by the bot's pet */ \
     X(OwnBreakPet, "ownBreakPet") \
-    /* G4c-b: enemy trinkets (early CC ends) the bot's opponent memory learned */ \
-    X(OppTrinkets, "oppTrinkets") \
-    /* G4c-b: enemy dispels of the team's CC the bot's opponent memory learned */ \
-    X(OppDispels, "oppDispels") \
     /* G5a: the CC's age (ms since it landed) at every break (CF.340: whoever decided it), summed (the mean is \
        breakMs / (cc.trinket + cc.racialBreak)) */ \
     X(BreakMs, "breakMs") \

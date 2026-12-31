@@ -515,7 +515,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(RetiredDispelFamily, 5, "Dispel, retired");
         visit(RetiredInterruptFamily, 41, "Interrupt, retired");
         visit(RetiredFocusTargetFamily, 8, "FocusTarget, retired");
-        visit(CcFamily, 14, "Cc");
+        visit(CcFamily, 13, "Cc");
         visit(AvoidFamily, 10, "Avoid");
         visit(FakeFamily, 20, "Fake");
         for (uint32 index = 0; index < TACTIC_COUNT; ++index)

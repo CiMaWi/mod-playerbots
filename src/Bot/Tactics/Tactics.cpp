@@ -1062,29 +1062,6 @@ void RunCcSelftest(ChatHandler* handler)
                                 rowName(clean), rowName(dot), rowName(dotOnly), rowName(rootFree), rowName(rootMoon)));
     }
 
-    // 24. G4c-b opponent memory: the dispels and their delays, per enemy; trinkets counted; a new match forgets the
-    // old one
-    {
-        constexpr uint32 Match = 11;
-        CcOpponentMemory memory;
-        memory.Dispelled(Match, Enemy, 1000, 100);
-        memory.Dispelled(Match, Enemy, 2000, 200);
-        CcOpponentMemory::Slot const* const dispeller = memory.Find(Match, Enemy);
-        bool const dispels = dispeller && dispeller->Dispels == 2 && dispeller->DispelSumMs == 3000 &&
-                             !dispeller->Trinkets && !memory.Find(Match, Enemy + 1);
-        memory.Trinketed(Match, Enemy + 1, 300);
-        CcOpponentMemory::Slot const* const trinket = memory.Find(Match, Enemy + 1);
-        bool const trinketSeen =
-            trinket && trinket->Trinkets == 1 && trinket->LastTrinketMs == 300 && !trinket->Dispels;
-        bool const otherMatch = !memory.Find(Match + 1, Enemy);
-        memory.Trinketed(Match + 1, Enemy + 2, 400);
-        bool const next =
-            memory.Find(Match + 1, Enemy + 2) && !memory.Find(Match + 1, Enemy) && !memory.Find(Match, Enemy);
-        check(dispels && trinketSeen && otherMatch && next,
-              Acore::StringFormat("opponent memory: dispels {}, trinket {}, other match {}, new match {}", dispels,
-                                  trinketSeen, otherMatch, next));
-    }
-
     // 26. The areas read from the spell store (around the caster, at the target, a cone, a chain; none for a single
     // target or a DoT)
     {
@@ -1123,7 +1100,7 @@ void RunCcSelftest(ChatHandler* handler)
         handler->PSendSysMessage("TACTICS selftest cc: spell area radii [{}]", radii);
     }
 
-    // 9. G5a: the aura -> kind table and the opponent memory's trinket uses
+    // 9. G5a: the aura -> kind table
     {
         auto const m = [](uint32 mechanic) { return CcMechanicBit(mechanic); };
         struct KindCase
@@ -1158,20 +1135,6 @@ void RunCcSelftest(ChatHandler* handler)
                   Acore::StringFormat("aura kind of {}: has {}, kind {}", kindCase.Name, has ? "yes" : "no",
                                       static_cast<uint32>(kind)));
         }
-
-        constexpr uint32 TrinketMatch = 77;
-        CcOpponentMemory memory;
-        bool const first = memory.Trinketed(TrinketMatch, Enemy, 1000);
-        bool const again = memory.Trinketed(TrinketMatch, Enemy, 1500);
-        check(first && !again, "the trinket seen by its aura and by the CC it removed is two uses");
-        bool const later = memory.Trinketed(TrinketMatch, Enemy, 125000);
-        CcOpponentMemory::Slot const* const slot = memory.Find(TrinketMatch, Enemy);
-        check(later && slot && slot->Trinkets == 2, "a trinket two minutes later is not counted");
-        check(memory.TrinketReadyMs(TrinketMatch, Enemy) == 125000 + CC_OPPONENT_TRINKET_COOLDOWN_MS &&
-                  memory.TrinketReadyMs(TrinketMatch, Enemy + 1) == 0,
-              "trinket ready estimate");
-        memory.Trinketed(TrinketMatch + 1, Enemy + 1, 130000);
-        check(!memory.Find(TrinketMatch, Enemy), "a new match keeps the last match's trinkets");
     }
 
     // 27. G4d: the thirteen rows that had none (their classes and the core's DR groups), hungering cold's aura (a
@@ -1577,14 +1540,6 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
             static_cast<uint32>(cc.Memory.Level(cc.PickTarget.GetRawValue(), pickGroup, nowMs)),
             static_cast<uint32>(pickUnit->GetDiminishing(static_cast<DiminishingGroup>(pickGroup))));
     }
-    // G4c-b: the opponent memory of the CC target (this match)
-    CcConfig const& ccConfig = sPlayerbotAIConfig.TacticCc;
-    CcOpponentMemory::Slot const* const seen =
-        cc.CcTarget.IsEmpty() ? nullptr
-                              : cc.Opponents.Find(botAI->GetBot()->GetInstanceId(), cc.CcTarget.GetRawValue());
-    handler->PSendSysMessage("  opponent memory {}: cc target dispels {} (mean {} ms), trinkets {}",
-                             ccConfig.CcOpponentMemoryEnable ? "on" : "off", seen ? seen->Dispels : 0,
-                             seen && seen->Dispels ? seen->DispelSumMs / seen->Dispels : 0, seen ? seen->Trinkets : 0);
     // G5a: the PvP trinket
     bool wornTrinket = false;
     for (uint8 const slot : {EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2})
@@ -1593,11 +1548,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         wornTrinket = wornTrinket || (item && CcIsPvpTrinket(item->GetTemplate()));
     }
 
-    uint32 const trinketReady = cc.CcTarget.IsEmpty() ? 0
-                                                      : cc.Opponents.TrinketReadyMs(botAI->GetBot()->GetInstanceId(),
-                                                                                    cc.CcTarget.GetRawValue());
-    handler->PSendSysMessage("  avoid: pvp trinket {}; cc target's trinket ready at {} ms (now {} ms)",
-                             wornTrinket ? "worn" : "none", trinketReady, nowMs);
+    handler->PSendSysMessage("  avoid: pvp trinket {}", wornTrinket ? "worn" : "none");
 
     // OwnCc (G4b-b): what the bot keeps out of its targets now, its swing
     std::string keptOut;
