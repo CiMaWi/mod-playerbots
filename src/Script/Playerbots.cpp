@@ -118,6 +118,7 @@
 #include "TravelGraph.h"
 #include "UnitScript.h"
 #include "UnreachedSpawns.h"
+#include "WantedThings.h"
 #include "WarWatch.h"
 #include "WorldLogBotState.h"
 #include "WorldLogWriter.h"
@@ -1440,6 +1441,7 @@ void AddPlayerbotsScripts()
     AddWorldPvpScripts();
     AddCcTacticScripts(pvpTestHooks);
     AddBotEventScripts();
+    AddWantedScripts();
     AddItemUsableScripts();
     AddPlayerbotsCommandscripts();
     AddSC_Aq40BotScripts();

@@ -58,6 +58,7 @@ public:
         creators["random"] = &TriggerContext::Random;
         creators["seldom"] = &TriggerContext::seldom;
         creators["often"] = &TriggerContext::often;
+        creators["wanted in sight"] = &TriggerContext::wanted_in_sight;
         creators["very often"] = &TriggerContext::very_often;
         creators["bg join check"] = &TriggerContext::bg_join_check;
 
@@ -407,6 +408,7 @@ private:
     static Trigger* Random(PlayerbotAI* botAI) { return new RandomTrigger(botAI, "random", 20); }
     static Trigger* seldom(PlayerbotAI* botAI) { return new RandomTrigger(botAI, "seldom", 300); }
     static Trigger* often(PlayerbotAI* botAI) { return new OftenTrigger(botAI); }
+    static Trigger* wanted_in_sight(PlayerbotAI* botAI) { return new WantedInSightTrigger(botAI); }
     static Trigger* very_often(PlayerbotAI* botAI) { return new RandomTrigger(botAI, "often", 3); }
     // every Playerbots.RepeatDelay (probability 1)
     static Trigger* bg_join_check(PlayerbotAI* botAI) { return new RandomTrigger(botAI, "bg join check", 1); }

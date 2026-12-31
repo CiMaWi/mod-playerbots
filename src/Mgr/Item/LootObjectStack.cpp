@@ -547,6 +547,11 @@ bool LootObjectStack::Add(ObjectGuid guid, float reach)
     if (availableLoot.size() >= MAX_LOOT_OBJECT_COUNT)
         return false;
 
+    // Logic cost LI27g: the pass that added it may have read "nearest loot" (kept 500 ms) before; the check's next pass
+    // finds the new target, not only the next look
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        botAI->GetAiObjectContext()->GetValue<LootObject>("nearest loot")->Reset();
+
     LootTarget target(guid);
     target.reach = reach;
     return availableLoot.insert(target).second;

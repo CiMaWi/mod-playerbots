@@ -10,6 +10,7 @@
 #include <string>
 
 #include "Awareness.h"
+#include "BotEvents.h"
 #include "BotStepRows.h"
 #include "CastWatch.h"
 #include "CharmInfo.h"
@@ -346,6 +347,8 @@ bool OftenTrigger::IsActive()
 {
     return TestConstraints::OftenFires(botAI->testConstraints) || RandomTrigger::IsActive();
 }
+
+bool WantedInSightTrigger::IsActive() { return (botAI->LastWokenBy() & BotEvents::Sight) != 0; }
 
 bool AndTrigger::IsActive() { return ls && rs && ls->IsActive() && rs->IsActive(); }
 

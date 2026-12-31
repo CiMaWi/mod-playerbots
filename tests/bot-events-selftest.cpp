@@ -44,7 +44,8 @@ int main()
     Check(WakeFor(Damage | AuraOn | EnemyCast | AllyHurt | AllyAura, 250).inMs == 250,
           "surprises together: one reaction time");
     Check(WakeFor(Damage | CastEnd, 200).inMs == 0, "a surprise with the cast's end: at once");
-    for (std::uint32_t const foreseen : {AuraOwn, AuraOff, AuraGone, Kill, Hit, CastEnd, MoveEnd, VictimGone, Packet})
+    for (std::uint32_t const foreseen :
+         {AuraOwn, AuraOff, AuraGone, Kill, Hit, CastEnd, MoveEnd, VictimGone, Packet, Sight})
         Check(WakeFor(foreseen, 300).inMs == 0 && !WakeFor(foreseen, 300).urgent,
               std::string("foreseen, at once and not urgent: ") + Name(foreseen));
     // Where a model times the reaction the wake is at once
@@ -229,7 +230,7 @@ int main()
         {
             // Every bit is counted once: the kinds of all bits together are every kind, in order
             std::vector<std::uint32_t> const all = EmptyEventKinds(BotEvents::KindEnd - 1);
-            bool every = all.size() == 22;
+            bool every = all.size() == 23;
             for (std::uint32_t i = 0; i < all.size(); ++i)
                 every = every && all[i] == (1u << i);
             Check(every, "empty event: all bits, each once");

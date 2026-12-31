@@ -169,6 +169,10 @@ namespace Steering
 {
 struct Store;
 }
+namespace WantedThings
+{
+struct Store;  // WantedThings.h
+}
 
 namespace BotMotion
 {
@@ -466,7 +470,8 @@ enum : uint32
     Steer = 1u << 12,       // the steering layer has entries, or a test post waits for it (Steering::Update)
     Hidden = 1u << 13,      // an enemy that can hide is near, or was (HiddenMemory::Update clears it)
     TestCast = 1u << 14,    // a test's casts and hits wait or run (TestCaster::Update)
-    Last = TestCast,        // the highest bit: WorkTally.cpp names each up to it
+    Sight = 1u << 15,       // things the bot may want are in view, or notes of them wait (WantedThings::Update)
+    Last = Sight,           // the highest bit: WorkTally.cpp names each up to it
 };
 }  // namespace BotWork
 
@@ -974,6 +979,8 @@ public:
     std::unique_ptr<HiddenMemory::Store, HiddenMemory::Free> hidden;
     // The steering layer's list, clock and order (Steering.h), at its first entries; not saved
     std::unique_ptr<Steering::Store> steering;
+    // The wanted things in the bot's view (WantedThings.h), from the start: the core's hooks write it on other threads
+    std::unique_ptr<WantedThings::Store> const wanted;
     // The record of the bot's last movement order (BotMotion.h), at its first launch; not saved
     std::unique_ptr<BotMotion::Store> motion;
     // The number of the last movement order that was looked at (BotMotion::SeeUnrecorded)

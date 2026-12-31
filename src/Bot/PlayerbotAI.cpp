@@ -177,6 +177,7 @@
 #include "UseBuffsStrategy.h"
 #include "Vehicle.h"
 #include "WalkState.h"
+#include "WantedThings.h"
 #include "WorkTally.h"
 #include "WorldLog.h"
 #include "WorldLogBotState.h"
@@ -415,6 +416,7 @@ PlayerbotAI::PlayerbotAI()
       powerGate(rpgState->powerGate),
       rpgMemos(rpgState->rpgMemos),
       objectiveMemory(rpgState->objectiveMemory),
+      wanted(std::make_unique<WantedThings::Store>()),
       bot(nullptr),
       master(nullptr),
       accountId(0),
@@ -446,6 +448,7 @@ PlayerbotAI::PlayerbotAI(Player* bot)
       powerGate(rpgState->powerGate),
       rpgMemos(rpgState->rpgMemos),
       objectiveMemory(rpgState->objectiveMemory),
+      wanted(std::make_unique<WantedThings::Store>()),
       forceRebuff(bot),
       bot(bot),
       master(nullptr),
@@ -460,6 +463,8 @@ PlayerbotAI::PlayerbotAI(Player* bot)
 {
     if (!bot->isTaxiCheater() && HasCheat((BotCheatMask::taxi)))
         bot->SetTaxiCheater(true);
+
+    AddWork(BotWork::Sight);  // what came into view before the bot had its AI
 
     accountId = bot->GetSession()->GetAccountId();
     aiObjectContext = AiFactory::createAiObjectContext(bot, this);
@@ -655,6 +660,10 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                 PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "walking layer") : nullptr, bot);
             Steering::Update(this, bot);
         }
+
+        // Logic cost LI27g: what the bot may want in its view against its place; one near enough wakes it below
+        if (frame.early & BotWork::Sight)
+            WantedThings::Update(this);
 
         // A bank, mail or craft visit ends at its deadline, at death or on another map even while the engine that steps
         // it does not run (in combat, dead); its bit goes when no visit runs
@@ -1121,6 +1130,8 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         UpdateAIInternal(elapsed, minimal);
 
     RunWorkChain(minimal);
+    if (currentState == BOT_STATE_NON_COMBAT && !bot->IsInCombat())
+        WantedThings::Looked(this);
     Steering::EndTurn(this, askedGiveUp);
     botSkill->Reactions().Looked();
 

@@ -453,6 +453,16 @@ public:
     bool IsActive() override;
 };
 
+// A wanted thing came near enough and brought this check (WantedThings.h). The scans that wait for a chance or for the
+// next second at other checks look at once: the thing asks for one look only. O(1)
+class WantedInSightTrigger : public Trigger
+{
+public:
+    WantedInSightTrigger(PlayerbotAI* botAI) : Trigger(botAI, "wanted in sight") {}
+
+    bool IsActive() override;
+};
+
 class AndTrigger : public Trigger
 {
 public:

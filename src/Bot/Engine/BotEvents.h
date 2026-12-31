@@ -49,7 +49,8 @@ enum Kind : std::uint32_t
                             // went a step of range (PlaceChanged)
     EnemyHeld = 1u << 20,   // an enemy player near is held (or rooted) by it or its group, or came free
     EnemyBuff = 1u << 21,   // a buff that can be dispelled came onto a player it attacks
-    KindEnd = 1u << 22
+    Sight = 1u << 22,       // a thing it may want came near enough (WantedThings.h, logic cost LI27g)
+    KindEnd = 1u << 23
 };
 
 // What ends a wait an action asked for too (a meal, a pause), unless the bot casts: as upstream's combat edges did
@@ -240,6 +241,8 @@ inline char const* Name(std::uint32_t bit)
             return "enemy held";
         case EnemyBuff:
             return "enemy buff";
+        case Sight:
+            return "sight";
         default:
             return "?";
     }

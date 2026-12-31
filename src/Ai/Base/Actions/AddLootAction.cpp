@@ -99,6 +99,9 @@ bool AddAllLootAction::Execute(Event /*event*/)
     if (!guards)
         GatherPassBy::LookForKill(botAI);
 
+    // The check goes on to pick what the scan found, also where the last check ended in this scan (logic cost LI27g)
+    if (added)
+        botAI->ChainOn();
     return added;
 }
 
@@ -170,6 +173,8 @@ bool AddChestLootAction::Execute(Event /*event*/)
                            {{"entry", static_cast<float>(go->GetEntry())}});
         taken = true;
     }
+    if (taken)
+        botAI->ChainOn();
     return taken;
 }
 

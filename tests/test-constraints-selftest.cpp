@@ -419,6 +419,12 @@ bool RowWorks(Row const& row)
         return untouched && ClockStopped(NOCLOCK) && ClockStopped(HOLD | NOCLOCK) && !ClockStopped(0) &&
                !ClockStopped(STATES & ~NOCLOCK) && !ClockStopped(HOLD) && (NOCLOCK & HOLD) == 0 &&
                !EndsStatus(0, NOCLOCK);
+    // Only nosight stops the wakes of wanted things; nothing on the bot changes, the hold never sets it, it ends no
+    // status
+    if (name == "nosight")
+        return untouched && SightStopped(NOSIGHT) && SightStopped(HOLD | NOSIGHT) && !SightStopped(0) &&
+               !SightStopped(STATES & ~NOSIGHT) && !SightStopped(HOLD) && (NOSIGHT & HOLD) == 0 &&
+               !EndsStatus(0, NOSIGHT);
     // Only noprofession drops the profession and tool offers; nothing on the bot changes, the hold never sets it, it
     // ends no status
     if (name == "noprofession")
@@ -740,7 +746,8 @@ void TestTable()
               "planner, status, errand, hearth, noquest, nofight, nodamage, flyfail, flyabort, nodestroy, notaxi, "
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
-              "freewalk, often, noclock, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, "
+              "freewalk, often, noclock, nosight, noprofession, ghoststall, slowplan, noauction, joins, nomeet, "
+              "leavehold, "
               "nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
