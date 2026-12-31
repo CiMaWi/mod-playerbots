@@ -13,15 +13,19 @@
 // slot. The choice at a checkpoint (SG4, PLAN 3.3), one case per line: nothing far behind; training, gear and riding
 // far behind with the price payable, with a small and a large missing sum, gear also with the way beyond the bound;
 // no price or no earnings; two parts far behind; "not again" after each end, and again once the lag grew by a level or
-// the purse covers; a part reading fine forgets. Invariants over random inputs: only a far-behind part is named, no
-// named remedy breaks its bound, and right after Remember the same inputs never name that part again unless its purse
-// covers what it lacked. Usage: strength-selftest. Exit code 1 on a failed check.
+// the purse covers; a part reading fine forgets. A holy paladin's lighter armour below 40 (EF.3): leather while no
+// mail serves it, serving mail over better scored leather, nothing lighter from 40 or for another spec or class.
+// Invariants over random inputs: only a far-behind part is named, no named remedy breaks its bound, and right after
+// Remember the same inputs never name that part again unless its purse covers what it lacked. Usage: strength-selftest.
+// Exit code 1 on a failed check.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "StrengthBuy.h"
 #include "StrengthRules.h"
@@ -999,6 +1003,71 @@ void CheckBuyTrip()
     Check(again.reason == Strength::Reason::NotAgain && grownAgain.remedy == Strength::Remedy::Buy,
           "buy: after bought or no_offer the part is not chosen again until its lag grew by a level");
 }
+
+// One chest piece of the holy paladin case
+struct Chest
+{
+    std::uint32_t subclass = 0;  // 0: none
+    float score = 0.0f;
+};
+
+// The item usage's armour answer, restated: whether `held` takes the slot of `worn`. ItemUsageValue::BeatsWornScore
+// with the default EquipUpgradeThreshold 1.1
+bool Takes(std::uint32_t playerClass, bool holy, std::uint32_t level, Chest const& held, Chest const& worn)
+{
+    constexpr float THRESHOLD = 1.1f;
+    bool const servingMail = worn.subclass == Strength::ARMOR_MAIL && worn.score > 0.0f;
+    bool const fits =
+        held.score > 0.0f && (held.subclass == Strength::ArmorSubclassOf(playerClass, level) ||
+                              Strength::LighterArmorFits(playerClass, holy, level, held.subclass, servingMail));
+    if (!fits)
+        return false;
+    return !worn.subclass || held.score > std::max(worn.score, 0.0f) * THRESHOLD ||
+           Strength::MailReplacesLighter(playerClass, holy, level, held.subclass, held.score, worn.subclass);
+}
+
+// The equip passes: every piece that takes the slot is judged against what is worn before the pass and put on from the
+// lowest score up, until a pass changes nothing
+Chest Dress(std::uint32_t playerClass, bool holy, std::uint32_t level, std::vector<Chest> held, Chest worn = {})
+{
+    std::sort(held.begin(), held.end(), [](Chest const& a, Chest const& b) { return a.score < b.score; });
+    for (std::size_t pass = 0; pass <= held.size(); ++pass)
+    {
+        Chest const before = worn;
+        for (Chest const& piece : held)
+            if (Takes(playerClass, holy, level, piece, before))
+                worn = piece;
+    }
+    return worn;
+}
+
+// A holy paladin below 40 wears leather or cloth while it has no mail that serves it (EF.3)
+void CheckLighterArmor()
+{
+    constexpr std::uint32_t PALADIN = Strength::CLASS_PALADIN;
+    Chest const badMail{Strength::ARMOR_MAIL, -2.52f};
+    Chest const leather{Strength::ARMOR_LEATHER, 8.07f};  // item 6709
+    Chest const cloth{Strength::ARMOR_CLOTH, 3.33f};      // item 6264
+    Chest const mail{Strength::ARMOR_MAIL, 1.0f};
+    Chest const plate{Strength::ARMOR_PLATE, 20.0f};
+
+    Chest const first = Dress(PALADIN, true, 20, {badMail, leather, cloth});
+    Check(first.subclass == Strength::ARMOR_LEATHER, "no serving mail: the leather is worn");
+    Check(Dress(PALADIN, true, 20, {badMail, leather, cloth, mail}, first).subclass == Strength::ARMOR_MAIL,
+          "serving mail replaces the better scored leather");
+    Check(Dress(PALADIN, true, 20, {leather, cloth}, mail).subclass == Strength::ARMOR_MAIL,
+          "no lighter piece replaces worn serving mail");
+    Check(Dress(PALADIN, true, 20, {leather}, badMail).subclass == Strength::ARMOR_LEATHER,
+          "leather replaces worn mail that does not serve");
+    Check(Dress(PALADIN, true, 40, {leather, cloth, plate}).subclass == Strength::ARMOR_PLATE &&
+              !Dress(PALADIN, true, 40, {leather, cloth, mail}).subclass,
+          "at 40 plate only");
+    Check(Dress(PALADIN, false, 20, {badMail, leather, cloth, mail}).subclass == Strength::ARMOR_MAIL &&
+              !Dress(PALADIN, false, 20, {leather, cloth}).subclass,
+          "another paladin spec wears mail only");
+    Check(!Dress(Strength::CLASS_WARRIOR, true, 20, {leather, cloth}).subclass,
+          "another class keeps its one armour kind");
+}
 }  // namespace
 
 int main()
@@ -1008,6 +1077,7 @@ int main()
     CheckEmptySlot();
     CheckTwoHander();
     CheckRewardFit();
+    CheckLighterArmor();
     CheckFarAbove();
     CheckClasses();
     CheckGrades();

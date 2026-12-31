@@ -96,7 +96,8 @@ bool IsWearable(Player const* bot, ItemTemplate const* proto, uint32 level)
 
     if (proto->Class == ITEM_CLASS_WEAPON)
         return proto->SubClass != ITEM_SUBCLASS_WEAPON_MISC && sRandomItemMgr.CanEquipWeapon(proto, bot->getClass());
-    return sRandomItemMgr.CanEquipArmorKind(proto, bot->getClass(), level);
+    return sRandomItemMgr.CanEquipArmorKind(proto, bot->getClass(), level,
+                                            ItemUsageValue::LighterArmorFits(bot, proto, level));
 }
 
 struct WornSlots

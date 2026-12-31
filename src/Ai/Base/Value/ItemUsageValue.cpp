@@ -46,6 +46,7 @@
 #include "SkillPathLive.h"
 #include "SpellIdRules.h"
 #include "StatsWeightCalculator.h"
+#include "StrengthRules.h"
 #include "TestConstraints.h"
 #include "Upkeep.h"
 #include "UpkeepIndex.h"
@@ -392,6 +393,34 @@ bool ItemUsageValue::BeatsWornScore(float score, float wornScore)
     return score > std::max(wornScore, 0.0f) * sPlayerbotAIConfig.EquipUpgradeThreshold;
 }
 
+bool ItemUsageValue::IsHolyPaladin(Player const* bot)
+{
+    return bot->getClass() == CLASS_PALADIN &&
+           AiFactory::GetPlayerSpecTab(const_cast<Player*>(bot)) == PALADIN_TAB_HOLY;
+}
+
+bool ItemUsageValue::LighterArmorFits(Player const* bot, ItemTemplate const* proto, uint32 level)
+{
+    // The spec and the worn piece's score are read only for a class, level and piece the case can take
+    if (proto->Class != ITEM_CLASS_ARMOR ||
+        !Strength::LighterArmorFits(bot->getClass(), true, level, proto->SubClass, false) || !IsHolyPaladin(bot))
+        return false;
+
+    std::vector<EquipmentSlots> const* slots =
+        sRandomItemMgr.GetViableSlots(static_cast<InventoryType>(proto->InventoryType));
+    if (!slots)
+        return false;
+
+    Item* worn = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slots->front());
+    if (!worn || worn->GetTemplate()->Class != ITEM_CLASS_ARMOR ||
+        worn->GetTemplate()->SubClass != ITEM_SUBCLASS_ARMOR_MAIL)
+        return true;
+
+    StatsWeightCalculator calculator(const_cast<Player*>(bot));
+    calculator.SetUpForEquipCompare();
+    return calculator.CalculatePiece(worn) <= 0.0f;
+}
+
 InventoryResult ItemUsageValue::CanUseKnowing(Player const* bot, ItemTemplate const* proto, uint32 asKnown)
 {
     if (!asKnown || !proto || proto->RequiredSpell != asKnown)
@@ -517,6 +546,8 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
     if (itemProto->Class == ITEM_CLASS_ARMOR &&
         !sRandomItemMgr.CanEquipArmorKind(itemProto, bot->getClass(), bot->GetLevel()))
         shouldEquip = false;
+    // EF.3: whether a lighter piece fits, and whether mail replaces one, depends on what the slot wears
+    bool const holy = itemProto->Class == ITEM_CLASS_ARMOR && IsHolyPaladin(bot);
 
     uint8 possibleSlots = 1;
     uint8 dstSlot = botAI->FindEquipSlot(itemProto, NULL_SLOT, true);
@@ -568,12 +599,18 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
     auto const usageAt = [&](uint16 place) -> ItemUsage
     {
         Item* oldItem = bot->GetItemByPos(place);
+        float const oldScore = oldItem ? calculator.CalculatePiece(oldItem) : 0.0f;
+        bool const servingMail = oldItem && oldScore > 0 && oldItem->GetTemplate()->Class == ITEM_CLASS_ARMOR &&
+                                 oldItem->GetTemplate()->SubClass == ITEM_SUBCLASS_ARMOR_MAIL;
+        bool const lighter =
+            Strength::LighterArmorFits(bot->getClass(), holy, bot->GetLevel(), itemProto->SubClass, servingMail);
+        bool const fits = shouldEquip || (lighter && itemScore > 0);
 
         // No item equipped: an unfit item fills the slot only for a stat that serves the spec, or when no stat
         // carries a weight (a white chest piece on a naked bot); one of only foreign stats stays in the bag
         if (!oldItem)
         {
-            if (shouldEquip)
+            if (fits)
                 return ITEM_USAGE_EQUIP;
             if (usefulStat)
                 return ITEM_USAGE_BAD_EQUIP;
@@ -582,12 +619,13 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
 
         ItemTemplate const* oldItemProto = oldItem->GetTemplate();
         int32 const oldRandomPropertyId = oldItem->GetInt32Value(ITEM_FIELD_RANDOM_PROPERTIES_ID);
-        float oldScore = calculator.CalculatePiece(oldItem);
 
         // A fitting item must beat the worn one's score times the threshold, whatever the worn item is; a worn
         // score at or below 0 counts as an empty slot. The same item with the same suffix never replaces itself.
         bool const sameItem = itemProto->ItemId == oldItemProto->ItemId && randomPropertyId == oldRandomPropertyId;
-        bool const shouldEquipInSlot = shouldEquip && !sameItem && BeatsWornScore(itemScore, oldScore);
+        bool const mailReplaces = Strength::MailReplacesLighter(bot->getClass(), holy, bot->GetLevel(),
+                                                                itemProto->SubClass, itemScore, oldItemProto->SubClass);
+        bool const shouldEquipInSlot = fits && !sameItem && (mailReplaces || BeatsWornScore(itemScore, oldScore));
 
         bool itemIsBroken =
             item && item->GetUInt32Value(ITEM_FIELD_DURABILITY) == 0 && item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY) > 0;
@@ -622,7 +660,7 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
         }
 
         // Item is not better but current item is broken and new one is not: a broken worn item counts as none.
-        if (shouldEquip && oldItemIsBroken && !itemIsBroken)
+        if (fits && oldItemIsBroken && !itemIsBroken)
             return ITEM_USAGE_EQUIP;
         return ITEM_USAGE_NONE;
     };

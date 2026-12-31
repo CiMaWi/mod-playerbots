@@ -104,9 +104,12 @@ public:
     [[nodiscard]] std::vector<uint32> const& GetEnchantmentPool(uint32 entry) const;
 
     [[nodiscard]] bool CanEquipArmor(ItemTemplate const* proto, uint8 clazz, uint32 level) const;
-    // CanEquipArmor without its class stat table: the armour kind, shield and relic checks only
-    [[nodiscard]] bool CanEquipArmorKind(ItemTemplate const* proto, uint8 clazz, uint32 level) const;
+    // CanEquipArmor without its class stat table: the armour kind, shield and relic checks only. lighter: this bot may
+    // wear the piece below its class's armour kind (ItemUsageValue::LighterArmorFits)
+    [[nodiscard]] bool CanEquipArmorKind(ItemTemplate const* proto, uint8 clazz, uint32 level,
+                                         bool lighter = false) const;
     [[nodiscard]] bool CanEquipWeapon(ItemTemplate const* proto, uint8 clazz) const;
+    [[nodiscard]] std::vector<EquipmentSlots> const* GetViableSlots(InventoryType invType) const;
 
     [[nodiscard]] uint32 GetQuestIdForItem(uint32 itemId) const;
 
@@ -133,7 +136,6 @@ private:
     static void AddItemStats(uint32 mod, uint8& sp, uint8& ap, uint8& tank);
     [[nodiscard]] static bool CanUseItemStats(uint8 clazz, uint8 sp, uint8 ap, uint8 tank);
     [[nodiscard]] bool CanEquipItem(ItemTemplate const* proto, uint32 level) const;
-    [[nodiscard]] std::vector<EquipmentSlots> const* GetViableSlots(InventoryType invType) const;
     [[nodiscard]] uint32 NormalizeLevel(uint32 level) const;
 
 private:
