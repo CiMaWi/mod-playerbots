@@ -207,6 +207,18 @@ void HandCases()
     Check(Fish::Ends(trip) == TripEnd::BagsFull, "full bags end it");
     trip.bagShare = Fish::BAG_FULL_SHARE - 0.01;
     Check(Fish::Ends(trip) == TripEnd::TimeUp, "its time ends it");
+    // A trip is offered only where its own bag end would not end it at its first tick (economy-3 EF13)
+    Check(Fish::RoomToFish(0.79), "79 % full: offered");
+    Check(!Fish::RoomToFish(0.80), "80 % full: not offered");
+    for (std::uint32_t const slots : {16u, 20u, 28u, 40u, 52u, 100u})
+        for (std::uint32_t free = 0; free <= slots; ++free)
+        {
+            Trip first;
+            first.bagShare = Gather::BagUsedPercent(slots, free) / 100.0;
+            Check(Fish::RoomToFish(first.bagShare) == (Fish::Ends(first) != TripEnd::BagsFull),
+                  "offered and not ended for its bags agree: " + std::to_string(free) + " free of " +
+                      std::to_string(slots));
+        }
     trip.minutes = 1.0f;
     trip.chance = 0.25;
     trip.missesInARow = Fish::BarrenCasts(0.25) - 1;
