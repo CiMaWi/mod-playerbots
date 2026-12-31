@@ -821,6 +821,14 @@ void CheckSeller()
     Check(!KeptFor(Ask(3, {}), 3), "units no claim holds stay by what the item is");
 }
 
+// What the stock listing holds back (EF.1): of a recipe to learn one copy, the second is offered
+void CheckHeld()
+{
+    Check(Ask(2, {{Claim::RecipeLater, 1}}).kept == 1, "two copies of a recipe to learn: one stays, one is offered");
+    Check(Ask(2, {}).kept == 0, "a recipe the bot knows: both are offered");
+    Check(Ask(50, {{Claim::NoPlanStacks, 40}}).kept == 40, "two stacks of a material stay");
+}
+
 // The usage word (CN20c): one row for each claim that keeps every carried unit
 void CheckWords()
 {
@@ -869,6 +877,7 @@ void CheckWords()
 int main()
 {
     CheckSeller();
+    CheckHeld();
     CheckWords();
     CheckContradictions();
     CheckCombined();

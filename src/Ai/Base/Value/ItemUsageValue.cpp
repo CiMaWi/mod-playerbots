@@ -143,7 +143,9 @@ ItemUsage ItemUsageValue::Calculate()
             float stacks = CurrentStacks(proto);
             if (stacks < 1)
                 return ITEM_USAGE_SKILL;  // Buy more.
-            if (stacks <= KEPT_STACKS)
+            // EF.1: of a recipe to learn a persistent bot keeps one copy (the answer's claim), a second is sold
+            bool const oneCopy = proto->Class == ITEM_CLASS_RECIPE && botAI->KeepsPossessions();
+            if (stacks <= (oneCopy ? 1u : KEPT_STACKS))
                 return ITEM_USAGE_KEEP;
         }
     }

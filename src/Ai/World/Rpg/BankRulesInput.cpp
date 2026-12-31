@@ -45,7 +45,6 @@
 #include "Playerbots.h"
 #include "ProfessionRules.h"
 #include "RandomItemMgr.h"
-#include "RoomCandidates.h"
 #include "SkillPathLive.h"
 #include "StatsWeightCalculator.h"
 #include "Upkeep.h"
@@ -389,12 +388,7 @@ public:
         uint32 const elsewhere = MaskOf(Claim::Order) | MaskOf(Claim::Quest) | MaskOf(Claim::Path) |
                                  MaskOf(Claim::GuildBank) | MaskOf(Claim::SaleCraft) | MaskOf(Claim::SaleInput) |
                                  MaskOf(Claim::TownRun) | MaskOf(Claim::Provision) | MaskOf(Claim::Potion);
-        uint32 held = ItemAnswer::Decide(reading.AsInput(), elsewhere).kept;
-        // The answer's claim by count is for materials alone: a recipe the bot may learn still stays twice
-        if (!WorldTravel::RoomFactsOf(_botAI->GetBot(), *proto).Tool &&
-            ItemUsageValue(_botAI).KeepsByCount(proto, _path))
-            held = std::max(held, ItemUsageValue::KEPT_STACKS * std::max<uint32>(proto->GetMaxStackSize(), 1));
-        return held;
+        return ItemAnswer::Decide(reading.AsInput(), elsewhere).kept;
     }
 
     // WPC33: a material some recipe uses rides to the auctioneer until the bot's first unsold step of it (a hold or an
