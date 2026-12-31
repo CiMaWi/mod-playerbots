@@ -395,8 +395,8 @@ uint32 StopPlace(Player* bot, QuestOrderRun const& run, uint32 left, std::vector
 
 namespace
 {
-// Awareness-7 AZ13 (AZ.6): the end of a route's order counts for its field quests and the creatures that shut its ways;
-// the third in a row by the same creature writes the entry
+// Awareness-8 BA12 (BA.3): the end of a route's order with field work counts for the creatures that shut its ways: the
+// third in a row by the same creature writes its mark, and one more while the mark holds closes the order's node
 void NoteCreatures(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrderRun const& run,
                    GoalApply::CreatureSays says, GoalApply::FailedAt const& at)
 {
@@ -405,12 +405,12 @@ void NoteCreatures(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, 
     std::vector<uint32> const quests = FieldQuests(run.order);
     std::span<uint32 const> const creatures =
         says == GoalApply::CreatureSays::ShutBy ? std::span<uint32 const>(run.shutBy) : std::span<uint32 const>();
-    std::vector<QuestCreature> const written = GoalApply::NoteShutBy(goals, quests, creatures, at);
-    if (written.empty())
+    std::vector<GoalApply::Marked> const marked = GoalApply::NoteShutBy(goals, quests, run.order.node, creatures, at);
+    if (marked.empty())
         return;
     SettleFailures(bot, goals);
-    LogCreatureMarks(bot, goals, "shut", written);
-    ++botAI->planner.stateVersion;  // a job out from before the entry would list the nodes beside the creature
+    LogCreatureMarks(bot, goals, "shut", marked);
+    ++botAI->planner.stateVersion;  // a job out from before would list the nodes the mark closes
 }
 }  // namespace
 
@@ -426,11 +426,12 @@ void NoteKilledBy(PlayerbotAI* botAI, uint32 creature)
     if (quests.empty())
         return;
     SettleFailures(bot, goals);
-    std::vector<QuestCreature> const written = GoalApply::NoteKilledBy(goals, quests, creature, FailedNow(bot));
+    std::vector<GoalApply::Marked> const marked =
+        GoalApply::NoteKilledBy(goals, quests, goals.route.running->node, creature, FailedNow(bot));
     SettleFailures(bot, goals);
-    if (written.empty())
+    if (marked.empty())
         return;
-    LogCreatureMarks(bot, goals, "killed", written);
+    LogCreatureMarks(bot, goals, "killed", marked);
     SituationChanged(botAI, Asker::NodeMemory);  // the order still runs: the next plan takes the bot elsewhere
 }
 
@@ -605,7 +606,13 @@ bool NoteCreditAt(PlayerbotAI* botAI, std::uint32_t node, DangerNode const& take
     auto const holds = [&goals, bot, node]
     { return FailureBook::JudgedAt(goals.failures, node, bot->GetLevel(), GameMs()) != nullptr; };
     bool const before = holds();
-    GoalApply::NoteNodeSuccess(goals, node, taken, bot->GetLevel(), GameMs());
+    // Asked only for a mark that holds and does not name the node
+    auto const holdsCreature = [node](uint32 creature)
+    {
+        std::shared_ptr<NodeTargets const> const targets = Nodes();
+        return targets && NodeRoute::HoldsCreature(*targets, node, std::span<uint32 const>(&creature, 1));
+    };
+    GoalApply::NoteNodeSuccess(goals, node, taken, bot->GetLevel(), GameMs(), holdsCreature);
     SettleFailures(bot, goals);
     if (holds())
         return false;

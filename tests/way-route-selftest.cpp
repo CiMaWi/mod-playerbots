@@ -149,6 +149,17 @@ void All()
         Check(Rest(held, bot).noted && SameEnd(Rest(held, bot).place, place, nullptr),
               "an order cut on another side of its place is the same end");
     }
+
+    // A trip that ends gives its walk up by the place it said: an order through a node ends beyond that place
+    Route through = RouteOf(bot, path.data(), path.size(), true, &far);
+    Spot const node{far.x - 20.0f, far.y, far.z};
+    through.noted = true;
+    through.place = node;
+    Check(EndsAt(through, node), "a walk through a node is left by the place its trip said");
+    Check(EndsAt(through, through.goal), "a walk is left by its own end");
+    Check(!EndsAt(through, {node.x - 40.0f, node.y, node.z}), "a walk to another end stays");
+    through.noted = false;
+    Check(!EndsAt(through, node), "a walk no order noted has no place but its end");
 }
 
 struct MutantRow
@@ -157,7 +168,7 @@ struct MutantRow
     char const* rule;
 };
 
-constexpr std::array<MutantRow, 12> MUTANTS{{{Mutant::PieceIsTheEnd, "takes a piece's end for the walk's"},
+constexpr std::array<MutantRow, 13> MUTANTS{{{Mutant::PieceIsTheEnd, "takes a piece's end for the walk's"},
                                              {Mutant::CutIsFinal, "takes a cut path's end for the goal"},
                                              {Mutant::RestFromTheStart, "goes back to the route's first piece"},
                                              {Mutant::EndStays, "leaves the walk's end where it was"},
@@ -168,7 +179,8 @@ constexpr std::array<MutantRow, 12> MUTANTS{{{Mutant::PieceIsTheEnd, "takes a pi
                                              {Mutant::GoesStraightUp, "goes on straight up through the floor"},
                                              {Mutant::CutNeverArrives, "stands at the end of a cut way"},
                                              {Mutant::AnyEndIsOver, "takes any end for over"},
-                                             {Mutant::OnlyAHeldWalkIsAsked, "asks only a held walk"}}};
+                                             {Mutant::OnlyAHeldWalkIsAsked, "asks only a held walk"},
+                                             {Mutant::LeftByItsGoalOnly, "leaves a walk by its goal only"}}};
 }  // namespace
 
 int main()

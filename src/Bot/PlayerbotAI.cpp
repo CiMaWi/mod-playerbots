@@ -3895,13 +3895,14 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // Before prepare(): afterwards the event owns it and GetCastTime() becomes valid; a
     // CanPrepare veto returns before the event exists, so the spell would leak instead.
     // CF.122: so does a bot that walks to a melee reach it stands beyond (FightHold's own predicate)
-    if ((bot->isMoving() || Steering::FightWalkFirst(this) || Steering::StandWaits(this, spellInfo)) &&
+    bool const leadDue = Steering::LeadDue(this, spellInfo);
+    if ((bot->isMoving() || leadDue || Steering::FightWalkFirst(this) || Steering::StandWaits(this, spellInfo)) &&
         Steering::MoveBreaks(spellInfo, spellInfo->CalcCastTime(bot)))
     {
         // bot->StopMoving();
         // FP5 (CF13c): refused only because the bot moves; inside its role's reach the fight source holds it
         // REFUSED_HOLD_MS so the next check casts, outside it the bot keeps walking (the rule decides)
-        CombatRecord::NoteCastWait(this, bot->isMoving() ? "moving" : "walk_first");
+        CombatRecord::NoteCastWait(this, bot->isMoving() ? "moving" : leadDue ? "lead_due" : "walk_first");
         Steering::FightMoveRefused(this, spellInfo);
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;

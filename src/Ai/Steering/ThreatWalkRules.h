@@ -241,6 +241,14 @@ inline Point StrongSpot(Point bot, Unit const* units, std::size_t unitCount, std
     return spot;
 }
 
+// AZ20b, BA15: whether the watch begins a stay that leads a bot off `cause`, 0 for none. `nearsEdge`: a follower near
+// a vessel's edge stays with its leader; it walks the map's transports, so it is asked last
+template <typename Edge>
+bool StayBegins(std::uint64_t cause, Edge&& nearsEdge)
+{
+    return cause && !nearsEdge();
+}
+
 // Whether somebody is near a bot that rests where it is (RecoveryNear): a player it keeps away from, and with
 // `creatures` (a recovery) one of those; an ordinary rest is moved by no creature but StrongNear's. `led`: the layer
 // leads the bot off already, its threats' reach wider by THREAT_REST_YARDS

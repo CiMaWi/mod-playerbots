@@ -43,7 +43,8 @@ enum class Mutant : std::uint8_t
     GoesStraightUp,
     CutNeverArrives,
     AnyEndIsOver,
-    OnlyAHeldWalkIsAsked
+    OnlyAHeldWalkIsAsked,
+    LeftByItsGoalOnly
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -213,6 +214,17 @@ inline bool SameEnd(Spot const& noted, Spot const& place, Spot const* creature)
 #endif
     return WayRoundRules::Yards(noted, place) <= WayRoundRules::SAME_GOAL_YARDS ||
            (creature && WayRoundRules::Yards(*creature, place) <= END_AT_UNIT_YARDS);
+}
+
+// Whether `end` names the walk its caller gives up (Steering::LeaveWalk): the walk's own end, or the place its caller
+// said it walks to (an order through a node ends beyond that place)
+inline bool EndsAt(Route const& route, Spot const& end)
+{
+#ifdef WAY_ROUTE_RULES_MUTANTS
+    if (Is(Mutant::LeftByItsGoalOnly))
+        return SameEnd(route.goal, end, nullptr);
+#endif
+    return SameEnd(route.goal, end, nullptr) || (route.noted && SameEnd(route.place, end, nullptr));
 }
 }  // namespace WayRouteRules
 

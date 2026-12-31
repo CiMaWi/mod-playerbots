@@ -39,6 +39,7 @@
 #include "PursuitRules.h"
 #include "QuestGiveUp.h"
 #include "RpgMemos.h"
+#include "Steering.h"
 #include "TestConstraintStates.h"
 #include "Timer.h"
 #include "TravelLegRules.h"
@@ -70,14 +71,25 @@ struct RpgStatusCore
 {
     static StatusEnd::TripHold<HeldTrip>& Hold(BotTravel& travel) { return travel.hold; }
 
+    // A trip that ends lets go of the walk the steering layer holds for it: the next trip's route request waits for
+    // the bot's move to stop, which the layer refuses while it holds the old walk
+    static void LeaveTripWalk(PlayerbotAI* botAI, HeldTrip const& trip)
+    {
+        if (trip.walkPlace != WorldPosition())
+            Steering::LeaveWalk(botAI, trip.walkPlace);
+    }
+
     // The replacing step of a change: the held trip ends with the status's outcome (a step at a vessel is finished),
     // the status data is replaced and its start time set; a travel status begins its trip with that start and a world
     // log id (WT64f: status and trip start in this one call), idle clears the quest giver and the ignored ones
     static void Replace(PlayerbotAI* botAI, NewRpgInfo& info, NewRpgInfo::RpgData next, StatusEnd::TripEnd end)
     {
         StatusEnd::TripHold<HeldTrip>& hold = Hold(botAI->GetTravel());
-        if (hold.Held() && botAI->GetBot())
+        if (HeldTrip const* const trip = hold.Held(); trip && botAI->GetBot())
+        {
             botAI->GetTravel().LeaveStep(TravelLegs::CrossFor::Trip);
+            LeaveTripWalk(botAI, *trip);
+        }
         hold.End(end.outcome, end.word);
         info.ReplaceStatus(std::move(next));
         info.startT = getMSTime();
@@ -349,6 +361,10 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
             TravelLifecycle::ResetMotion(step.motion, true, control);
         trip->progress.Suspend();
         trip->walkTo = WorldPosition();
+        // After a far teleport the layer's walk is another map's, gone by itself
+        if (!farTeleport)
+            RpgStatusCore::LeaveTripWalk(botAI, *trip);
+        trip->walkPlace = WorldPosition();
     }
     StatusEnd::ResetList const list = StatusEnd::ResetOf(farTeleport, trip != nullptr);
     // A fishing trip the reset drops gives its weapon back first (professions WR16b)
@@ -473,6 +489,7 @@ void RpgStatus::TripEnded(PlayerbotAI* botAI, StatusEnd::Outcome outcome, Status
         word = GoTo::CauseOf(note.source ? note.source : StatusEnd::TripAbortSource(outcome)).data();
     }
     travel.LeaveStep(TravelLegs::CrossFor::Trip);
+    RpgStatusCore::LeaveTripWalk(botAI, *trip);
     LandsItsBot(botAI, *trip);
     RpgStatusCore::Hold(travel).Finish(outcome, word, bot->GetExactDist(trip->dest));
     TravelOrders::FlushWalk(botAI);

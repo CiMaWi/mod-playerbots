@@ -21,6 +21,9 @@ public:
     bool ExecuteExactTarget(Unit* target);
     // The engine rule's way into the combat engine (EngineRules.h, CF9e): Attack with its wait for attack honoured
     bool EnterFight(Unit* target);
+    // EnterFight for an attacker beside the bot that may be out of its sight (EngineRules::FoughtBeside, awareness-8
+    // BA9): the door lets a refusal pass that a held target keeps too, the reach actions walk into the sight
+    bool StepUp(Unit* target);
 
 protected:
     bool Attack(Unit* target, bool with_pet = true, bool immediate = false);
@@ -31,6 +34,9 @@ protected:
     // Attack's "already attacking" test (CF.80): the target is the current target and the bot's victim, the bot is in
     // combat and its melee state matches shouldMelee; the melee filler is useless while it holds
     bool AlreadyAttacking(Unit* target, Unit* currentTarget, bool shouldMelee) const;
+
+private:
+    bool _stepsUp = false;
 };
 
 class AttackMyTargetAction : public AttackAction

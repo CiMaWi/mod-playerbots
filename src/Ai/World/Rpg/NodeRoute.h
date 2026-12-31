@@ -128,7 +128,7 @@ struct Ask
     // (GroupRoute::Build)
     std::span<DangerNode const> dangerNodes;
     EliteQuest::Party side{};
-    std::span<QuestCreature const> closedCreatures;  // sorted: NodeMemory::creatures (OfferAsk::closedCreatures)
+    std::span<std::uint32_t const> closedCreatures;  // sorted: NodeMemory::creatures (OfferAsk::closedCreatures)
     QuestFields::Pricing pricing{};
     QuestFields::PlaceTest const* safe{nullptr};  // questing-4 QU39 (QU.33): a sick bot's safe area (Route::Ask::safe)
     // Test inputs, not tuning values: the first stops a whole route is built from, and whether the build reads a

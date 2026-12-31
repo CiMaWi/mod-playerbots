@@ -160,7 +160,7 @@ struct OfferAsk
     // entry (Unheld); `side` the bot alone or the group's party
     std::span<DangerNode const> dangerNodes;
     EliteQuest::Party side{};
-    std::span<QuestCreature const> closedCreatures;  // AZ13: NodeMemory::creatures; closes field work (HoldsCreature)
+    std::span<std::uint32_t const> closedCreatures;  // AZ13: NodeMemory::creatures; closes field work (HoldsCreature)
     Meter* meter{nullptr};                           // null: nothing is counted and no clock is read
     QuestFields::RoughFigures rough{};               // questing-3 QT33: the bench's test inputs (Pricing::rough)
     // Questing-3 QT2 (QT.32): a need is listed at its nodes on every map, not only on the route's (the far lane)
@@ -221,28 +221,15 @@ inline bool Unheld(std::span<DangerNode const> danger, EliteQuest::Party const& 
     return entry && Refuses(side, *entry);
 }
 
-// Awareness-7 AZ13 (AZ.6): the entries of one quest in `closed` (sorted)
-inline std::span<QuestCreature const> ClosedOf(std::span<QuestCreature const> closed, std::uint32_t quest)
-{
-    auto const first = std::lower_bound(closed.begin(), closed.end(), QuestCreature{quest, 0});
-    auto const last =
-        std::find_if(first, closed.end(), [quest](QuestCreature const& one) { return one.quest != quest; });
-    return {first, last};
-}
-
-// Whether a spawn of one of the creatures belongs to the node, as a target of whatever quest
-inline bool HoldsCreature(NodeTargets const& targets, std::uint32_t node, std::span<QuestCreature const> closed)
+// Awareness-7 AZ13: whether a spawn of one of the creatures (sorted) belongs to the node, as a target of whatever quest
+inline bool HoldsCreature(NodeTargets const& targets, std::uint32_t node, std::span<std::uint32_t const> closed)
 {
     if (closed.empty())
         return false;
     std::span<NodeSupply const> const supply = targets.SupplyOf(node);
-    return std::any_of(supply.begin(), supply.end(),
-                       [closed](NodeSupply const& row)
-                       {
-                           return row.kind == FieldKind::Creature &&
-                                  std::any_of(closed.begin(), closed.end(),
-                                              [&row](QuestCreature const& one) { return one.creature == row.entry; });
-                       });
+    return std::any_of(
+        supply.begin(), supply.end(), [closed](NodeSupply const& row)
+        { return row.kind == FieldKind::Creature && std::binary_search(closed.begin(), closed.end(), row.entry); });
 }
 
 struct NeedCredits
@@ -732,7 +719,7 @@ public:
     // Lists the needs not listed yet: each open need that is not wide adds itself to its nodes on the route's map (on
     // every map for the far lane: OfferAsk::everyMap), but field work (not VisitAlone) not to a node the bot's memory
     // holds dry, nor to one whose danger entry the side does not hold (WS16b, Unheld; WS20e, WS.83: any field work),
-    // nor to one that holds a creature the need's quest is closed beside (AZ13, HoldsCreature)
+    // nor to one that holds a creature with a mark (AZ13, HoldsCreature)
     void List(std::span<Need const> needs)
     {
         for (std::uint32_t i = static_cast<std::uint32_t>(_needs.size()); i < needs.size(); ++i)
@@ -744,7 +731,6 @@ public:
                 NeedNodes const found = NodesOfNeed(*_targets, need);
                 listed.atPlaces = found.atPlaces;
                 listed.held = !found.nodes.empty();
-                std::span<QuestCreature const> const closed = ClosedOf(_ask.closedCreatures, need.quest);
                 if (_ask.meter)
                     ++_ask.meter->needs;
                 for (std::uint32_t const id : found.nodes)
@@ -754,7 +740,8 @@ public:
                         (!_ask.everyMap && _graph->GetNode(index).mapId != _ask.mapId) ||
                         (!VisitAlone(need.kind) &&
                          (std::binary_search(_ask.dryNodes.begin(), _ask.dryNodes.end(), id) ||
-                          Unheld(_ask.dangerNodes, _ask.side, id) || HoldsCreature(*_targets, id, closed))))
+                          Unheld(_ask.dangerNodes, _ask.side, id) ||
+                          HoldsCreature(*_targets, id, _ask.closedCreatures))))
                         continue;
                     std::uint32_t const slot = SlotOf(id, index);
                     _nodes[slot].needs.push_back({i, WorkedAlone(need, found.atPlaces)});

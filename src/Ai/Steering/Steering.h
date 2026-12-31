@@ -164,14 +164,16 @@ void EndTurn(PlayerbotAI* botAI, std::uint32_t asked);
 // does not see now too (WalkBlocked's `shut` leaves those out); 0: none, or the ground. O(1)
 std::uint64_t WalkCreature(PlayerbotAI const* botAI);
 // Planner PQ9: how the layer holds up the walk that ends at `end`: it waits for the way now, or attacked a creature for
-// it since `sinceMs` (getMSTime). O(list)
+// it since `sinceMs` (getMSTime); `searching`: the wait is for a way search cut short, no answer yet. O(list)
 struct WayHeld
 {
     bool waits = false;
+    bool searching = false;
     bool fought = false;
 };
 WayHeld WayHeldOf(PlayerbotAI const* botAI, Position const& end, std::uint32_t sinceMs);
-// The caller of the walk that ends at `end` gives it up: the layer stops the bot and lets it go. Another walk goes on
+// The caller of the walk that ends at `end`, or that said it walks there (WalkGoesTo), gives it up: the layer stops the
+// bot and lets it go. Another walk goes on
 void LeaveWalk(PlayerbotAI* botAI, Position const& end);
 // Awareness AT2a: the walk's attack found its creature refused (`decision walk refused <word>`, once per creature, word
 // and minute); `why` is a literal. AT62: a creature out of sight (`los`, `sight`) stays chosen instead (`walk chosen
@@ -267,6 +269,9 @@ struct HiddenWish
 {
     float walk = FightCoverRules::SEARCH_WALK_YARDS;  // the longest walk, at most FightCoverRules::HIDDEN_WALK_MOST
     bool healers = true;  // false: a place that only enemy healers see will do (ShownHealer; unknown ones count)
+    // The units to hide from instead of the enemy players, creatures too; 0: none (awareness-8 BA3b). They shoot the
+    // bot, so a higher one is searched as fast as a level one (FightCover::Begin's `slices`)
+    std::array<std::uint64_t, 5> from{};
     bool operator==(HiddenWish const&) const = default;
 };
 enum class Asked : std::uint8_t
@@ -279,6 +284,14 @@ Asked HiddenPlace(PlayerbotAI* botAI, Position& place, HiddenWish const& wish = 
 // Whether a place HiddenPlace gave, or the one the bot stands on, still serves, by the same enemies and shut ground;
 // the walk does not count. At most 5 rays every FightCoverRules::CHECK_MS, the answer kept between: ask at each AI step
 FightCoverRules::Held HiddenHolds(PlayerbotAI* botAI, Position const& place, HiddenWish const& wish = {});
+// awareness-8 BA3b: the layer walks the bot to the place HiddenPlace just found for this wish and keeps it there
+// (Source::Hide); every raw order of the AI is refused meanwhile. False: no such place. It lapses HIDE_LAPSE_MS after
+// the last StaysHidden, which tells whether the place still serves; LeaveHide ends it. On the bot's map thread
+bool GoHide(PlayerbotAI* botAI, HiddenWish const& wish);
+bool Hides(PlayerbotAI const* botAI);
+bool StaysHidden(PlayerbotAI* botAI);
+bool AtHide(PlayerbotAI* botAI);  // it stands at the place, a cell's width allowed
+void LeaveHide(PlayerbotAI* botAI);
 // A spell's movement carries the bot (AT.8): the engine's controlled slot is busy (a charge, an intercept, a leap, a
 // jump, a knockback, a fear, a distract). The layer gives no order and no stop then, and no flight is taken
 bool Carried(Player* bot);
@@ -406,15 +419,20 @@ void FightRoleReach(PlayerbotAI* botAI, std::uint32_t node);
 // CF.121: a combat-engine multiplier switched a granted row off; `Steer` row `row veto <multiplier>`, id the row
 void FightRowVetoed(PlayerbotAI* botAI, FightRow row, Multiplier* by);
 // FP5: a row was refused only because the bot moves; in its role's reach the bot stands for REFUSED_HOLD_MS. AU12b: not
-// while the layer steps for a row only a gap between two casts can serve (FightPlaceRules::StepGoesFirst)
+// while the layer steps out of a danger or for a row only a gap between two casts can serve
+// (FightPlaceRules::StepGoesFirst)
 // VP21: round an obstacle it leaves no hold either; the bot stops for `info` once the chaser is far enough
 void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info);
-// AU12b: the layer's order takes such a step now, so a new attack neither stops nor turns the bot: with its casts
-// refused, a caster's filler begins its swing and stood it still for FOREIGN_STOP_MS (run 1797948566039). O(list)
+// AU12b, awareness-8 BA6: the layer's order takes such a step now, so a new attack neither stops nor turns the bot:
+// with its casts refused, a caster's filler begins its swing and stood it still for FOREIGN_STOP_MS (run
+// 1797948566039). O(list)
 bool StepsBetweenCasts(PlayerbotAI* botAI);
 // CF.122: the bot walks to a melee reach it stands beyond: the cast gate refuses a spell a move breaks as while it
 // moves. One bit
 bool FightWalkFirst(PlayerbotAI* botAI);
+// Awareness-8 BA10: a lead of the fight is due (FightShiftRules::LeadDue) and the bot fights hand to hand: the cast
+// gate refuses a spell on an enemy that a move breaks. O(1)
+bool LeadDue(PlayerbotAI* botAI, SpellInfo const* info);
 // FP5's hold predicate for a spell (FightHold, CastingNow and the cast gate share it): a cast of `castMs` that a move
 // breaks, or a channel that a move breaks
 bool MoveBreaks(SpellInfo const* info, std::int32_t castMs);
