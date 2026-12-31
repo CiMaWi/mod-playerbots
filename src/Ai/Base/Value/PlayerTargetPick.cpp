@@ -408,16 +408,14 @@ Facts ActFactsOf(PlayerbotAI* botAI, State& state, Unit* unit, bool seen, uint32
     return facts;
 }
 
-// Whether a person of the group has fought the unit for a while: one who looks through the enemies, or spreads its
-// spells over them, asks for none
-bool HumanFights(Sight& sight, bool fights, uint32 nowMs)
+// Reads the mates and notes what each person among them fights now, for FactsOf with the same nowMs
+GroupIntents::Seen ReadMates(PlayerbotAI* botAI, State& state, uint32 nowMs)
 {
-    if (!fights)
-        return false;
-    if (!sight.humanMs || getMSTimeDiff(sight.humanReadMs, nowMs) > TargetPick::HUMAN_GAP_MS)
-        sight.humanMs = nowMs;
-    sight.humanReadMs = nowMs;
-    return getMSTimeDiff(sight.humanMs, nowMs) >= TargetPick::HUMAN_DWELL_MS;
+    GroupIntents::Seen mates = GroupIntents::Read(botAI);
+    for (std::size_t i = 0; i < mates.count; ++i)
+        if (GroupIntents::Seen::Mate const& mate = mates.mates[i]; mate.person)
+            state.persons.Note(mate.person.GetRawValue(), mate.enemy.GetRawValue(), nowMs);
+    return mates;
 }
 
 // How far the bot misjudges this enemy (Judgement.h), in the unit of the kind
@@ -450,7 +448,7 @@ Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen c
     facts.healed = sight.healed;
     // No bot marks a player now: a mark in a group without a person is an old plan's and asks for nothing
     facts.human = Ordered(botAI, guid) || (mates.hasHuman && MarkOf(botAI) == guid);
-    facts.human = HumanFights(sight, mates.HumanOn(guid), nowMs) || facts.human;
+    facts.human = state.persons.For(guid.GetRawValue(), nowMs) || facts.human;
     facts.mates = mates.MatesOn(guid);
     facts.burst = mates.BurstOn(guid) && CombatRecord::BigCooldownReady(bot);
     TargetRules::Bar const bar = BarOf(unit);
@@ -627,7 +625,7 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
 
     std::array<Facts, ENEMIES_MAX> facts;
     std::size_t const count = std::min(candidates.players.size(), facts.size());
-    GroupIntents::Seen const mates = GroupIntents::Read(botAI);
+    GroupIntents::Seen const mates = ReadMates(botAI, state, nowMs);
     Sides const sides = SidesOf(botAI->GetBot(), candidates.players);
     // Beside creatures only the players are weighed for whom the bot leaves these aside
     std::array<Facts, ENEMIES_MAX> weighed;
@@ -649,12 +647,11 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
         }
         // An attack or a human's wish ends the hold on a creature, only the wish keeps the bot from finishing it
         // Without a creature on the bot a player is chased as long as it takes
-        bool const aside = LeftAside(botAI, state, facts[i], current && candidates.onBot, nowMs) &&
-                           !facts[i].human;
-        bool const before = !aside && ((held && current && act) ||
-                                       (TargetRules::BeforeCreatures(facts[i], current) &&
-                                        (!onCreature || facts[i].onBot || facts[i].human) &&
-                                        (facts[i].human || !Finishes(botAI, state, candidates, nowMs))));
+        bool const aside = LeftAside(botAI, state, facts[i], current && candidates.onBot, nowMs) && !facts[i].human;
+        bool const before =
+            !aside && ((held && current && act) || (TargetRules::BeforeCreatures(facts[i], current) &&
+                                                    (!onCreature || facts[i].onBot || facts[i].human) &&
+                                                    (facts[i].human || !Finishes(botAI, state, candidates, nowMs))));
         if (candidates.creatures && !before)
             continue;
         if (current)
@@ -761,7 +758,7 @@ void TargetPick::Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies)
     std::vector<Facts> facts;
     facts.reserve(count);
     std::span<Unit* const> const nearby(enemies.data(), count);
-    GroupIntents::Seen const mates = GroupIntents::Read(botAI);
+    GroupIntents::Seen const mates = ReadMates(botAI, state, nowMs);
     Sides const sides = SidesOf(bot, nearby);
     for (Unit* unit : nearby)
         facts.push_back(FactsOf(botAI, state, unit, mates, sides, nearby, false, nowMs));

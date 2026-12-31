@@ -39,14 +39,15 @@ struct Facts
     float health = 0.0f;     // what it has left
 };
 
-// The creature each person of the group fights and since when, as one bot sees it (KE.5). A creature a person has
-// fought for DWELL_MS is the one it wants dead; a shorter look is none. A person has one fight: another creature ends
-// it at once, so one who goes back and forth between two begins anew each time. No creature (one who heals by
-// selection looks at a friend) leaves its time alone for FRIEND_MS from the first such look, then ends it
+// The creature each person of the group fights and since when, as one bot sees it (KE.5); the pick of enemy players
+// keeps the same for enemy players. A creature a person has fought for DWELL_MS is the one it wants dead; a shorter
+// look is none. A person has one fight: another creature ends it at once, so one who goes back and forth between two
+// begins anew each time. No creature (one who heals by selection looks at a friend) leaves its time alone for
+// FRIEND_MS from the first such look, then ends it
 class PersonFights
 {
 public:
-    static constexpr std::uint32_t DWELL_MS = 2500;  // [E] as TargetPick::HUMAN_DWELL_MS
+    static constexpr std::uint32_t DWELL_MS = 2500;  // [E] a person fights an enemy for so long: it wants it dead
     // [E] The bot does not look while it casts, so a fight goes on from one look to the next whatever lies between.
     // Longer than its longest usual cast or channel it did not look for another reason (another fight, a flight, a
     // death), and the old look says nothing about now
