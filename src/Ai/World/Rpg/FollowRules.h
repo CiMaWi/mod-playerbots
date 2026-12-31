@@ -100,6 +100,7 @@ struct View
     bool standing = false;   // the follow generator stands apart from the formation's place, height counted (its no-way
                              // stop; a master below a ledge is apart though it stands a few yards off on the map)
     bool searchDue = false;  // SEARCH_MS since the last near search
+    bool nodes = true;       // the bot's map has travel nodes (or the graph still loads): without, no trip begins
     float straight = 0.0f;   // the bot to the goal, on the map
     float moved = 0.0f;      // a held trip's end to the goal
 };
@@ -113,15 +114,19 @@ constexpr Act Decide(View const& v)
     if (v.held)
     {
         if (v.moved > REASK_YARDS && v.onFoot)
-            return v.refused ? Act::Near : Act::Reask;
+            return v.refused ? Act::Near : (v.nodes ? Act::Reask : Act::Step);
         if (!v.flight && v.onFoot && v.straight < BOUND_YARDS && v.searchDue)
             return Act::Search;
         return Act::Step;
     }
     if (v.flight)
-        return v.refused || v.straight <= REASK_YARDS ? Act::Stand : Act::Begin;
+    {
+        if (v.refused || v.straight <= REASK_YARDS)
+            return Act::Stand;
+        return v.nodes ? Act::Begin : Act::Wait;
+    }
     if (v.straight >= BOUND_YARDS)
-        return v.refused ? Act::Wait : Act::Begin;
+        return v.refused || !v.nodes ? Act::Wait : Act::Begin;
     if (v.refused)
         return v.standing ? Act::Wait : Act::Near;  // a refused goal the generator stops short of: the bot waits
     return v.standing && v.searchDue ? Act::Search : Act::Near;
@@ -134,8 +139,16 @@ constexpr bool NoTripReaches(std::string_view word)
     return word == "no_route" || word == "no_start" || word == "shut_in";
 }
 
-// The near search's answer: a way hands the bot to the generator (a held trip is dropped), none asks or keeps the trip
-constexpr Act AfterSearch(bool held, bool way) { return way ? Act::Near : (held ? Act::Step : Act::Begin); }
+// The near search's answer: a way hands the bot to the generator (a held trip is dropped), none keeps the trip, asks
+// one, or (on a map without a travel node, where none can begin) waits
+constexpr Act AfterSearch(bool held, bool way, bool nodes = true)
+{
+    if (way)
+        return Act::Near;
+    if (held)
+        return Act::Step;
+    return nodes ? Act::Begin : Act::Wait;
+}
 
 // A spot on a map (set: one was seen)
 struct Spot
@@ -312,6 +325,11 @@ constexpr View Refused(View v)
     v.refused = true;
     return v;
 }
+constexpr View NoNodes(View v)
+{
+    v.nodes = false;
+    return v;
+}
 }  // namespace Proof
 
 static_assert(Decide(Proof::Far()) == Act::Begin, "beyond the bound a trip is asked at once");
@@ -352,6 +370,14 @@ static_assert(Decide(Proof::Riding(Proof::Far())) == Act::Stand &&
                   Decide(Proof::Riding(Proof::Held(300.0f, 400.0f, true, true))) == Act::Step &&
                   Decide(Proof::Riding(View{})) == Act::Near,
               "a master riding far off: no trip to the vessel, a held one goes on; near, the aboard rules are asked");
+static_assert(Decide(Proof::NoNodes(Proof::Far())) == Act::Wait &&
+                  Decide(Proof::NoNodes(Proof::Flight(500.0f))) == Act::Wait &&
+                  AfterSearch(false, false, false) == Act::Wait && AfterSearch(false, true, false) == Act::Near,
+              "a map without a travel node: the bot waits where it would ask a trip");
+static_assert(Decide(Proof::NoNodes(Proof::Held(300.0f, 40.0f, true, false))) == Act::Step &&
+                  Decide(Proof::NoNodes(View{})) == Act::Near &&
+                  Decide(Proof::NoNodes(Proof::StandingApart(true))) == Act::Search,
+              "without a node no trip is asked anew; the near rules stay");
 }  // namespace FollowFar
 
 #endif

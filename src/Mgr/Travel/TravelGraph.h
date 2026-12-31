@@ -457,15 +457,14 @@ public:
     // The node index of a playerbots_travelnode.id, NO_NODE when there is none
     std::uint32_t IndexOfId(std::uint32_t id) const { return id < _indexOfId.size() ? _indexOfId[id] : NO_NODE; }
 
+    // Whether the map has a node: none, and no trip starts there (most instances)
+    bool HasNodes(std::uint32_t mapId) const { return NodesOn(mapId) != 0; }
+
     // Up to k node indices on mapId, nearest first (3D distance); a ring search over the 200 yd grid
     std::vector<std::uint32_t> NearestNodes(std::uint32_t mapId, float x, float y, float z, std::size_t k) const
     {
         std::vector<std::pair<float, std::uint32_t>> seen;  // squared distance, node
-        std::uint64_t const mapFirst = CellKey(mapId, INT16_MIN, INT16_MIN);
-        std::uint64_t const mapLast = CellKey(mapId, INT16_MAX, INT16_MAX);
-        std::size_t const onMap =
-            static_cast<std::size_t>(std::upper_bound(_cellKeys.begin(), _cellKeys.end(), mapLast) -
-                                     std::lower_bound(_cellKeys.begin(), _cellKeys.end(), mapFirst));
+        std::size_t const onMap = NodesOn(mapId);
         if (!k || !onMap)
             return {};
 
@@ -614,6 +613,15 @@ private:
             return std::numeric_limits<std::uint64_t>::max();  // no cell: matches nothing
         return (static_cast<std::uint64_t>(mapId) << 32) | (static_cast<std::uint64_t>(cellX - INT16_MIN) << 16) |
                static_cast<std::uint64_t>(cellY - INT16_MIN);
+    }
+
+    // The map's entries of the sorted cell keys, one per node
+    std::size_t NodesOn(std::uint32_t mapId) const
+    {
+        std::uint64_t const mapFirst = CellKey(mapId, INT16_MIN, INT16_MIN);
+        std::uint64_t const mapLast = CellKey(mapId, INT16_MAX, INT16_MAX);
+        return static_cast<std::size_t>(std::upper_bound(_cellKeys.begin(), _cellKeys.end(), mapLast) -
+                                        std::lower_bound(_cellKeys.begin(), _cellKeys.end(), mapFirst));
     }
 
     void BuildGrid()
