@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "Common.h"
+#include "MatchTraceRules.h"
 #include "ObjectGuid.h"
 
 class ChatHandler;
@@ -43,10 +44,12 @@ struct TraceRow
     // Milliseconds since the gates opened (the natural tracer: since its sampler started)
     uint32 Ms = 0;
     TraceKind Kind = TraceKind::Pos;
-    // Pos: health %; Cancel: 1 = cancelled by the caster; CcOn/CcOff: the mechanic; Action: the skill category;
-    // Occasion: its kind; Claim: MatchTraceRules::ClaimIndex; Team: TeamReadRules::Phase (X, Y: the sides' seconds)
+    // Pos: health % (Extra2: mana %, Other: the target, Spell: the movement flags, With: 1 = moving);
+    // CastStart: With = the cast time in ms. Extra - Cancel: 1 = cancelled by the caster; CcOn/CcOff: the mechanic;
+    // Action: the skill category; Occasion: its kind; Claim: MatchTraceRules::ClaimIndex; Team: TeamReadRules::Phase
+    // (X, Y: the sides' seconds)
     uint8 Extra = 0;
-    // CcOff: the AuraRemoveMode
+    // Pos: mana %; CcOff: the AuraRemoveMode
     uint8 Extra2 = 0;
     uint32 Spell = 0;
     // Interrupt: the spell that stopped the cast
@@ -73,14 +76,15 @@ struct TraceUnit
 // A harness match started with trace=1 keeps a trace, and with Playerbots.MatchLog.TraceEvery one arena match in N,
 // chosen by the FNV-1a hash of its match id: the casts (start, finish, cancel) of the participants, who stopped one,
 // CC applied and removed, deaths, the executed actions of the skill categories, the occasions of a counting bot, a
-// bot's claims and goals as its group sees them, and the positions every second. At the match end the trace is one JSON
-// line in <LogsDir>/pvptest/traces-<date>.jsonl, keyed by the match id of its record in matches-<date>.jsonl.
-// The buffer of a match is pushed to on its arena map's thread; the registry of the running traces (instance id ->
-// trace) is shared and guarded by one mutex, which the hooks take only for a player in a traced arena (a lock-free
-// mark per instance id tells it first). A trace leaves the registry at its arena's next update after the end, when
-// its map is destroyed, or as stale after 3 h (counted as dropped unless it was closed). The line is formatted on
-// the writer thread. Caps per match: Playerbots.MatchLog.TraceMaxEvents and TraceMaxBytes; a cut trace keeps its
-// deaths (a reserve) and ends with a "truncated" row.
+// bot's claims and goals as its group sees them, and the places (with health, mana, target and movement) every second,
+// or every 100 ms in a trace=1 match. At the match end the trace is one JSON line in
+// <LogsDir>/pvptest/traces-<date>.jsonl, keyed by the match id of its record in matches-<date>.jsonl. The buffer of a
+// match is pushed to on its arena map's thread; the registry of the running traces (instance id -> trace) is shared and
+// guarded by one mutex, which the hooks take only for a player in a traced arena (a lock-free mark per instance id
+// tells it first). A trace leaves the registry at its arena's next update after the end, when its map is destroyed, or
+// as stale after 3 h (counted as dropped unless it was closed). The line is formatted on the writer thread. Caps per
+// match: Playerbots.MatchLog.TraceMaxEvents and TraceMaxBytes for the events and MatchTraceRules::MAX_PLACES for the
+// places; a cut trace keeps its deaths (a reserve) and ends with a "truncated" row.
 class MatchTrace
 {
 public:
@@ -97,9 +101,10 @@ public:
     std::string const& MatchId() const { return _matchId; }
     std::string const& StartTime() const { return _time; }
     std::vector<TraceRow> const& Rows() const { return _rows; }
-    uint32 Dropped() const { return _dropped; }
-    bool Truncated() const { return _truncated; }
-    size_t EstimatedBytes() const { return _bytes; }
+    uint32 Dropped() const { return _budget.Dropped(); }
+    bool Truncated() const { return _budget.Cut(); }
+    size_t EstimatedBytes() const { return _budget.Bytes() + _budget.PlaceBytes(); }
+    uint32 PlaceEveryMs() const { return MatchTraceRules::PlaceIntervalMs(_forced); }
 
     // FNV-1a, 32 bit: stable across builds and platforms (std::hash is not)
     static uint32 Hash(std::string const& text);
@@ -142,14 +147,10 @@ private:
     uint32 _every = 0;
     uint32 _maxEvents = 0;
     uint32 _maxBytes = 0;
-    uint32 _reserve = 0;
     uint32 _endMs = 0;
     std::vector<TraceUnit> _units;
     std::vector<TraceRow> _rows;
-    size_t _bytes = 0;
-    uint32 _dropped = 0;
-    bool _truncated = false;
-    char const* _reason = "";
+    MatchTraceRules::Budget _budget;
 };
 
 #endif

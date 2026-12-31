@@ -1815,16 +1815,19 @@ Playerbots.Ladder.ServerId = ""
 # incapacitate, charm, freeze, banish, shackle, turn, sap, disarm), deaths, the executed actions of the skill
 # categories (action), the occasions of the bots that count (occasion: kind, as in the record), a bot's new claims and
 # goals as its group sees them (claim: what = interrupt, control, dispel, taunt with the press's spell, or target,
-# burst, protect, retreat; tgt, 0 = no player) and the positions and health every second (pos), then an end row with
-# the winner side. Pets and totems are not traced (a pet's CC, stops and kills name its owner). While no match is
-# traced the hooks return after one test. With 0 only the matches started with trace=1 keep a trace.
+# burst, protect, retreat; tgt, 0 = no player) and each participant's place (pos: x, y, z, o, hp, mp, tg = the
+# targeted player, mov = moving, mf = movement flags), every second, or every 100 ms in a match started with trace=1
+# (the header's posEveryMs), then an end row with the winner side. A cast_start row has its cast time (ct, ms). Pets
+# and totems are not traced (a pet's CC, stops and kills name its owner). While no match is traced the hooks return
+# after one test. With 0 only the matches started with trace=1 keep a trace.
 # .playerbots matchlog status shows the traces line; .playerbots matchlog traceselftest checks the format.
 # Default: 0
 Playerbots.MatchLog.TraceEvery = 0
 
-# The caps of one trace: events (16-1000000) and the estimated bytes of its line (4096-67108864). A trace that reaches
-# one keeps its deaths (a small reserve), drops every other later event, and ends with a "truncated" row (reason
-# events or bytes, the number dropped). Defaults: 20000, 4194304
+# The caps of one trace: events (16-1000000) and their estimated bytes (4096-67108864), both counting every row but the
+# places, which have a bound of their own (180000: ten players every 100 ms for 30 minutes, at most 26 MB of line). A
+# trace that reaches one keeps its deaths (a small reserve), drops every other later row, and ends with a "truncated"
+# row (reason events, bytes or places, the number dropped). Defaults: 20000, 4194304
 Playerbots.MatchLog.TraceMaxEvents = 20000
 Playerbots.MatchLog.TraceMaxBytes = 4194304
 
