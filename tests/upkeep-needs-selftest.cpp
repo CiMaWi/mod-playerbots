@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <functional>
 #include <random>
+#include <string_view>
 
 #include "GuildGiftRules.h"
 #include "NeedGoalBridge.h"
@@ -2387,6 +2388,64 @@ void PetSwap()
         std::cout << "  " << Describe(*swap) << "\n";
 }
 
+void TameRefusals()
+{
+    std::cout << "Scenario: the core refuses the tame (again, another beast, or the stop's end)\n";
+    auto const script = []
+    {
+        TameAsk ask;
+        ask.result = TameResult::Script;
+        ask.beastLevel = 10;
+        ask.botLevel = 10;
+        return ask;
+    };
+    auto const gives = [](TameAsk const& ask, TameWhy why, TameRefused next, std::string_view word, char const* text)
+    { Check(TameWhyOf(ask) == why && TameAfterRefusal(why) == next && TameWhyWord(why) == word, text); };
+
+    TameAsk ask;
+    gives(ask, TameWhy::Passing, TameRefused::Again, "refused:passing", "a move, a cooldown, reach or mana: again");
+    ask.charm = ask.pet = true;
+    gives(ask, TameWhy::Passing, TameRefused::Again, "refused:passing",
+          "another result asks no question of the script");
+    gives(script(), TameWhy::Passing, TameRefused::Again, "refused:passing", "a refusal no question explains: again");
+
+    ask = script();
+    ask.charm = true;
+    gives(ask, TameWhy::Charm, TameRefused::Again, "refused:charm", "a taming quest's beast still held: again");
+    ask = script();
+    ask.pet = true;
+    gives(ask, TameWhy::Pet, TameRefused::End, "refused:pet", "a pet that is still there ends the stop");
+    ask.charm = true;
+    gives(ask, TameWhy::Pet, TameRefused::End, "refused:pet", "the pet counts before the charm");
+    ask = script();
+    ask.storedPet = true;
+    gives(ask, TameWhy::StoredPet, TameRefused::End, "refused:stored_pet", "a dismissed pet ends the stop");
+
+    ask = script();
+    ask.beastLevel = 11;
+    gives(ask, TameWhy::Level, TameRefused::AnotherBeast, "refused:level", "a beast above the hunter: another");
+    ask = script();
+    ask.exotic = true;
+    gives(ask, TameWhy::Exotic, TameRefused::AnotherBeast, "refused:exotic", "an exotic beast: another");
+    ask.tamesExotic = true;
+    Check(TameWhyOf(ask) == TameWhy::Passing, "Beast Mastery tames the exotic beast");
+    ask = script();
+    ask.tameable = false;
+    gives(ask, TameWhy::Untameable, TameRefused::AnotherBeast, "refused:untameable", "no tameable beast: another");
+    ask = script();
+    ask.owned = true;
+    gives(ask, TameWhy::Owned, TameRefused::AnotherBeast, "refused:owned", "a beast with an owner: another");
+
+    ask = {};
+    ask.result = TameResult::BadTarget;
+    gives(ask, TameWhy::Target, TameRefused::AnotherBeast, "refused:target", "a bad target: another");
+    ask.attackable = false;
+    gives(ask, TameWhy::Unattackable, TameRefused::AnotherBeast, "refused:unattackable",
+          "a beast the bot may not attack: another");
+    ask.seen = false;
+    gives(ask, TameWhy::Hidden, TameRefused::AnotherBeast, "refused:hidden", "a beast the bot does not see: another");
+}
+
 void TameSteps()
 {
     std::cout << "Scenario: the tame at the beast (break off, cast again in the fight, rest, bounded tries)\n";
@@ -3738,6 +3797,7 @@ int main(int argc, char** argv)
     PetNeed();
     PetSwap();
     TameSteps();
+    TameRefusals();
     TameSiteRules();
     SickTrip();
     FlyingRiding(index);

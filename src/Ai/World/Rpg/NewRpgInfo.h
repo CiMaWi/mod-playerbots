@@ -337,6 +337,10 @@ struct NewRpgInfo
         bool clearing{false};
         uint32 waitFirstMs{0};
         uint32 waitUntilMs{0};
+        // The refused casts (EF6a): the last refusal's UpkeepNeeds::TameWhy since the last cast (0 none; one row per
+        // change), and the beasts the stop asks no more
+        uint8 refusedWhy{0};
+        GuidVector passedOver;
     };
     // What the current stop's visits have done so far
     struct ErrandWork
