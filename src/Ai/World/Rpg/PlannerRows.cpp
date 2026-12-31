@@ -134,17 +134,30 @@ std::uint64_t GameMs() { return GameTime::GetGameTime().count() * 1000ULL; }
 
 namespace
 {
+constexpr float MS_PER_MINUTE = 60000.0f;
+
 // Awareness-7 AZ13 (AZ.6): the row of a creature's mark, `quest_field creature_mark` (written; reason killed or shut)
-// or `creature_clear` (reason FailureBook::Ended::why); value the creature's entry, alternatives the level and the
-// minutes of the pause as written, ref a quest of the order that wrote it
+// or `creature_clear` (reason FailureBook::Ended::why); value the creature's entry, alternatives the level, the
+// minutes of the pause as written and how many nodes it names, ref a quest of the order that wrote it
 void LogCreature(Player* bot, std::string_view choice, std::string_view reason, FailureBook::Entry const& entry)
 {
-    constexpr float MS_PER_MINUTE = 60000.0f;
-    WorldLog::Decision(
-        bot, WorldLogFormat::DecisionKind::QuestField, choice, reason,
-        static_cast<float>(FailureBook::CreatureOf(entry.subject)),
-        {{"level", static_cast<float>(entry.level)}, {"pause_min", static_cast<float>(entry.pauseMs) / MS_PER_MINUTE}},
-        entry.quests.empty() ? 0 : entry.quests.front());
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, choice, reason,
+                       static_cast<float>(FailureBook::CreatureOf(entry.subject)),
+                       {{"level", static_cast<float>(entry.level)},
+                        {"pause_min", static_cast<float>(entry.pauseMs) / MS_PER_MINUTE},
+                        {"nodes", static_cast<float>(entry.nodes.size())}},
+                       entry.quests.empty() ? 0 : entry.quests.front());
+}
+
+// Awareness-8 BA12: a node the creature's mark closes from now on, `quest_field creature_node`; value the node,
+// alternatives the minutes the mark still holds and whether the node joined a mark that held already, ref the creature
+void LogCreatureNode(Player* bot, std::string_view reason, FailureBook::Entry const& entry, uint32 node, bool joined)
+{
+    std::uint64_t const now = GameMs();
+    std::uint64_t const leftMs = entry.untilMs > now ? entry.untilMs - now : 0;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "creature_node", reason, static_cast<float>(node),
+                       {{"left_min", static_cast<float>(leftMs) / MS_PER_MINUTE}, {"joined", joined ? 1.0f : 0.0f}},
+                       FailureBook::CreatureOf(entry.subject));
 }
 }  // namespace
 
@@ -152,11 +165,21 @@ void LogCreatureMarks(Player* bot, GoalApply::BotGoals const& goals, std::string
                       std::vector<GoalApply::Marked> const& marked)
 {
     for (GoalApply::Marked const& one : marked)
-        if (FailureBook::Entry const* const entry =
-                one.joined ? nullptr
-                           : FailureBook::LiveOf(goals.failures, FailureBook::CreatureSubject(one.creature),
-                                                 FailureBook::Cause::CreatureThere, bot->GetLevel(), GameMs()))
-            LogCreature(bot, "creature_mark", reason, *entry);
+    {
+        FailureBook::Entry const* const entry =
+            FailureBook::LiveOf(goals.failures, FailureBook::CreatureSubject(one.creature),
+                                FailureBook::Cause::CreatureThere, bot->GetLevel(), GameMs());
+        if (!entry)
+            continue;
+        if (one.joined)  // the newest node (FailureBook::JoinMark)
+        {
+            LogCreatureNode(bot, reason, *entry, entry->nodes.back(), true);
+            continue;
+        }
+        LogCreature(bot, "creature_mark", reason, *entry);
+        for (uint32 const node : entry->nodes)
+            LogCreatureNode(bot, reason, *entry, node, false);
+    }
 }
 
 // The credits since the last call, the quests that left the log and the entries that ended, a judged danger's and a

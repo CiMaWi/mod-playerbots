@@ -1045,6 +1045,28 @@ void DangerEntries()
         bool const died = NoteKilledBy(held, quests, other.node, CREATURE, when(AT + 9500, 10)) ==
                           std::vector<Marked>{{CREATURE, true}};
         Check(died, "creature: a death while the mark holds closes the order's node too");
+
+        // BA12: a group's order may hold a quest that only a mate still has. The planner reads the log around each
+        // death (Planner::NoteKilledBy); a quest that is not in it takes neither the count nor the mark along
+        BotGoals mate;
+        auto const settle = [&mate](std::uint64_t nowMs)
+        { FailureBook::ReadProgress(mate.failures, [](std::uint32_t) { return std::nullopt; }, nowMs); };
+        std::vector<std::uint32_t> counted;
+        for (ReplayedDeath const& death : REPLAY_2707)
+        {
+            settle(AT + death.atMs);
+            std::vector<std::uint32_t> const theirs{death.quest};
+            counted.push_back(static_cast<std::uint32_t>(
+                NoteKilledBy(mate, theirs, death.node, REPLAY_2707_CREATURE, when(AT + death.atMs, 10)).size()));
+            settle(AT + death.atMs);
+        }
+        std::uint64_t const after = AT + REPLAY_2707[1].atMs + 1;
+        NodeMemory const closed = RememberedNodes(mate, 10, after, after);
+        Check(counted == std::vector<std::uint32_t>{0, 1} &&
+                  closed.dry == std::vector<std::uint32_t>{REPLAY_2707[1].node} &&
+                  closed.creatures == std::vector<std::uint32_t>{REPLAY_2707_CREATURE},
+              "creature: two deaths at a mate's quest write the mark (mutant: the count goes with a quest not in the "
+              "log)");
         NoteNodeSuccess(held, 777, {}, 10, AT + 9600);
         bool const stays = held.cleared.empty() && RememberedNodes(held, 10, AT + 9600, AT + 9600).dry.size() == 3;
         NoteNodeSuccess(held, b.node, {}, 10, AT + 9600);

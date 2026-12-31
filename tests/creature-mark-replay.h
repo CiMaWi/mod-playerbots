@@ -23,6 +23,17 @@ struct ReplayedOrder
     std::vector<std::uint32_t> creatures;
 };
 
+// Bot 2707's deaths to creature 1397 in the same night while an order for quest 319 ran at one node. Quest 319 was its
+// group mate's: the bot had handed it in long before (1798646760464), so its log did not hold it
+struct ReplayedDeath
+{
+    std::uint32_t atMs;  // since the first death
+    std::uint32_t quest;
+    std::uint32_t node;
+};
+constexpr std::uint32_t REPLAY_2707_CREATURE = 1397;
+inline ReplayedDeath const REPLAY_2707[] = {{0, 319, 11513}, {87306, 319, 11513}};
+
 // clang-format off
 // Bot 2694, 1798650000000 to 1798651900000
 inline ReplayedOrder const REPLAY_2694[] = {

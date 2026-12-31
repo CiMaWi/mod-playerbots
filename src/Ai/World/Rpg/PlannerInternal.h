@@ -182,7 +182,8 @@ void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bo
 void AnswerPersonInvite(Player* bot, PersonInvites::Note const& note, Goals::Ranked const* ranked,
                         GoalApply::BotGoals const* goals);
 void LogDanger(Player* bot, std::string_view choice, std::string_view reason, DangerNode const& entry);
-// Awareness-7 AZ13 (AZ.6): `quest_field creature_mark` for each mark written (GoalApply::NoteKilledBy, NoteShutBy)
+// Awareness-7 AZ13 (AZ.6): `quest_field creature_mark` for each mark written, awareness-8 BA12: `creature_node` for
+// each node it closes, at once or later (GoalApply::NoteKilledBy, NoteShutBy)
 void LogCreatureMarks(Player* bot, GoalApply::BotGoals const& goals, std::string_view reason,
                       std::vector<GoalApply::Marked> const& marked);
 std::uint64_t GameMs();
