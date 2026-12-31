@@ -259,6 +259,7 @@ struct TownRun
     uint32 lag{0};        // the line's lag at the plan: the need that put the craft into the run
     bool post{false};     // the run's craft stop has an auctioneer: its crafts post after them
     bool crafted{false};  // the run's craft visit began
+    uint32 left{0};       // economy 3 EF2: from then on the casts not made yet: their reagents stay claimed
     uint8 lastWord{0};    // the last town row's word and recipe: the row is written once per change
     uint32 lastRecipe{0};
     std::vector<std::pair<uint32, uint32>> held;  // per reagent: units in the bags, the bank and the mail at the plan
@@ -270,6 +271,7 @@ struct TownRun
     WorldTravel::CraftReagent herb;  // economy ED5d: what the run mills before its craft; Takes 0 = nothing
     bool milled{false};              // its milling visit began
     WorldTravel::CraftPart part;     // economy ED5a: the part the run makes; it outlives the run (KeptPart)
+    WorldTravel::CraftKept kept;     // economy 3 EF2: an earlier run's casts not made; it outlives the run (KeptRun)
     bool open{false};
     bool cut{false};
     std::vector<uint32> orders;  // guilds WGU4c: the guild orders a craft visit of the trip began for, each once
@@ -344,6 +346,10 @@ inline bool VisitRuns(BotBankMail const& state) { return state.visit.phase != Vi
 // At login, on the world thread: the bank's kept items and free slots and the waiting mail, from what the character
 // load brought (no query)
 void BuildBankKnowledge(PlayerbotAI* botAI);
+
+// The stock kinds (Planner::StockMask) the full bags still refuse, read from the live bags; a record a free slot or a
+// lot that fits has ended is dropped (RefusedKinds). The bot's own map thread or the world thread
+std::uint16_t RefusedNow(PlayerbotAI* botAI);
 
 // The visits ended since the server start, by kind and end (any thread)
 using VisitEndCounters = std::array<std::atomic<uint32>, VISIT_END_COUNT>;

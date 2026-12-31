@@ -153,11 +153,12 @@ struct RoomRules
     bool operator==(RoomRules const&) const = default;
 };
 
-// Full bags take nothing that neither money nor work brings back (CN.20, CN.37), so no owned quest item, not even units
-// beyond what its quest counts (QU.3); of a material a quest wants a buyer may have those. A quest item the bot does
-// not own is an ordinary item, but not a book or a quest item that no vendor prices and that does not bind (CN.57). Any
-// other thing without a price that does not bind stays too, but a buyer may have it; such a potion counts as an
-// ordinary one. What a vendor sells and never buys back (arrows, spices, some mounts) stays as well
+// Full bags take nothing that neither money nor work brings back (CN.20, CN.37). Of what a quest counts, its claim
+// keeps the units, and those beyond are ordinary (EF.1). An owned quest item without a claim (a source item, a starter)
+// has no count and stays whole. A quest item the bot does not own is an ordinary item, but not a book or a quest item
+// that no vendor prices and that does not bind (CN.57). Any other thing without a price that does not bind stays too,
+// but a buyer may have it; such a potion counts as an ordinary one. What a vendor sells and never buys back (arrows,
+// spices, some mounts) is ordinary: without a claim it counts as nothing and goes first (EF.1)
 inline constexpr RoomRules RoomRulesOf(Thing const& thing)
 {
     constexpr RoomRules STAYS{.untouchable = true};
@@ -165,16 +166,14 @@ inline constexpr RoomRules RoomRulesOf(Thing const& thing)
 
     if (thing.hearthstone || thing.key || thing.charter)
         return STAYS;
-    if (thing.startsQuest || (thing.ownedQuestItem && (thing.questItem || !thing.questWants)))
+    if (thing.startsQuest || (thing.ownedQuestItem && !thing.questWants))
         return STAYS;
-    if (thing.bag || thing.ownedQuestItem)
+    if (thing.bag)
         return STAYS_UNLESS_SOLD;
     if (thing.conjured)
         return {.spareWorth = thing.food && thing.usable ? CONJURED_FOOD_WORTH : 0};
-    if (thing.priced || thing.shard)
+    if (thing.priced || thing.shard || thing.vendorSells)
         return {};
-    if (thing.vendorSells)
-        return thing.questItem ? RoomRules{} : STAYS_UNLESS_SOLD;
     if (thing.bound)
         return thing.questItem ? RoomRules{} : STAYS;
     if (thing.bookOrQuest)

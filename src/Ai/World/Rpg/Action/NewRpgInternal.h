@@ -296,6 +296,9 @@ void LogWalkPiece(Player* bot, TravelLegs::Trip const& trip, char const* when);
 // A walk leg's leave or join (NewRpgRoute.cpp; pathing PA117c): at each waypoint and at a new route's start
 // (NewRpgRouteRequest.cpp); whether the leg in hand changed
 bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data);
+// The bot lets the beast go that a taming quest's rod gave it, as a player dismisses it (NewRpgQuestUse.cpp): the core
+// refuses a tame while the bot holds one. No other charm ends; false when the bot holds none
+bool LetQuestBeastGo(Player* bot);
 }  // namespace NewRpgInternal
 
 #endif

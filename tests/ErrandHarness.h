@@ -3377,8 +3377,9 @@ inline void TownVisit(std::vector<Check>& checks)
     // ED5c: the run buys for all its casts, not for the path's short stretch: a smith at 50 of 75 (2662 takes 4 bars,
     // yellow 50, grey 90, a step of 2), 60 bars listed in lots of 20, a path line of 16
     AuctionRules::BuyLine const stretch = AuctionRules::PathLine(2840, 16, 10, 0, {1.0f, 1.0f}, 0, 0);
-    auto const smithRun = [&buys, &stretch](std::uint32_t lag, std::uint32_t yellow, std::uint64_t gold,
-                                            std::vector<std::uint32_t> const& lotCopper)
+    std::uint32_t soldLot = 0;  // the lot sold since the offers were published
+    auto const smithRun = [&buys, &stretch, &soldLot](std::uint32_t lag, std::uint32_t yellow, std::uint64_t gold,
+                                                      std::vector<std::uint32_t> const& lotCopper)
     {
         ErrandSnapshot bot = buys;
         CraftLine& line = bot.Craft.Line;
@@ -3393,11 +3394,13 @@ inline void TownVisit(std::vector<Check>& checks)
         for (std::uint32_t const copper : lotCopper)
         {
             AuctionIndex::OfferLine& lot = offers.cheapest.emplace_back();
+            lot.id = static_cast<std::uint32_t>(offers.cheapest.size());
             lot.count = 20;
             lot.buyout = copper;
             lot.houseId = 2;
         }
-        FillHouse(line, line.Reagents[0], stretch, offers, 2);
+        FillHouse(line, line.Reagents[0], stretch, offers, 2,
+                  [&soldLot](AuctionIndex::OfferLine const& lot) { return !soldLot || lot.id != soldLot; });
         return CraftTownOf(bot);
     };
     auto const runText = [](CraftTown const& run)
@@ -3409,6 +3412,14 @@ inline void TownVisit(std::vector<Check>& checks)
     CraftTown const allCasts = smithRun(25, 50, 100000, threeLots);
     Add(checks, "town (ED5c): 60 bars listed and a stretch's want of 16 give the run's 13 casts, 52 bars at 5 c",
         allCasts.Casts == 13 && allCasts.BuyCopper == 52 * 5, runText(allCasts));
+    soldLot = 1;
+    CraftTown const oneSold = smithRun(25, 50, 100000, threeLots);
+    CraftTown const allSold = smithRun(25, 50, 100000, {100});
+    soldLot = 0;
+    Add(checks, "town (EF2): a lot sold since the offers were published counts for no cast: 10 of 40 bars, none of 0",
+        oneSold.Casts == 10 && oneSold.BuyCopper == 40 * 5 && !allSold.Casts &&
+            allSold.Cause == CraftCause::NothingBuyable,
+        runText(oneSold) + "; " + runText(allSold));
     CraftTown const orange = smithRun(25, 80, 100000, threeLots);
     Add(checks, "town (ED5c): the run's points fade with the colour (control: an orange recipe gives 2 a cast)",
         std::abs(allCasts.Points - 19.5f) < 0.3f && orange.Casts == 13 && orange.Points == 25.0f &&

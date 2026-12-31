@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <functional>
 #include <random>
+#include <string_view>
 
 #include "GuildGiftRules.h"
 #include "NeedGoalBridge.h"
@@ -2387,6 +2388,64 @@ void PetSwap()
         std::cout << "  " << Describe(*swap) << "\n";
 }
 
+void TameRefusals()
+{
+    std::cout << "Scenario: the core refuses the tame (again, another beast, or the stop's end)\n";
+    auto const script = []
+    {
+        TameAsk ask;
+        ask.result = TameResult::Script;
+        ask.beastLevel = 10;
+        ask.botLevel = 10;
+        return ask;
+    };
+    auto const gives = [](TameAsk const& ask, TameWhy why, TameRefused next, std::string_view word, char const* text)
+    { Check(TameWhyOf(ask) == why && TameAfterRefusal(why) == next && TameWhyWord(why) == word, text); };
+
+    TameAsk ask;
+    gives(ask, TameWhy::Passing, TameRefused::Again, "refused:passing", "a move, a cooldown, reach or mana: again");
+    ask.charm = ask.pet = true;
+    gives(ask, TameWhy::Passing, TameRefused::Again, "refused:passing",
+          "another result asks no question of the script");
+    gives(script(), TameWhy::Passing, TameRefused::Again, "refused:passing", "a refusal no question explains: again");
+
+    ask = script();
+    ask.charm = true;
+    gives(ask, TameWhy::Charm, TameRefused::Again, "refused:charm", "a taming quest's beast still held: again");
+    ask = script();
+    ask.pet = true;
+    gives(ask, TameWhy::Pet, TameRefused::End, "refused:pet", "a pet that is still there ends the stop");
+    ask.charm = true;
+    gives(ask, TameWhy::Pet, TameRefused::End, "refused:pet", "the pet counts before the charm");
+    ask = script();
+    ask.storedPet = true;
+    gives(ask, TameWhy::StoredPet, TameRefused::End, "refused:stored_pet", "a dismissed pet ends the stop");
+
+    ask = script();
+    ask.beastLevel = 11;
+    gives(ask, TameWhy::Level, TameRefused::AnotherBeast, "refused:level", "a beast above the hunter: another");
+    ask = script();
+    ask.exotic = true;
+    gives(ask, TameWhy::Exotic, TameRefused::AnotherBeast, "refused:exotic", "an exotic beast: another");
+    ask.tamesExotic = true;
+    Check(TameWhyOf(ask) == TameWhy::Passing, "Beast Mastery tames the exotic beast");
+    ask = script();
+    ask.tameable = false;
+    gives(ask, TameWhy::Untameable, TameRefused::AnotherBeast, "refused:untameable", "no tameable beast: another");
+    ask = script();
+    ask.owned = true;
+    gives(ask, TameWhy::Owned, TameRefused::AnotherBeast, "refused:owned", "a beast with an owner: another");
+
+    ask = {};
+    ask.result = TameResult::BadTarget;
+    gives(ask, TameWhy::Target, TameRefused::AnotherBeast, "refused:target", "a bad target: another");
+    ask.attackable = false;
+    gives(ask, TameWhy::Unattackable, TameRefused::AnotherBeast, "refused:unattackable",
+          "a beast the bot may not attack: another");
+    ask.seen = false;
+    gives(ask, TameWhy::Hidden, TameRefused::AnotherBeast, "refused:hidden", "a beast the bot does not see: another");
+}
+
 void TameSteps()
 {
     std::cout << "Scenario: the tame at the beast (break off, cast again in the fight, rest, bounded tries)\n";
@@ -3426,6 +3485,22 @@ void GroupProvisions(UpkeepIndex const& index)
     Check(ask(0).empty(), "both refused and the bags still full: nothing is asked again");
     Check(ask(1).size() == 2, "a slot free: both are asked again");
 
+    // economy-3 EF12: the errand's vendor visit reads the same record, over lines of needs made before the refusal
+    Snapshot priest = Bot(index, CLASS_PRIEST, 20, 100 * GOLD, 20);
+    priest.stock.clear();
+    NeedList const priestNeeds = ComputeNeeds(priest, index, Rates(20));
+    refuse(*LineOf(ask(0), UpkeepStock::Water));
+    auto const atInn = [&](std::uint32_t freeSlots)
+    {
+        std::vector<ShopLine> lines = PlanShopping(priestNeeds, index, priest, VENDOR_INN);
+        DropRefused(lines, BankMail::RefusedKinds(shop, freeSlots, noFit));
+        return lines;
+    };
+    std::vector<ShopLine> const refused = atInn(0);
+    Check(!Line(refused, UpkeepStock::Water) && Line(refused, UpkeepStock::Food),
+          "water refused: the errand's vendor visit asks for food, not for water");
+    Check(Line(atInn(1), UpkeepStock::Water), "a slot free: the errand's vendor visit asks for water again");
+
     std::vector<ProvisionLine> const poor =
         PlanProvisions(bot(CLASS_PRIEST, 20, true, 30 * 200 + 50, 0, 0), food, water);
     show("priest 20 grouped, empty bags, 60.50 silver", poor);
@@ -3722,6 +3797,7 @@ int main(int argc, char** argv)
     PetNeed();
     PetSwap();
     TameSteps();
+    TameRefusals();
     TameSiteRules();
     SickTrip();
     FlyingRiding(index);
