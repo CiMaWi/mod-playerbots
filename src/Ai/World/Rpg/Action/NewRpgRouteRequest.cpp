@@ -375,10 +375,8 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
                             {"refused", static_cast<float>(TravelRoute::RefusedCount(counts))},
                             {"opens_s", opensS}},
                            data.tripId);
-        // AV5a: where creatures shut the way, a start without a walk is theirs, not a spot the bot is stuck at; nor is
-        // any spot on a map without a travel node, where no start is off the graph more than another
-        if (route.failure == TravelRoute::Failure::NoStartNode && !data.trip.wayBlocked &&
-            TravelGraph::Instance().HasNodes(bot->GetMapId()))
+        // AV5a: where creatures shut the way, a start without a walk is theirs, not a spot the bot is stuck at
+        if (route.failure == TravelRoute::Failure::NoStartNode && !data.trip.wayBlocked)
             return StartRefused(data, data.startJoinsNone);
         if (TravelRoute::ShutIn(route))
             return SpotShutIn(data, *route.linkOpensMs);

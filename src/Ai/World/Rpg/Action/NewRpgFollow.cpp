@@ -748,8 +748,6 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& maste
                     bot->GetExactDist(master.at.x, master.at.y, master.at.z) > formationYards + FollowFar::APART_YARDS;
     view.searchDue = getMSTimeDiff(memo.searchMs, now) >= FollowFar::SEARCH_MS;
     view.straight = straight;
-    TravelGraph const& graph = TravelGraph::Instance();
-    view.nodes = !graph.IsReady() || graph.HasNodes(bot->GetMapId());
     view.moved = !held ? 0.0f
                  : trip->dest.GetMapId() != goal.GetMapId()
                      ? FollowFar::ELSEWHERE_YARDS
@@ -775,7 +773,7 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& maste
         // A master on a floor no way joins (the pieces table, no search): the trip at once (rule (a), case 2)
         apart = !memo.masterOff &&
                 PathGenerator::SamePiece(bot, VectorOf(bot), VectorOf(master.at)) == PathGenerator::Piece::APART;
-        act = FollowFar::AfterSearch(held, !apart && FollowNearWay(bot, goal), view.nodes);
+        act = FollowFar::AfterSearch(held, !apart && FollowNearWay(bot, goal));
     }
     switch (act)
     {
