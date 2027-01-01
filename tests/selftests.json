@@ -2480,6 +2480,16 @@
             "success": "mutants missed: 0[\\s\\S]*fight-circle: \\d+ passed, 0 failed"
         },
         {
+            "file": "free-feet-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "counterexamples: 0[\\s\\S]*mutants missed: 0[\\s\\S]*free-feet: \\d+ passed, 0 failed"
+        },
+        {
             "file": "bot-motion-selftest.cpp",
             "includes": [
                 "src/Mgr/Move",
