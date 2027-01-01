@@ -117,6 +117,8 @@ struct State
     uint32 Count = 0;
     uint32 Check = 0;        // the running pass, of whichever engine
     uint32 FreeSinceMs = 0;  // the end of the last global cooldown or own cast, ahead while it runs
+    uint32 ReadyMs = 0;      // the hands are ready after a hold (HoldEnd.h), 0: no such wait
+    uint32 ReadyUpdate = 0;  // the server update a hold was broken in, with ReadyMs, 0: it ran out
     uint32 Going = 0;        // the button that is going out just now (GoingOut), 0: none
     uint8 Engine = 0;
     bool Opening = true;  // no press on the global cooldown yet in this fight
@@ -216,6 +218,15 @@ inline Button* SlotFor(State& state, uint32 id, uint32 nowMs)
     return slot;
 }
 
+// Whether the first press after a hold still waits
+inline bool HandsWait(State const& state, uint32 nowMs) { return state.ReadyMs && Before(nowMs, state.ReadyMs); }
+
+inline void ForgetHandsWait(State& state, uint32 nowMs)
+{
+    if (!HandsWait(state, nowMs))
+        state.ReadyMs = 0;
+}
+
 // A fight ends every wish, and its first press on the global cooldown is free, with all that goes beside it before.
 // What the bot pressed just before stays familiar (and no
 // familiar button has a wish).
@@ -229,6 +240,7 @@ inline void BeginFight(State& state, uint32 nowMs)
     state.Count = kept;
     state.Opening = true;
     state.FreeSinceMs = nowMs - MashGapMs;  // unless the first check finds it busy
+    ForgetHandsWait(state, nowMs);
 }
 
 // What is left of the bot's global cooldown or its own cast, the longer one; 0 for neither, also after a cast that
@@ -237,11 +249,15 @@ inline void NoteBusy(State& state, uint32 leftMs, uint32 nowMs)
 {
     if (leftMs != 0 || Before(nowMs, state.FreeSinceMs))
         state.FreeSinceMs = nowMs + leftMs;
+    ForgetHandsWait(state, nowMs);
 }
 
 // The end of the mash gap. A press off the global cooldown begins none: the cast right after it shares its gap, as
 // players bind them together
-inline uint32 FreeAt(State const& state) { return state.FreeSinceMs + MashGapMs; }
+inline uint32 GapEnd(State const& state) { return state.FreeSinceMs + MashGapMs; }
+
+// When the bot may press again: after the gap, and after a hold once its hands are ready
+inline uint32 FreeAt(State const& state) { return state.ReadyMs ? Later(GapEnd(state), state.ReadyMs) : GapEnd(state); }
 
 // The bot broke off its own cast for the press that follows at once: one act, without a gap between
 inline void EndGap(State& state, uint32 nowMs) { state.FreeSinceMs = nowMs - MashGapMs; }

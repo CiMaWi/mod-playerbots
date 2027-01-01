@@ -36,6 +36,11 @@ uint32 BotReactions::DrawMs(SkillReaction::Key const& key) const
     return SkillReaction::DrawMs(bot, REACTION_PARAMS, key);
 }
 
+uint32 BotReactions::HandsMs(SkillReaction::Key const& key, HoldEnd::Kind kind) const
+{
+    return HoldEnd::WaitMs(bot, REACTION_PARAMS, key, kind);
+}
+
 void BotReactions::Ended(SkillReaction::Event& event, uint32 goneMs, uint32 barEndMs)
 {
     SkillReaction::Ended(event, bot, REACTION_PARAMS, goneMs, barEndMs);

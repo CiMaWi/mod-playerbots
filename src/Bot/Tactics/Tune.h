@@ -41,6 +41,8 @@
 //    tactics stats` counts both sides together
 //  pace: 0 and the bot's presses have no mash gap and no hesitation (Pace.h): the arm without them of a comparison;
 //    counter: the trace's `press` rows
+//  hold.ready: 0 and a bot presses in the moment a hold on it ends; without it in arenas a human's time later
+//    (HoldEnd.h); counter: the play card's first act after a hold
 //  chase.lag: a melee bot runs after an enemy player where that was so long ago, at skill 50; a half more at the lowest
 //    skill, a half less at the highest (FightPlaceRules::ChaseLagMs). Default 300; 0: where it is
 //  judge: how much larger than Judgement.h says the bot's error in the worth of an enemy player is, 0 none; counter:
@@ -62,6 +64,7 @@
     X(KeepNear, "keep.near", Tune::ON_OFF, 0.0f, 1.0f)                          \
     X(Cover, "cover", Tune::ON_OFF, 0.0f, 1.0f)                                 \
     X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                                   \
+    X(HoldReady, "hold.ready", Tune::ON_OFF, 0.0f, 1.0f)                        \
     X(ChaseLag, "chase.lag", "ms", 0.0f, 1000.0f)                               \
     X(Judge, "judge", "times", 0.0f, 4.0f)                                      \
     X(JudgeBig, "judge.big", "times", 0.0f, 4.0f)                               \

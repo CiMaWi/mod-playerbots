@@ -13,6 +13,8 @@
 #include "Action.h"
 #include "Awareness.h"
 #include "BotTraitMgr.h"
+#include "ControlAuras.h"
+#include "GameTime.h"
 #include "Map.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -41,6 +43,9 @@ std::optional<BotStyle> StyleOf(uint32 guid)
 constexpr float FOLLOW_REACH_YARDS = 60.0f;
 // The most of them that are weighed: both sides of the largest battle are never this near all at once
 constexpr std::size_t MOST_AROUND = 40;
+
+// The same number for all that happens in one update of the server, never 0
+uint32 ServerUpdate() { return std::max(1u, static_cast<uint32>(GameTime::GetGameTimeMS().count())); }
 }  // namespace
 
 BotSkill::BotSkill(PlayerbotAI* botAI, Player* bot) : botAI(botAI), bot(bot) {}
@@ -109,6 +114,36 @@ void BotSkill::BeginFight(uint32 nowMs)
     Overlook::BeginFight(overlook, nowMs);
     ReadOverlooks();
 }
+
+void BotSkill::NoteAuraEnd(Aura const* aura, bool expired)
+{
+    if (!bot->InArena() || !Tune::Value(botAI, Tune::Key::HoldReady, true))
+        return;
+
+    SpellInfo const* const info = aura->GetSpellInfo();
+    CcKind kind = CcKind::Root;
+    if (info->IsPositive() || !CcKindOfAura(info->GetAllEffectsMechanicMask(), CcAuraBits(info), kind))
+        return;
+
+    // A silence holds only who casts
+    auto const casts = [this] { return PlayerbotAI::IsCaster(bot) || PlayerbotAI::IsHeal(bot); };
+    HoldEnd::Facts facts;
+    facts.Arena = true;
+    facts.Held = CcKindLosesControl(kind) || (kind == CcKind::Silence && casts());
+    if (!facts.Held)
+        return;
+
+    facts.StillHeld =
+        bot->HasUnitState(UNIT_STATE_CONTROLLED) || bot->HasAuraType(SPELL_AURA_MOD_CHARM) ||
+        ((bot->HasAuraType(SPELL_AURA_MOD_SILENCE) || bot->HasAuraType(SPELL_AURA_MOD_PACIFY_SILENCE)) && casts());
+    facts.Expired = expired;
+    HoldEnd::Kind const end = HoldEnd::KindOf(facts);
+    uint32 const nowMs = getMSTime();
+    SkillReaction::Key const key{SkillReaction::Kind::Aura, bot->GetGUID().GetRawValue(), info->Id, nowMs};
+    HoldEnd::Ended(pace, end, reactions.HandsMs(key, end), nowMs, ServerUpdate());
+}
+
+void BotSkill::NoteOwnCast() { HoldEnd::OwnCast(pace, ServerUpdate()); }
 
 SkillReaction::Load BotSkill::ReadLoad() const
 {

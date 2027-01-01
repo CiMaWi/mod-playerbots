@@ -263,6 +263,7 @@ public:
             if (PlayerbotAI* const botAI = BotOf(unit))
             {
                 botAI->Notify(BotEvents::AuraOff);
+                botAI->GetBotSkill().NoteAuraEnd(aurApp->GetBase(), mode == AURA_REMOVE_BY_EXPIRE);
                 RestToFullAction::NoteCut(botAI, player, aurApp, mode);
                 Loadout::OnAuraEnded(player, aurApp->GetBase());  // a context swap waiting for its gear
             }
@@ -360,6 +361,9 @@ public:
             CastWatch::Began(spell, caster);
         EnemyPicture::OnSpellCast(spell, caster);
         EnemyHarms::OnSpellCast(spell, caster);
+        if (spell && !spell->IsTriggered())
+            if (PlayerbotAI* const botAI = BotOf(caster))
+                botAI->GetBotSkill().NoteOwnCast();
     }
 
     void OnSpellCastCancel(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*bySelf*/) override

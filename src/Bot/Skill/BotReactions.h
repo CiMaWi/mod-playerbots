@@ -8,6 +8,7 @@
 #define PLAYERBOTS_BOTREACTIONS_H
 
 #include "Define.h"
+#include "HoldEnd.h"
 #include "Reaction.h"
 
 struct BotSkillProfile;
@@ -36,6 +37,8 @@ public:
     void Anew(SkillReaction::Key const& key) { SkillReaction::Anew(ring, key); }
     // The bot's reaction to the key alone, for who needs its length and no event
     uint32 DrawMs(SkillReaction::Key const& key) const;
+    // From a hold's end to the bot's first press (HoldEnd.h)
+    uint32 HandsMs(SkillReaction::Key const& key, HoldEnd::Kind kind) const;
 
     uint32 NextDue(uint32 nowMs) const { return SkillReaction::NextDue(ring, nowMs); }
     bool KickWaits(uint32 nowMs) const { return SkillReaction::KickWaits(ring, nowMs); }

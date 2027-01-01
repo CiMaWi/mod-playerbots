@@ -21,6 +21,7 @@
 #include "Timer.h"
 
 class Action;
+class Aura;
 class Player;
 class PlayerbotAI;
 class Unit;
@@ -91,6 +92,10 @@ public:
     // only
     Pace::State& GetPace() { return pace; }
     Pace::Hesitation const& GetHesitation() const { return hesitation; }
+    // The first press after a hold in an arena (HoldEnd.h): an aura left the bot, all its effects gone; the bot has
+    // cast a spell, its effects done
+    void NoteAuraEnd(Aura const* aura, bool expired);
+    void NoteOwnCast();
     // Natural reaction (NaturalReaction.h): ln(median) and spread of the bot's reaction
     // time
     ReactionState const& GetReactionState() const { return profile.reactionState; }

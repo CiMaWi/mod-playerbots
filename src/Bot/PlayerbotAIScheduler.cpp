@@ -245,10 +245,11 @@ bool PlayerbotAI::SleepsOutGap(uint32 nowMs)
     Pace::State& pace = botSkill->GetPace();
     uint32 const busyMs = BusyMs();
     Pace::NoteBusy(pace, busyMs, nowMs);
-    if (busyMs != 0 || Pace::IsFree(pace, nowMs))
+    // The gap alone: while only the hands wait after a hold (HoldEnd.h) the bot walks
+    if (busyMs != 0 || !Pace::Before(nowMs, Pace::GapEnd(pace)))
         return false;
 
-    nextAICheckDelay = std::max(nextAICheckDelay, Pace::FreeAt(pace) - nowMs);
+    nextAICheckDelay = std::max(nextAICheckDelay, Pace::GapEnd(pace) - nowMs);
     lastCheckDelay = nextAICheckDelay;
     sleepCause = BotEvents::Cause::Timer;
     // The check that follows is still the one these events brought
@@ -362,7 +363,7 @@ void PlayerbotAI::WakeForDue()
     uint32 dueMs = botSkill->Reactions().NextDue(nowMs);
     if (bot->IsInCombat() && PaceRuns())
     {
-        // The pace's look: the end of the gap or of a hold
+        // The pace's look: the end of the gap, of a button's hold or of the hands' wait (HoldEnd.h)
         Pace::State& pace = botSkill->GetPace();
         Pace::NoteBusy(pace, BusyMs(), nowMs);
         dueMs = std::min(dueMs, Pace::NextLook(pace, nowMs));

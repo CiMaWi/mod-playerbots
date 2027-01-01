@@ -62,7 +62,7 @@ public:
     {
         Pace::BeginCheck(state, engine, busyMs, nowMs);
         bool const free = Pace::IsFree(state, nowMs);
-        _inGap = !free && busyMs == 0;
+        _inGap = (!free && busyMs == 0) || Pace::HandsWait(state, nowMs);
         _hands = noPause && free;
         _keeps = asks && _hands;
     }
