@@ -866,6 +866,16 @@
             "success": "opened-on-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "keep-clear-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "keep-clear: \\d+ passed, 0 failed, 0 mutants survived"
+        },
+        {
             "file": "flee-entries-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Actions",

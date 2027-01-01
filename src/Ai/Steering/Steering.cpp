@@ -63,6 +63,7 @@
 #include "Group.h"
 #include "HiddenMemory.h"
 #include "JumpProbe.h"
+#include "KeepClearRules.h"
 #include "LastMovementValue.h"
 #include "LastOrderRules.h"
 #include "Log.h"
@@ -441,6 +442,8 @@ char const* SourceWord(std::uint8_t source)
             return "breath";
         case Source::Hide:
             return "hide";
+        case Source::Untouchable:
+            return "untouchable";
         default:
             return "other";
     }
@@ -5681,6 +5684,88 @@ void KeepHide(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         }
 }
 
+// BE3: the schools whose damage cannot hurt the creature, now and by a passive effect. A shield, a banish and a phase's
+// immunity are no passive ones
+void FillImmunity(Creature const* creature, KeepClearRules::Foe& foe)
+{
+    for (AuraType const type : {SPELL_AURA_SCHOOL_IMMUNITY, SPELL_AURA_DAMAGE_IMMUNITY})
+        for (AuraEffect const* const effect : creature->GetAuraEffectsByType(type))
+            if (effect->GetBase()->IsPassive())
+                foe.endlessSchools |= static_cast<std::uint32_t>(effect->GetMiscValue());
+    for (SpellSchoolMask const schools : {SPELL_SCHOOL_MASK_NORMAL, SPELL_SCHOOL_MASK_MAGIC})
+        if (foe.endlessSchools && creature->IsImmunedToDamage(schools))
+            foe.immuneSchools |= static_cast<std::uint32_t>(schools);
+}
+
+using ClearEntries = std::array<Entry, KeepClearRules::FOES_MAX>;
+
+// BE3: the keep-outs round the creatures the bot keeps clear of now (KeepClearRules::Keeps), from its attackers alone.
+// None for a bot told to stay, nor where the layer orders nothing
+std::size_t ClearOf(PlayerbotAI* botAI, Player* bot, Store const* store, ClearEntries& entries)
+{
+    std::size_t count = 0;
+    KeepClearRules::Self self;
+    for (Unit* const attacker : bot->getAttackers())
+    {
+        Creature const* const creature = attacker->ToCreature();
+        if (!creature || !AfterBot(bot, creature) || creature->IsControlledByPlayer())
+            continue;
+        KeepClearRules::Foe foe;
+        FillImmunity(creature, foe);
+        if (!foe.immuneSchools)
+            continue;
+        if (!self.speed)
+        {
+            if (!CanMove(bot) || CannotOrder(bot) || botAI->HasStrategy("stay", botAI->GetState()))
+                return 0;
+            self.speed = RunSpeed(bot);
+            self.casts = CastingNow(bot);
+            self.castSeconds = self.casts ? static_cast<float>(CastLeft(bot)) / 1000.0f : 0.0f;
+        }
+        foe.id = creature->GetGUID().GetRawValue();
+        foe.creature = true;
+        foe.afterBot = true;
+        foe.speed = CanMove(creature) ? RunSpeed(creature) : 0.0f;
+        foe.yards = creature->GetExactDist2d(bot);
+        foe.reach = creature->GetMeleeRange(bot);
+        if (!bot->movespline->Finalized() && !BotMotion::LayerMoves(botAI))
+        {
+            G3D::Vector3 const end = bot->movespline->FinalDestination();
+            foe.walkEndYards = creature->GetExactDist2d(end.x, end.y);
+        }
+        std::uint8_t const source = SourceValue(Source::Untouchable);
+        bool const held =
+            store && std::any_of(store->list.entries.begin(), store->list.entries.begin() + store->list.count,
+                                 [&foe, source](Entry const& entry)
+                                 { return entry.source == source && entry.unitId == foe.id; });
+        if (!KeepClearRules::Keeps(foe, self, held))
+            continue;
+        entries[count++] = KeepClearRules::EntryOf(foe);
+        if (count == entries.size())
+            break;
+    }
+    if (count && bot->getStandState() != UNIT_STAND_STATE_STAND)
+        bot->SetStandState(UNIT_STAND_STATE_STAND);
+    return count;
+}
+
+// BE3: the entries of the source Untouchable anew at each step, in a fight and out of it. Whether it holds or held some
+bool KeepClear(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
+{
+    std::uint8_t const source = SourceValue(Source::Untouchable);
+    bool const held = SteeringRules::Holds(store.list, source);
+    if (!held && bot->getAttackers().empty())
+        return false;
+    ClearEntries entries{};
+    std::size_t const count = ClearOf(botAI, bot, &store, entries);
+    if (!held && !count)
+        return false;
+    SteeringRules::Replace(store.list, source, entries.data(), count, now, RENEW_LAPSE_MS);
+    if (!SteeringRules::Active(store.list))
+        store.cleared = true;
+    return true;
+}
+
 void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
     store.due = false;
@@ -5689,6 +5774,7 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         SteeringRules::Replace(store.list, SourceValue(Source::Test), store.testEntries.data(), store.testCount, now,
                                RENEW_LAPSE_MS);
     SteeringRules::Lapse(store.list, now);
+    bool const clears = KeepClear(botAI, bot, store, now);
     // CF13c (FP1): an armed fight steps with no entries; it stays armed, so no end and begin rows come between. So does
     // a named place (VP16b), whose stand needs no fight
     bool filled = false;
@@ -5698,7 +5784,7 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     {
         bool const fight = SteeringRules::Holds(store.list, SourceValue(Source::Fight));
         bool const other = SteeringRules::Holds(store.list, SourceValue(Source::Shift)) ||
-                           SteeringRules::Holds(store.list, SourceValue(Source::Stand));
+                           SteeringRules::Holds(store.list, SourceValue(Source::Stand)) || clears;
         // The entries of the other two of the step before make room for the fight's, which go first
         SteeringRules::Clear(store.list, SourceValue(Source::Shift));
         SteeringRules::Clear(store.list, SourceValue(Source::Stand));
@@ -5911,6 +5997,10 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     bool const danger = store.fightArmed && brokenHigh == RankValue(Rank::FightDanger);
     if (danger && SteeringRules::Moves(store.last.decision.move) && CastingNow(bot))
         CombatRecord::StopOwnCasts(bot, CastBreak::Reason::AreaDanger);
+    // BE3: so does one that would end after the creature has come (KeepClearRules::Keeps)
+    else if (brokenHigh == RankValue(Rank::Untouchable) && SteeringRules::Moves(store.last.decision.move) &&
+             CastingNow(bot))
+        CombatRecord::StopOwnCasts(bot, CastBreak::Reason::Untouchable);
     DangerRows(bot, store, danger, now);
     if (store.last.decision.move != SteeringRules::Move::Jump)
         Order(botAI, bot, store, store.last.decision, !inWater, ask);
@@ -6258,6 +6348,8 @@ char const* RankName(std::uint8_t rank)
             return "FightDanger";
         case Rank::Breath:
             return "Breath";
+        case Rank::Untouchable:
+            return "Untouchable";
         case Rank::FightHold:
             return "FightHold";
         case Rank::DefaultKeepOut:
@@ -6595,6 +6687,17 @@ void WatchStand(PlayerbotAI* botAI)
     Player* const bot = botAI->GetBot();
     if (SteeringRules::Stands(WatchOf(botAI, bot, !bot->movespline->Finalized())))
         ArmStore(botAI, bot, StoreOf(botAI), getMSTime());
+}
+
+void WatchClear(PlayerbotAI* botAI)
+{
+    Store const* const store = botAI->steering.get();
+    // Its steps ask by themselves (KeepClear)
+    if (store && (SteeringRules::Active(store->list) || store->fightArmed || store->place))
+        return;
+    ClearEntries entries{};
+    if (std::size_t const count = ClearOf(botAI, botAI->GetBot(), store, entries))
+        Set(botAI, Source::Untouchable, entries.data(), count, RENEW_LAPSE_MS);
 }
 
 Store* StoreForPull(PlayerbotAI* botAI, Player* bot)

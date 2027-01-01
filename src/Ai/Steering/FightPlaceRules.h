@@ -579,7 +579,8 @@ inline bool StepsBetweenCasts(SteeringRules::Move move, bool broken, std::uint8_
     danger = danger && mutant != Mutant::DangerStepStops;
 #endif
     return SteeringRules::Moves(move) && broken &&
-           (danger || worstRank == Steering::RankValue(Rank::DefaultKeepOut) ||
+           (danger || worstRank == Steering::RankValue(Rank::Untouchable) ||
+            worstRank == Steering::RankValue(Rank::DefaultKeepOut) ||
             worstRank == Steering::RankValue(Rank::FightShift) || worstRank == Steering::RankValue(Rank::FightBack) ||
             worstRank == Steering::RankValue(Rank::StandHide) || worstRank == Steering::RankValue(Rank::StandNear));
 }

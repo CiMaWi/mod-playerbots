@@ -335,16 +335,18 @@ bool ReachOpen(Fight const& w, StepOut const& s)
 void Ranks()
 {
     currentCase = "ranks";
-    constexpr std::array<Rank, 20> order{Rank::TestKeepOut, Rank::TestHoldStill,  Rank::FightDanger, Rank::Breath,
-                                         Rank::FightHold,   Rank::DefaultKeepOut, Rank::FlightHome,  Rank::FlightReach,
-                                         Rank::FlightTrail, Rank::Recover,        Rank::FightShift,  Rank::StandHide,
-                                         Rank::FightReach,  Rank::FightKeepLow,   Rank::FightPlace,  Rank::FightBack,
-                                         Rank::StandNear,   Rank::TestBand,       Rank::TestPlace,   Rank::Walk};
+    constexpr std::array<Rank, 21> order{Rank::TestKeepOut, Rank::TestHoldStill, Rank::FightDanger,    Rank::Breath,
+                                         Rank::Untouchable, Rank::FightHold,     Rank::DefaultKeepOut, Rank::FlightHome,
+                                         Rank::FlightReach, Rank::FlightTrail,   Rank::Recover,        Rank::FightShift,
+                                         Rank::StandHide,   Rank::FightReach,    Rank::FightKeepLow,   Rank::FightPlace,
+                                         Rank::FightBack,   Rank::StandNear,     Rank::TestBand,       Rank::TestPlace,
+                                         Rank::Walk};
     bool inOrder = true;
     for (std::size_t i = 0; i < order.size(); ++i)
         inOrder = inOrder && RankValue(order[i]) == i;
     Check(0, inOrder && RankValue(Rank::Count) == order.size(),
-          "the ranks are FP5's with FightShift (AU11), the stand's two (VP14a) and Breath (WM11b), in its order");
+          "the ranks are FP5's with FightShift (AU11), the stand's two (VP14a), Breath (WM11b) and Untouchable (BE3), "
+          "in its order");
     Check(0, RankValue(Rank::Count) <= SR::RANKS_MAX && SR::RANKS_MAX == 24, "RANKS_MAX is 24 and holds them");
     Check(0,
           Steering::WAKE_RANK == Rank::DefaultKeepOut && RankValue(Rank::FightHold) < RankValue(Steering::WAKE_RANK) &&
@@ -2193,9 +2195,10 @@ void StepFirst()
     using SR::Move;
     auto const between = [](std::uint8_t rank)
     {
-        return rank == RankValue(Rank::FightDanger) || rank == RankValue(Rank::DefaultKeepOut) ||
-               rank == RankValue(Rank::FightShift) || rank == RankValue(Rank::FightBack) ||
-               rank == RankValue(Rank::StandHide) || rank == RankValue(Rank::StandNear);
+        return rank == RankValue(Rank::FightDanger) || rank == RankValue(Rank::Untouchable) ||
+               rank == RankValue(Rank::DefaultKeepOut) || rank == RankValue(Rank::FightShift) ||
+               rank == RankValue(Rank::FightBack) || rank == RankValue(Rank::StandHide) ||
+               rank == RankValue(Rank::StandNear);
     };
     for (std::uint8_t rank = 0; rank < RankValue(Rank::Count); ++rank)
         for (Move const move : {Move::Go, Move::Stand})
