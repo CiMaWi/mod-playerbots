@@ -144,6 +144,7 @@
 #include "ReachCounter.h"
 #include "ReachRule.h"
 #include "ReactionEngine.h"
+#include "RefusedMove.h"
 #include "SayAction.h"
 #include "Scene.h"
 #include "ScriptMgr.h"
@@ -5964,7 +5965,7 @@ bool PlayerbotAI::CanMove()
     // Common CC effects, ordered by frequency: rooted > charmed > frozen > polymorphed.
     // NOTE: Can't find proper way to check if bot is rooted or charmed w/o additional
     // vehicle check -- when a passenger is added, they become rooted and charmed.
-    if (!bot->GetVehicle() && (bot->IsRooted() || bot->IsCharmed()))
+    if (!bot->GetVehicle() && (bot->IsRooted() || RefusedMove::HasNoSpeed(*bot) || bot->IsCharmed()))
         return false;
     if (bot->isFrozen() || bot->IsPolymorphed())
         return false;
