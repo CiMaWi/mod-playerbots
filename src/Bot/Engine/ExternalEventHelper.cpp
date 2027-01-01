@@ -5,9 +5,9 @@
  */
 
 #include "ExternalEventHelper.h"
+
 #include "BotStepRows.h"
 #include "ChatHelper.h"
-#include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "Trigger.h"
 
@@ -56,7 +56,7 @@ void ExternalEventHelper::HandlePacket(std::map<uint16, std::string>& handlers, 
     if (!trigger)
         return;
 
-    if (PerfMonitor::IsEnabled())
+    if (BotStepRows::tally.finding)
         BotStepRows::tally.packet = name;
 
     WorldPacket p(packet);

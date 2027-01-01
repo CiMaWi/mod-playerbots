@@ -45,10 +45,6 @@
 #include "Util.h"
 #include "WorldPacket.h"
 
-namespace ClockFinds
-{
-enum class Next : std::uint8_t;
-}
 class Action;
 class AiObjectContext;
 class BotSkill;
@@ -1129,13 +1125,16 @@ protected:
     bool sleepPaced = false;
     bool lastPaced = false;
     // LI27j: whether this check did something (NoteActed, a packet, a command, a new status); then the next look
-    // follows after the clock's delay even under `netclock`, and whether the last look came that way
+    // follows after the clock's delay, and whether the last look came that way
     bool acted = false;
     bool sleepFollows = false;
     bool lastFollows = false;
-    // LI27j: what else would have brought the next look: its time as SleepUntil knew it (0: none), and the last look's
-    uint32 knownLookAtMs = 0;
-    ClockFinds::Next lastNext{};
+    // LI27k: whether this sleep is as long as a sleep gets (about 30 s), and whether the last one was; the habit's time
+    // that ends this sleep, and the habit whose time alone brought the last look (Count: none)
+    bool sleepNet = false;
+    bool lastNet = false;
+    BotEvents::HabitWait habitWait;
+    BotEvents::Due lastHabit = BotEvents::Due::Count;
     Action* chainRan = nullptr;
     Action* chainLast = nullptr;
     uint32 chainLastMs = 0;
@@ -1163,11 +1162,16 @@ protected:
     void AskEngineRules();
     // The sleep after a check: to the first timer or the regular check (Sleep: the timers the bot's state gives)
     void Sleep();
-    void SleepUntil(uint32 timerMs);
+    void SleepUntil(uint32 otherMs);
     uint32 NextTimerMs();
+    // A fight, a battleground and a real player's bot keep the clock's short looks (LI27k)
+    bool KeepsClock();
     // LI27h: the first time a bot outside a fight waits for; UINT32_MAX for none
     uint32 KnownMs();
+    // The first time the bot named itself; the habits' first goes to habitNext, for SleepUntil
+    uint32 NamedMs();
     BotEvents::KnownTimes knownTimes;
+    BotEvents::HabitTime habitNext;
     bool planWasAsked = false;                                // at the last sleep (BotEvents::PlanWait::askedNew)
     uint32 trailWaitMs = std::numeric_limits<uint32>::max();  // since the way the bot came was last kept
     uint32 lookAgainMs = std::numeric_limits<uint32>::max();  // LookAgainIn, until the next sleep

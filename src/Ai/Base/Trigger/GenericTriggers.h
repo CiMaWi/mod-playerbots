@@ -490,7 +490,7 @@ private:
     static constexpr uint32 RIDE_MS = 8000;
     static constexpr uint32 WAKE_MS = 10000;
 
-    uint32 scannedMs = 0;
+    uint32 scannedMs = 0;  // 0: due at the next look
 };
 
 // A wanted thing came near enough and brought this check (WantedThings.h). The scans that wait for a chance or for the

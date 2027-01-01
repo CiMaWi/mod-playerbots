@@ -7,6 +7,7 @@
 // Standalone check of the scheduler's rules (src/Bot/Engine/BotEvents.h): which events wake a bot when, the sleep
 // after a check, the health bands a group hears of, the wait for energy and the chain of passes. Exit code 1 on a
 // failed check.
+#include <algorithm>
 #include <iostream>
 #include <random>
 #include <set>
@@ -284,30 +285,69 @@ int main()
               "find: a regular look's action");
         Check(ClockFinds::FindName({Cause::Step}, "idle", act) == "Clock find: step, idle, loot",
               "find: a standing look's action");
-        Check(ClockFinds::FindName({Cause::Step, 0, false, true}, "idle", act) == "Clock find: pace, idle, loot",
-              "find: a paced look is named pace");
+        Check(
+            ClockFinds::FindName({.cause = Cause::Step, .paced = true}, "idle", act) == "Clock find: pace, idle, loot",
+            "find: a paced look is named pace");
         // LI27j: after which checks the clock goes on
         using ClockFinds::ClockGoesOn;
         Check(!ClockGoesOn({}) && ClockGoesOn({.acted = true}) && ClockGoesOn({.asked = true}) &&
                   ClockGoesOn({.questing = true}) && ClockGoesOn({.bodyLies = true}),
               "clock: it goes on after a check that did something or left work without a known time");
-        // LI27j: a look after one that did something comes in any case; a bot under `netclock` is named by the net
-        Check(ClockFinds::FindName({Cause::Fallback, 0, false, false, ClockFinds::Next::Unsaid, true}, "idle", act)
-                  .empty(),
+        // LI27j: a look after one that did something comes in any case
+        Check(ClockFinds::FindName({.follows = true}, "idle", act).empty(),
               "find: a look that follows one that did something is none");
-        Check(ClockFinds::FindName({Cause::Fallback, 0, false, false, ClockFinds::Next::Unsaid, false, "net"}, "idle",
-                                   act) == "Clock find: net, idle, loot",
-              "find: the net's look is named net");
-        // LI27j: what else would have brought the look, and what its check came to
-        using ClockFinds::Next;
-        using ClockFinds::NextOf;
-        Check(NextOf(true, ClockFinds::NO_KNOWN_TIME) == Next::Walks && NextOf(true, 2000) == Next::Soon &&
-                  NextOf(false, 2001) == Next::Later && NextOf(false, ClockFinds::NO_KNOWN_TIME) == Next::Never,
-              "find: what would have come next");
-        Check(ClockFinds::FindName({Cause::Step, 0, false, false, Next::Never}, "idle",
-                                   {false, false, false, "", "loot", "sit none"}) ==
-                  "Clock find: step, idle, loot [never sit none]",
-              "find: a find says what would have come next");
+        Check(
+            ClockFinds::FindName({.net = true}, "idle", act) == "Clock find: net, idle, loot" &&
+                ClockFinds::FindName({.net = true, .arm = "blind"}, "idle", act) == "Clock find: blind net, idle, loot",
+            "find: the 30 s look is named net, a test's arm before it");
+        Check(ClockFinds::FindName({Cause::Step}, "idle", {false, false, false, "", "loot", "sit none"}) ==
+                  "Clock find: step, idle, loot [sit none]",
+              "find: a find says what its look came to");
+        // LI27k: only what no look would have brought soon goes to the world log
+        Check(ClockFinds::IsLogged({.net = true}) && ClockFinds::IsLogged({.cause = Cause::Step, .net = true}) &&
+                  ClockFinds::IsLogged({.cause = Cause::Timer, .habit = Due::Scan}) && !ClockFinds::IsLogged({}) &&
+                  !ClockFinds::IsLogged({.paced = true}) &&
+                  !ClockFinds::IsLogged({.cause = Cause::Event, .net = true}) &&
+                  !ClockFinds::IsLogged({.cause = Cause::Timer, .net = true}),
+              "find: the world log takes the 30 s look's and the habits'");
+        // LI27k: a look only a habit brought, and what of it is the habits' own work
+        for (Due const habit : {Due::Scan, Due::Habit})
+        {
+            std::string const word = habit == Due::Scan ? "scan" : "habit";
+            for (Cause const cause : {Cause::Timer, Cause::Step})
+                Check(ClockFinds::FindName({.cause = cause, .habit = habit}, "idle", act) ==
+                          "Clock find: " + word + ", idle, loot",
+                      "find: a " + word + "'s look that finds other work is one");
+            Look const look{.cause = Cause::Timer, .habit = habit};
+            Done own = act;
+            own.habits = true;
+            Check(ClockFinds::FindName(look, "idle", own).empty(), "find: a " + word + "'s own work is none");
+            own.packet = "group invite";
+            Check(ClockFinds::Found(look, own) == "packet group invite", "find: a packet beside its own work is one");
+            own = act;
+            own.habits = true;
+            Check(ClockFinds::Found({.net = true}, own) == "loot", "find: a habit's work at the 30 s look is one");
+            Check(!ClockFinds::Counts({Cause::Timer, BotEvents::Kill, false, false, false, false, habit}) &&
+                      !ClockFinds::Counts({.cause = Cause::Event, .habit = habit}) &&
+                      !ClockFinds::Counts({.cause = Cause::Hold, .habit = habit}),
+                  "find: a look something else asked for is no " + word + "'s");
+        }
+        Check(ClockFinds::IsHabit("often") && ClockFinds::IsHabit("random") && ClockFinds::IsHabit("seldom") &&
+                  ClockFinds::IsHabit("loot scan") && !ClockFinds::IsHabit("loot available") &&
+                  !ClockFinds::IsHabit(""),
+              "find: the habits' triggers");
+        {
+            std::uint32_t const start = UINT32_MAX - 3000;  // the clock wraps within the wait
+            HabitWait wait{Due::Scan, start, 10000, NO_TIME};
+            Check(wait.Brought(start + 10000) == Due::Scan && wait.Brought(start + 9900) == Due::Scan,
+                  "habit: its time brought the look, a part of an update early too");
+            Check(wait.Brought(start + 5000) == Due::Count, "habit: a look before its time is another's");
+            wait.Other(20000);
+            Check(wait.Brought(start + 10200) == Due::Scan, "habit: another time still far off leaves it alone");
+            wait.Other(10300);
+            Check(wait.Brought(start + 10200) == Due::Count, "habit: another time that has come too is not its alone");
+            Check(HabitWait{}.Brought(start) == Due::Count, "habit: none named, none brought it");
+        }
         // A planted wrong cause: none of these is the clock's, so no rule may call them a find
         for (Look const& look : {Look{Cause::Event}, Look{Cause::Timer}, Look{Cause::Hold},
                                  Look{Cause::Fallback, BotEvents::Kill}, Look{Cause::Step, 0, true}})
@@ -335,32 +375,45 @@ int main()
         Check(ClockFinds::ChanceName("often", "do quest") == "Chance trigger: often, do quest", "chance: name");
     }
 
-    // LI27h: the known times outside a fight
+    // LI27h: the known times outside a fight; the first of them all, the habits' (LI27k) among them
+    auto const nextOf = [](KnownTimes& times, std::uint32_t nowMs)
+    {
+        HabitTime habit;
+        std::uint32_t const other = times.NextMs(nowMs, habit);
+        return std::min(other, habit.ms);
+    };
     for (std::size_t kind = 0; kind < static_cast<std::size_t>(Due::Count); ++kind)
     {
         Due const due = static_cast<Due>(kind);
         std::string const which = "known time " + std::to_string(kind) + ": ";
         std::uint32_t const start = UINT32_MAX - 500;  // the clock wraps within the wait
         KnownTimes times;
-        Check(times.NextMs(start) == NO_TIME, which + "none named");
+        Check(nextOf(times, start) == NO_TIME, which + "none named");
         times.Name(due, start, 2000);
-        Check(times.NextMs(start + 800) == 1200, which + "an earlier look does not lose it");
-        Check(SleepMs(4500, times.NextMs(start + 800), byTimer) == 1200 && byTimer, which + "it ends the sleep");
+        Check(nextOf(times, start + 800) == 1200, which + "an earlier look does not lose it");
+        Check(SleepMs(4500, nextOf(times, start + 800), byTimer) == 1200 && byTimer, which + "it ends the sleep");
         times.Name(due, start + 800, 5000);
-        Check(times.NextMs(start + 800) == 1200, which + "a later time does not put it off");
+        Check(nextOf(times, start + 800) == 1200, which + "a later time does not put it off");
         times.Name(due, start + 800, 300);
-        Check(times.NextMs(start + 800) == 300, which + "a sooner one takes its place");
-        Check(times.NextMs(start + 1100) == NO_TIME, which + "its look has been: forgotten");
+        Check(nextOf(times, start + 800) == 300, which + "a sooner one takes its place");
+        Check(nextOf(times, start + 1100) == NO_TIME, which + "its look has been: forgotten");
         times.Name(due, start + 1100, 0);
-        Check(times.NextMs(start + 1100) == 1, which + "due at once: the next look, no clock wrap");
+        Check(nextOf(times, start + 1100) == 1, which + "due at once: the next look, no clock wrap");
         times.Name(due, start + 5000, 700);
-        Check(times.NextMs(start + 5000) == 700, which + "named again after it passed between two sleeps");
+        Check(nextOf(times, start + 5000) == 700, which + "named again after it passed between two sleeps");
     }
     {
         KnownTimes times;
         times.Name(Due::Buff, 1000, 8000);
         times.Name(Due::Errand, 1000, 250);
-        Check(times.NextMs(1000) == 250 && times.NextMs(1250) == 7750, "known times: the first, then the other");
+        Check(nextOf(times, 1000) == 250 && nextOf(times, 1250) == 7750, "known times: the first, then the other");
+        KnownTimes mixed;
+        HabitTime habit;
+        mixed.Name(Due::Errand, 1000, 250);
+        mixed.Name(Due::Habit, 1000, 900);
+        mixed.Name(Due::Scan, 1000, 100);
+        Check(mixed.NextMs(1000, habit) == 250 && habit.ms == 100 && habit.due == Due::Scan,
+              "known times: the habits' first stands apart");
         Check(Sooner(NO_TIME, 0) == NO_TIME && Sooner(700, 0) == 700 && Sooner(700, 300) == 300,
               "known times: a pause or a hold that is over names nothing");
         Check(WaitLeftMs(100, 500, 300) == 300 && !WaitLeftMs(100, 500, 600) && !WaitLeftMs(100, 0, 100),

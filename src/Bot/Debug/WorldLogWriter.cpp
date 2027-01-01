@@ -17,7 +17,6 @@
 #include "Action.h"
 #include "Bag.h"
 #include "BotRecordMgr.h"
-#include "BotStepRows.h"
 #include "BotTravel.h"
 #include "BotWatch.h"
 #include "Creature.h"
@@ -81,8 +80,6 @@ void EnqueueEventRow(uint32 bot, WorldLogFormat::Place const& place, std::string
     row.place = place;
     row.played = played;
     WorldLogWriter::Instance().EnqueueWorldLog(Stream::Event, WorldLogFormat::FormatEventRow(row), 1, row.t);
-    if (PerfMonitor::IsEnabled())
-        BotStepRows::NoteLogged(type, source);
 
     if (pmo)
         pmo->finish();

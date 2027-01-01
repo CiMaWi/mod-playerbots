@@ -74,6 +74,7 @@
 #include "EquipPushRecord.h"
 #include "EventLog.h"
 #include "EventProcessor.h"
+#include "EventWanted.h"
 #include "ExternalEventHelper.h"
 #include "FightEnthusiasm.h"
 #include "FleeRules.h"
@@ -251,27 +252,6 @@ struct StepSnap
                objective == other.objective && questTarget == other.questTarget && orderStart == other.orderStart;
     }
 };
-
-// LI27j: the bot's own fields (quest log, bags, money, stand state and all else a client is told), to name what a look
-// of the clock did that no cast, move or row tells
-using OwnFields = std::array<uint32, PLAYER_END>;
-
-void ReadFields(Player const* bot, OwnFields& fields)
-{
-    for (uint16 i = 0; i < PLAYER_END; ++i)
-        fields[i] = bot->GetUInt32Value(i);
-}
-
-// What a look with the outcome `none` or `changed` did after all: its last row, or the first field that changed
-std::string DeedWord(Player const* bot, OwnFields const& before)
-{
-    if (!BotStepRows::tally.logged.empty())
-        return " row " + BotStepRows::tally.logged;
-    for (uint16 i = 0; i < PLAYER_END; ++i)
-        if (bot->GetUInt32Value(i) != before[i])
-            return " field " + std::to_string(i);
-    return {};
-}
 
 StepSnap SnapStep(Player* bot, NewRpgInfo& info)
 {
@@ -718,13 +698,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     lastOrderDue = std::exchange(orderDue, false);
     lastPaced = std::exchange(sleepPaced, false);
     lastFollows = std::exchange(sleepFollows, false);
-    if (PerfMonitor::IsEnabled())
-    {
-        uint32 knownMs = ClockFinds::NO_KNOWN_TIME;
-        if (knownLookAtMs)
-            knownMs = static_cast<uint32>(std::max(0, static_cast<int32>(knownLookAtMs - getMSTime())));
-        lastNext = ClockFinds::NextOf(bot->isMoving(), knownMs);
-    }
+    lastNet = std::exchange(sleepNet, false);
+    lastHabit = std::exchange(habitWait, {}).Brought(getMSTime());
     if (PerfMonitor::IsEnabled())
         PerfMonitor::CountCall(
             sPerfMonitor.acquire(PERF_MON_TOTAL, std::string("Scheduler check: ") + BotEvents::CauseName(lastCause)));
@@ -1145,26 +1120,27 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
                                 lastWokenBy,
                                 lastOrderDue,
                                 lastPaced,
-                                lastNext,
                                 lastFollows,
-                                !TestConstraints::ClockNet(testConstraints)      ? nullptr
+                                lastNet,
+                                lastHabit,
+                                TestConstraints::ClockOld(testConstraints)       ? "old"
                                 : TestConstraints::SightStopped(testConstraints) ? "blind"
-                                                                                 : "net"};
-    static thread_local OwnFields fieldsBefore;
-    if (stepRows)
-    {
+                                                                                 : nullptr};
+    // A bot whose short looks stay has no finds
+    bool const finding = ClockFinds::Counts(look) && !KeepsClock();
+    uint32 const sinceLookMs = lastEngineMs ? nowMs - lastEngineMs : 0;
+    if (stepRows || finding)
         stepBefore = SnapStep(bot, rpgInfo);
-        BotStepRows::tally.logged.clear();
-        if (ClockFinds::ByClock(look))
-            ReadFields(bot, fieldsBefore);
-        BotStepRows::tally.part = BotStepRows::PartOther;
+    if (stepRows)
         BotStepRows::tally.action.clear();
-        BotStepRows::tally.findAction.clear();
-        BotStepRows::tally.packet.clear();
-        BotStepRows::tally.command = false;
-        BotStepRows::tally.reply = false;
-        BotStepRows::tally.planned = false;
-    }
+    BotStepRows::tally.part = BotStepRows::PartOther;
+    BotStepRows::tally.finding = finding;
+    BotStepRows::tally.findAction.clear();
+    BotStepRows::tally.findOfHabit = false;
+    BotStepRows::tally.packet.clear();
+    BotStepRows::tally.command = false;
+    BotStepRows::tally.reply = false;
+    BotStepRows::tally.planned = false;
 
     // What the bot had in view at its last check is still its event (Reaction.h, Away)
     constexpr uint32 LONG_WAIT_MS = 1000;
@@ -1212,20 +1188,30 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         if (lastCause == BotEvents::Cause::Event && outcome == BotStepRows::Outcome::None)
             for (std::uint32_t const bit : BotStepRows::EmptyEventKinds(lastWokenBy))
                 PerfMonitor::CountCall(EmptyEventRow(bit, status));
-        // LI27a: a find of the clock. Not of a bot whose looks stay (LI27j: a fight, a battleground, a real player's
-        // bot)
-        bool const staysClocked = stepCombat || bot->InBattleground() || HasGameClientMaster();
-        std::string how = BotStepRows::OutcomeWord(outcome);
-        if (BotStepRows::tally.part != BotStepRows::PartOther)
-            how = std::string(BotStepRows::PartWord(BotStepRows::tally.part)) + " " + how;
-        if (ClockFinds::ByClock(look) && !staysClocked && outcome <= BotStepRows::Outcome::Changed)
-            how += DeedWord(bot, fieldsBefore);
-        std::string const find =
-            ClockFinds::FindName(look, BotStepRows::StatusWord(status),
-                                 {BotStepRows::tally.command, BotStepRows::tally.reply, BotStepRows::tally.planned,
-                                  BotStepRows::tally.packet, BotStepRows::tally.findAction, how});
-        if (!find.empty() && !staysClocked)
-            PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, find));
+    }
+
+    // LI27a: a find of the clock or of a habit's look. LI27k: with its place in the world log, on every server
+    if (finding)
+    {
+        BotStepRows::tally.finding = false;
+        uint32 const status = BotStepRows::StatusIndex(stepBefore.status, stepCombat, stepAlive);
+        ClockFinds::Done done{BotStepRows::tally.command, BotStepRows::tally.reply, BotStepRows::tally.planned,
+                              BotStepRows::tally.packet, BotStepRows::tally.findAction};
+        done.habits = BotStepRows::tally.findOfHabit;
+        std::string const found = ClockFinds::Found(look, done);
+        if (!found.empty() && ClockFinds::IsLogged(look) && EventLog::Wanted(EventLog::EventType::ClockFind))
+            EventLog::Emit(bot, EventLog::EventType::ClockFind, (ClockFinds::CauseWord(look) + ": " + found).c_str(),
+                           status, sinceLookMs);
+        if (!found.empty() && PerfMonitor::IsEnabled())
+        {
+            done.how = BotStepRows::OutcomeWord(BotStepRows::StepOutcome(BotStepRows::tally.moves != stepMoves,
+                                                                         BotStepRows::tally.casts != stepCasts,
+                                                                         !(SnapStep(bot, rpgInfo) == stepBefore)));
+            if (BotStepRows::tally.part != BotStepRows::PartOther)
+                done.how = std::string(BotStepRows::PartWord(BotStepRows::tally.part)) + " " + done.how;
+            PerfMonitor::CountCall(sPerfMonitor.acquire(
+                PERF_MON_TOTAL, ClockFinds::FindName(look, BotStepRows::StatusWord(status), done)));
+        }
     }
 
     // A cast begun in this check: its window prices a reaction to what begins meanwhile (ReactionBusyState)
@@ -1425,8 +1411,7 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
             }
 
             ChatReplyAction::ChatReplyDo(bot, it->m_type, it->m_guid1, it->m_msg, it->m_chanName, it->m_name);
-            if (PerfMonitor::IsEnabled())
-                BotStepRows::tally.reply = true;
+            BotStepRows::tally.reply = true;
             it = replies.erase(it);
         }
 
@@ -1537,7 +1522,7 @@ void PlayerbotAI::HandleCommands()
             continue;
 
         bool const parsed = helper.ParseChatCommand(command, owner);
-        if (parsed && PerfMonitor::IsEnabled())
+        if (parsed)
             BotStepRows::tally.command = true;
         if (!parsed && it->GetType() == CHAT_MSG_WHISPER)
         {
@@ -6918,8 +6903,8 @@ uint32 PlayerbotAI::ComputeReactDelay()
     if (bot->IsInCombat() || currentState == BOT_STATE_COMBAT)
         return base * 5;
 
-    // Out of combat and outside a match, every bot checks every 1.5 to 4.5 s, resting or not: a fallback, since events,
-    // the end of a move and STEP_CHECK_MS wake it. As often as the average bot when skill still stretched it (VS12)
+    // Out of combat and outside a match, every bot checks 1.5 to 4.5 s after a look that did something, resting or not;
+    // after any other look SleepUntil waits for an event or a known time, about 30 s at most (LI27k)
     return base * urand(15, 45);
 }
 

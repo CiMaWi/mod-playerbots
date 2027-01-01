@@ -9,7 +9,6 @@
 #include "AiFactory.h"
 #include "Awareness.h"
 #include "BotRecordMgr.h"
-#include "BotStepRows.h"
 #include "BotWatch.h"
 #include "CombatTarget.h"
 #include "CombatTrace.h"
@@ -860,8 +859,6 @@ static void WriteDecision(uint32 botKey, WorldLogFormat::DecisionKind kind, std:
     WorldLogWriter::Instance().EnqueueWorldLog(WorldLogFormat::Stream::Decision, WorldLogFormat::FormatDecisionRow(row),
                                                1, row.t);
     BotWatch::NoteDecision(row);
-    if (botKey && PerfMonitor::IsEnabled())
-        BotStepRows::NoteLogged(choice, reason);
 
     if (pmo)
         pmo->finish();

@@ -74,7 +74,7 @@ void NoteUseChanged(PlayerbotAI* botAI, WorldObject const* object);
 
 // Something about the bot changed that can make a visible thing wanted and that Facts does not read (a skill, a
 // reputation, an order): its next compare judges again what it refused, and takes the kinds in newKinds (bits of
-// WantedRules::Kind) as new. A new order (Order) also sorts the whole view. Any thread; wakes nobody
+// WantedRules::Kind) as new. Some of them sort the whole view too (WantedRules::SortsView). Any thread; wakes nobody
 void NoteBotChanged(PlayerbotAI* botAI, std::uint8_t newKinds = 0);
 
 // The bot's own update, while BotWork::Sight is set

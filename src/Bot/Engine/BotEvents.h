@@ -17,7 +17,9 @@
 //  - an event: what happened to it or around it (the server's hooks in BotEvents.cpp, the state edges its own update
 //    sees) is noted as a bit, and its next update turns the bits into a wake;
 //  - a timer: the end of what it waits for and can foresee (its cast, its global cooldown, a cooldown, its energy);
-//  - the fallback: the regular check, for everything no event tells (an enemy that moved, a ground effect).
+//  - the fallback: the regular check, for everything no event tells (an enemy that moved, a ground effect). Outside a
+//    fight it follows a look that did something after 1.5 to 4.5 s (ClockFinds::ClockGoesOn), and else comes only after
+//    about 30 s (NET_LEAST_MS): it catches a forgotten event, and what it finds is written down (ClockFinds.h).
 // What the AI then does is decided as before, by the engines' triggers and their relevance: an event says when to
 // look, never what to do. A check goes on while its actions take no time (PlayerbotAI::RunWorkChain).
 // Pure rules: no bots, no server, so tests/bot-events-selftest.cpp drives them.
@@ -72,6 +74,10 @@ inline bool EndsWait(std::uint32_t events, bool orderWait)
 
 // The regular check in combat (it was 500 ms as the only wake)
 constexpr std::uint32_t FALLBACK_COMBAT_MS = 1000;
+// The regular check outside a fight after a look that did nothing (LI27k): drawn anew for each sleep, so that the bots'
+// looks stay spread. Bots in a battleground or with a real player keep their short looks
+constexpr std::uint32_t NET_LEAST_MS = 25 * 1000;
+constexpr std::uint32_t NET_MOST_MS = 35 * 1000;
 // A standing bot with work whose action neither took time nor named its wait looks again this soon
 constexpr std::uint32_t STEP_CHECK_MS = 250;
 // A bot whose kick is due and cannot go yet looks again this soon, while the bar runs

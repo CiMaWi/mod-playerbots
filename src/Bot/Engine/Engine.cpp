@@ -1414,13 +1414,16 @@ bool Engine::ListenAndExecute(Action* action, Event event)
     // LG16: the action that took the check's step = the first executed one (counter only, PerfMonitor on)
     if (actionExecuted && BotStepRows::tally.action.empty() && PerfMonitor::IsEnabled())
         BotStepRows::tally.action = action->getName();
-    // LI27a: the first that did something, for the `Clock find:` row
+    // LI27a: the first that did something, for the check's find
     bool const onlyWaited = std::exchange(BotStepRows::tally.onlyWaited, false);
     if (actionExecuted && !onlyWaited && !ClockFinds::NoOpReason(action->getName()))
     {
         botAI->NoteActed();
-        if (PerfMonitor::IsEnabled() && BotStepRows::tally.findAction.empty())
+        if (BotStepRows::tally.finding && BotStepRows::tally.findAction.empty())
+        {
             BotStepRows::tally.findAction = action->getName();
+            BotStepRows::tally.findOfHabit = ClockFinds::IsHabit(EventSourceAccess::Of(event));
+        }
     }
 
     actionExecuted = actionExecutionListeners.OverrideResult(action, actionExecuted, event);

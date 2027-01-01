@@ -41,6 +41,11 @@ inline char const* Name(Kind kind)
     return kind < KINDS ? NAMES[kind] : "?";
 }
 
+// Whether a change of the bot that makes these kinds new can make a thing wanted that is not on its list: an order
+// names its targets, and a bot that turns free-for-all has an enemy in every other one (LI27k). Then the whole view is
+// sorted again; a renewal reaches only what is listed
+constexpr bool SortsView(std::uint8_t newKinds) { return (newKinds & (Bit(Order) | Bit(Enemy))) != 0; }
+
 // How often a bot compares its list with its place
 constexpr std::uint32_t WALK_MS = 500;
 constexpr std::uint32_t STAND_MS = 1000;

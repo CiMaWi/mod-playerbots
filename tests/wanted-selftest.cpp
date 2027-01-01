@@ -129,6 +129,22 @@ void Refused()
     Check(bench.list.Empty(), "wanted no more: it leaves");
 }
 
+// LI27k: a player in view who becomes an enemy only as the bot turns free-for-all is not on the list
+void TurnedFree()
+{
+    Bench bench;
+    bench.yards = 20.0f;
+    bench.list.Put(7, 0, 0, true);
+    bench.list.Renew(Bit(Enemy));
+    Check(!bench.Step(), "free-for-all: a renewal alone does not reach a player who was no enemy");
+    Check(SortsView(Bit(Enemy)) && SortsView(Bit(Order)) && !SortsView(Bit(Giver)) && !SortsView(0),
+          "free-for-all: the whole view is sorted again");
+    bench.list.Put(7, Bit(Enemy), 1, false);
+    Check(bench.Step() == Bit(Enemy), "free-for-all: sorted again, he asks for a look");
+    bench.list.Put(7, 0, 0, false);
+    Check(bench.list.Empty(), "free-for-all ended: he leaves");
+}
+
 void Renewed()
 {
     // A refused thing and a looked at one, then a change of the bot
@@ -431,6 +447,7 @@ int main()
     OneThing();
     Refused();
     Renewed();
+    TurnedFree();
     Again();
     TwoKinds();
     NotesBound();

@@ -12,48 +12,26 @@
 #include <string_view>
 
 #include "BotEvents.h"
+#include "KnownTimes.h"
 
 // Logic cost LI27a: what only the clock finds. A look has a find when it ran an action that did something, handled a
 // packet, a chat command or a due reply, or took a new plan (moves, casts and a changed state alone are not enough). A
-// find of the clock is one made by a regular or standing look that no event and no known time asked for. Pure rules, no
-// bots and no server (tests/bot-events-selftest.cpp); the rows are counted in PlayerbotAI.cpp.
+// find of the clock is one made by a regular or standing look that no event and no known time asked for. LI27k: so is
+// one at a look that only a small habit's time brought, when it is not that habit's work: the habits look every few
+// seconds, and would hide a wake that is missing. Pure rules, no bots and no server (tests/bot-events-selftest.cpp);
+// the rows are written in PlayerbotAI.cpp.
 namespace ClockFinds
 {
-// What else would have brought the bot's next look when the clock did (LI27j)
-enum class Next : std::uint8_t
-{
-    Unsaid,
-    Walks,  // the end of its move
-    Soon,   // a known time at most SOON_MS off: the clock was only sooner
-    Later,  // a known time
-    Never   // nothing but an event
-};
-constexpr std::uint32_t SOON_MS = 2000;
-constexpr std::uint32_t NO_KNOWN_TIME = 0xFFFFFFFF;
-
-constexpr Next NextOf(bool moving, std::uint32_t knownMs)
-{
-    if (knownMs <= SOON_MS)
-        return Next::Soon;
-    return moving ? Next::Walks : knownMs == NO_KNOWN_TIME ? Next::Never : Next::Later;
-}
-
-inline char const* NextWord(Next next)
-{
-    constexpr char const* WORDS[] = {"", "walks", "soon", "later", "never"};
-    return WORDS[static_cast<std::uint8_t>(next)];
-}
-
 struct Look
 {
     BotEvents::Cause cause = BotEvents::Cause::Fallback;
     std::uint32_t wokenBy = 0;  // the events noted since the last look (BotEvents bits)
     bool orderDue = false;      // the quest order's wait ended at its due time: a known time
     bool paced = false;         // the sleep before this look was BotTravel::PaceMs, not the clock's own
-    Next next = Next::Unsaid;
-    bool follows = false;  // the look before it did something, so this one comes after any clock (LI27j)
-    // `net`: the bot is under the constraint `netclock`, only the net's look is left of the clock; `blind`: and under
-    // `nosight`, a wake switched off; nullptr: today's clock
+    bool follows = false;       // the look before it did something, so this one comes after any clock (LI27j)
+    bool net = false;           // the sleep before it was as long as a sleep gets: about 30 s (LI27k)
+    BotEvents::Due habit = BotEvents::Due::Count;  // the habit whose time alone brought it (HabitWait)
+    // A test's arm: `old` under the constraint `oldclock`, `blind` under `nosight`; nullptr for every other bot
     char const* arm = nullptr;
 };
 
@@ -62,10 +40,17 @@ struct Done
     bool command = false;
     bool reply = false;
     bool planned = false;
-    std::string packet;  // the handler's name of a packet handled; empty for none
-    std::string action;  // the first executed action that is no no-op; empty for none
-    std::string how{};   // what an action's check came to: its outcome, a quest order's with its part; empty: unsaid
+    std::string packet;   // the handler's name of a packet handled; empty for none
+    std::string action;   // the first executed action that is no no-op; empty for none
+    std::string how{};    // what the look came to: its outcome, a quest order's with its part; empty: unsaid
+    bool habits = false;  // the action is a habit's own work (IsHabit)
 };
+
+// The triggers with a time of their own (Due::Habit, Due::Scan): what they start is their own work
+inline bool IsHabit(std::string_view trigger)
+{
+    return trigger == "often" || trigger == "random" || trigger == "seldom" || trigger == "loot scan";
+}
 
 // An action that runs at every look without doing anything is no find: its reason, or nullptr for any other action
 inline char const* NoOpReason(std::string_view action)
@@ -104,6 +89,20 @@ constexpr bool ByClock(Look const& look)
            !look.orderDue && !look.follows;
 }
 
+// Whether only a habit's time brought the look
+constexpr bool ByHabit(Look const& look)
+{
+    return look.habit != BotEvents::Due::Count && !look.wokenBy &&
+           (look.cause == BotEvents::Cause::Timer || look.cause == BotEvents::Cause::Step);
+}
+
+// Whether what the look finds is a find
+constexpr bool Counts(Look const& look) { return ByClock(look) || ByHabit(look); }
+
+// Whether a find goes to the world log too, on every server: no wake and no known time brought the bot to it. The looks
+// of the travel pace and of the old clock come so often that their finds say nothing
+constexpr bool IsLogged(Look const& look) { return ByHabit(look) || (ByClock(look) && look.net); }
+
 // LI27j: what a check outside a fight leaves behind, for the clock's next look
 struct Left
 {
@@ -131,25 +130,34 @@ inline std::string What(Done const& done)
     return done.action;
 }
 
-// `Clock find: <cause>, <status>, <what> [<next> <how>]`, the cause `pace` for a look the travel pace timed and the
-// arm's word for one of a bot under `netclock`; empty when there is no find of the clock
-inline std::string FindName(Look const& look, char const* status, Done const& done)
+// What of it is a find; empty for none
+inline std::string Found(Look const& look, Done const& done)
 {
-    if (!ByClock(look))
+    if (!Counts(look))
         return {};
     std::string const what = What(done);
-    if (what.empty())
+    return ByHabit(look) && done.habits && what == done.action ? std::string{} : what;
+}
+
+// What brought the look: `scan` or `habit`, `pace` for a look the travel pace timed, `net`, else the cause's word; a
+// test's arm before it
+inline std::string CauseWord(Look const& look)
+{
+    std::string const word = ByHabit(look) ? (look.habit == BotEvents::Due::Scan ? "scan" : "habit")
+                             : look.paced  ? "pace"
+                             : look.net    ? "net"
+                                           : BotEvents::CauseName(look.cause);
+    return look.arm ? std::string(look.arm) + " " + word : word;
+}
+
+// `Clock find: <cause>, <status>, <what> [<how>]`; empty when there is no find
+inline std::string FindName(Look const& look, char const* status, Done const& done)
+{
+    std::string const found = Found(look, done);
+    if (found.empty())
         return {};
-    std::string name = "Clock find: ";
-    name += look.paced ? "pace" : look.arm ? look.arm : BotEvents::CauseName(look.cause);
-    name += ", ";
-    name += status;
-    name += ", ";
-    name += what;
-    std::string tail = NextWord(look.next);
-    if (!done.how.empty())
-        tail += (tail.empty() ? "" : " ") + done.how;
-    return tail.empty() ? name : name + " [" + tail + "]";
+    std::string const name = "Clock find: " + CauseWord(look) + ", " + status + ", " + found;
+    return done.how.empty() ? name : name + " [" + done.how + "]";
 }
 
 // `Chance trigger: <name>, <status>`: a chance trigger whose roll fired

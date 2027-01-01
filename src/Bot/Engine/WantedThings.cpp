@@ -368,7 +368,7 @@ void WantedThings::NoteBotChanged(PlayerbotAI* botAI, std::uint8_t newKinds)
     std::lock_guard<std::mutex> guard(store.notesLock);
     store.renewDue = true;
     store.newKinds |= newKinds;
-    store.sortDue |= (newKinds & WantedRules::Bit(Kind::Order)) != 0;
+    store.sortDue |= WantedRules::SortsView(newKinds);
     botAI->AddWork(BotWork::Sight);
 }
 
@@ -466,13 +466,15 @@ public:
 };
 
 // What the judgements read of the bot beside Facts: a skill that opens a node or a lock, a skill or a spell learned, a
-// reputation's rank, a tool or a key. Each on the player's own map thread
+// reputation's rank, a tool or a key; and who is its enemy at all, which changes as it turns free-for-all. Each on the
+// player's own map thread
 class WantedPlayerScript : public PlayerScript
 {
 public:
     WantedPlayerScript()
-        : PlayerScript("WantedPlayerScript", {PLAYERHOOK_ON_UPDATE_SKILL, PLAYERHOOK_ON_LEARN_SPELL,
-                                              PLAYERHOOK_ON_REPUTATION_RANK_CHANGE, PLAYERHOOK_ON_STORE_NEW_ITEM})
+        : PlayerScript("WantedPlayerScript",
+                       {PLAYERHOOK_ON_UPDATE_SKILL, PLAYERHOOK_ON_LEARN_SPELL, PLAYERHOOK_ON_REPUTATION_RANK_CHANGE,
+                        PLAYERHOOK_ON_STORE_NEW_ITEM, PLAYERHOOK_ON_FFA_PVP_STATE_UPDATE})
     {
     }
 
@@ -498,11 +500,16 @@ public:
             Changed(player);
     }
 
+    void OnPlayerFfaPvpStateUpdate(Player* player, bool /*result*/) override
+    {
+        Changed(player, WantedRules::Bit(Kind::Enemy));
+    }
+
 private:
-    static void Changed(Player* player)
+    static void Changed(Player* player, uint8 newKinds = 0)
     {
         if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player))
-            WantedThings::NoteBotChanged(botAI);
+            WantedThings::NoteBotChanged(botAI, newKinds);
     }
 };
 

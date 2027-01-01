@@ -459,7 +459,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         FirstRefusal first;
         LogStrength(bot, goals);
         bool const started = ApplyPlan(botAI, bot, goals, now, SWITCH_WORD, &first);
-        if (started && PerfMonitor::IsEnabled())
+        if (started)
             BotStepRows::tally.planned = true;
         if (!first.asked)
             SpendPlanMoments(botAI, goals);
@@ -1246,8 +1246,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot)
         if (ApplyPlan(botAI, bot, goals, now, WorldLog::STATUS_REASON_OTHER, &first))
         {
             goalsApplied.fetch_add(1, std::memory_order_relaxed);
-            if (PerfMonitor::IsEnabled())
-                BotStepRows::tally.planned = true;
+            BotStepRows::tally.planned = true;
             Publish(bot, goals);
             return {true, false, nullptr};
         }

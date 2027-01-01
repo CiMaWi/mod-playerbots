@@ -377,14 +377,19 @@ bool OftenTrigger::IsActive()
 
 bool LootScanTrigger::IsActive()
 {
+    // Nothing to loot from a flight. Its landing ends a move, which brings a look, and the scan is due at it (LI27k)
+    if (bot->IsInFlight())
+    {
+        scannedMs = 0;
+        return false;
+    }
+
     uint32 const now = getMSTime();
     bool const due =
         TestConstraints::OftenFires(botAI->testConstraints) || !scannedMs || getMSTimeDiff(scannedMs, now) >= RIDE_MS;
     if (due)
         scannedMs = std::max<uint32>(now, 1);
-    // Nothing to loot from a flight: its landing is an event
-    if (!bot->IsInFlight())
-        botAI->Waits(scannedMs, WAKE_MS, BotEvents::Due::Scan);
+    botAI->Waits(scannedMs, WAKE_MS, BotEvents::Due::Scan);
     return due;
 }
 

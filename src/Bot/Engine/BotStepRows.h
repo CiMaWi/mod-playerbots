@@ -182,31 +182,20 @@ struct Tally
     std::uint32_t valueHandleHits = 0;
     // LI19: nanoseconds in Engine::DoNextAction, counted only with the PerfMonitor on
     std::uint64_t engineNs = 0;
-    // LI27a: what the check did, for the `Clock find:` row (ClockFinds.h); reset as the check begins, with the
-    // PerfMonitor on. The action is the first executed one that is no no-op, unlike `action`
+    // LI27a: what the check did, for its find (ClockFinds.h); reset as the check begins. `finding`: the check can have
+    // one, and only then the names are kept. The action is the first executed one that is no no-op, unlike `action`
+    bool finding = false;
     bool command = false;
     bool reply = false;
     bool planned = false;
     std::string packet;
     std::string findAction;
+    bool findOfHabit = false;  // a habit's trigger started it (ClockFinds::IsHabit)
     // LI27h: the action only waited (its Execute says true to keep the turn): no find. Read after each action
     bool onlyWaited = false;
-    // LI27j: the check's first world log rows about a bot (NoteLogged); empty for none. Kept with the PerfMonitor on
-    std::string logged;
 };
 
 inline thread_local Tally tally;
-
-// The check's first rows say what it did; a later one adds to them only while they are few
-inline void NoteLogged(std::string_view word, std::string_view detail)
-{
-    constexpr std::size_t MOST = 60;
-    if (tally.logged.size() > MOST)
-        return;
-    (tally.logged += tally.logged.empty() ? "" : "+") += word;
-    if (!detail.empty())
-        (tally.logged += ':') += detail;
-}
 }  // namespace BotStepRows
 
 #endif

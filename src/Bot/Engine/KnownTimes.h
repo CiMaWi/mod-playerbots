@@ -42,6 +42,37 @@ enum class Due : std::uint8_t
     Count
 };
 
+// LI27k: the times of small habits. They come whatever happens, so a look that only one of them brought must not find
+// what a wake should have told (ClockFinds.h)
+constexpr bool IsHabitDue(Due due) { return due == Due::Habit || due == Due::Scan; }
+
+struct HabitTime
+{
+    Due due = Due::Count;  // Count: none
+    std::uint32_t ms = NO_TIME;
+};
+
+// A small habit's time that ends the bot's sleep, and the first of its other known times, both from `sinceMs` on
+struct HabitWait
+{
+    Due due = Due::Count;  // the habit's kind; Count: none
+    std::uint32_t sinceMs = 0;
+    std::uint32_t habitMs = 0;
+    std::uint32_t otherMs = NO_TIME;
+
+    // The sleep counts in whole updates, so a look may come this much before its time
+    static constexpr std::uint32_t EARLY_MS = 200;
+
+    void Other(std::uint32_t inMs) { otherMs = std::min(otherMs, inMs); }
+
+    // The habit whose time alone has come, Count for none
+    Due Brought(std::uint32_t nowMs) const
+    {
+        std::uint32_t const reached = nowMs - sinceMs + EARLY_MS;
+        return reached >= habitMs && reached < otherMs ? due : Due::Count;
+    }
+};
+
 class KnownTimes
 {
 public:
@@ -57,8 +88,9 @@ public:
         named |= 1u << kind;
     }
 
-    // The ms to the first time still ahead, NO_TIME for none. The passed ones are forgotten: their look has been
-    std::uint32_t NextMs(std::uint32_t nowMs)
+    // The ms to the first time still ahead, NO_TIME for none; the habits' first goes to `habit`. The passed ones are
+    // forgotten: their look has been
+    std::uint32_t NextMs(std::uint32_t nowMs, HabitTime& habit)
     {
         std::uint32_t next = NO_TIME;
         for (std::size_t kind = 0; named >> kind; ++kind)
@@ -66,7 +98,10 @@ public:
             std::uint32_t const left = Left(kind, nowMs);
             if (left == NO_TIME)
                 named &= ~(1u << kind);
-            next = std::min(next, left);
+            if (!IsHabitDue(static_cast<Due>(kind)))
+                next = std::min(next, left);
+            else if (left < habit.ms)
+                habit = {static_cast<Due>(kind), left};
         }
         return next;
     }

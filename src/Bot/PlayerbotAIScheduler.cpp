@@ -273,6 +273,20 @@ bool PlayerbotAI::SleepsOutGap(uint32 nowMs)
     return true;
 }
 
+bool PlayerbotAI::KeepsClock()
+{
+    return bot->IsInCombat() || currentState == BOT_STATE_COMBAT || bot->InBattleground() || HasGameClientMaster();
+}
+
+uint32 PlayerbotAI::NamedMs()
+{
+    uint32 const next = knownTimes.NextMs(getMSTime(), habitNext);
+    // A habit's time is a clock too: under the test constraint `noclock` it brings no look
+    if (TestConstraints::ClockStopped(testConstraints))
+        habitNext = {};
+    return next;
+}
+
 uint32 PlayerbotAI::KnownMs()
 {
     // A battleground's rules and a real player's bot keep their own short looks
@@ -280,7 +294,7 @@ uint32 PlayerbotAI::KnownMs()
         return BotEvents::NO_TIME;
 
     uint32 const now = getMSTime();
-    uint32 next = knownTimes.NextMs(now);
+    uint32 next = NamedMs();
     // The pause after an ability: the next one (another mate to strengthen) can go
     if (uint32 left = 0; GcdRunning(&left))
         next = BotEvents::Sooner(next, left);
@@ -303,15 +317,17 @@ uint32 PlayerbotAI::KnownMs()
 
 // The first thing the bot waits for and can foresee: its cast's end, and in combat the end of its global cooldown,
 // the next cooldown to end, the energy a trigger found missing, a short wait an action asked for (a turn before a
-// cast), its next chat reply; outside a fight what KnownMs names. UINT32_MAX for none
+// cast), its next chat reply; outside a fight what KnownMs names. UINT32_MAX for none. A small habit's time is not in
+// it but in habitNext
 uint32 PlayerbotAI::NextTimerMs()
 {
+    habitNext = {};
     // LI27c: a reply or a command put off to its time and the look a rule asked for, for a dead bot too; LI27j: and the
     // times it named
     uint32 const chatMs = ChatDueMs();
     uint32 next = std::min(chatMs, std::exchange(lookAgainMs, std::numeric_limits<uint32>::max()));
     if (!bot->IsAlive())
-        return bot->InBattleground() || HasGameClientMaster() ? next : std::min(next, knownTimes.NextMs(getMSTime()));
+        return bot->InBattleground() || HasGameClientMaster() ? next : std::min(next, NamedMs());
 
     if (Spell* const spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         spell && spell->getState() == SPELL_STATE_PREPARING)
@@ -422,6 +438,7 @@ void PlayerbotAI::WakeForDue()
     if (dueMs == std::numeric_limits<uint32>::max())
         return;
 
+    habitWait.Other(dueMs);
     Spell const* const own = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
     if (!(own && own->getState() == SPELL_STATE_PREPARING) && WakeIn(dueMs))
         sleepCause = BotEvents::Cause::Timer;
@@ -430,11 +447,12 @@ void PlayerbotAI::WakeForDue()
         reactionEngine->ReactBy(dueMs);
 }
 
-void PlayerbotAI::SleepUntil(uint32 timerMs)
+void PlayerbotAI::SleepUntil(uint32 otherMs)
 {
+    BotEvents::HabitTime const habit = std::exchange(habitNext, {});
+    uint32 const timerMs = std::min(otherMs, habit.ms);
     bool const asked = std::exchange(orderWaitAsked, false);
     orderByNet = false;
-    knownLookAtMs = timerMs == std::numeric_limits<uint32>::max() ? 0 : std::max<uint32>(getMSTime() + timerMs, 1);
     uint32 const reactMs = GetReactDelay();
     sleepPaced = reactPaced;
     // LI27a: under the test constraint `noclock` neither the regular nor the standing look comes; the travel pace's
@@ -444,23 +462,27 @@ void PlayerbotAI::SleepUntil(uint32 timerMs)
     bool const orderAsks = asked && reactMs == BotEvents::STEP_CHECK_MS && !holdDelay && !thinkDelay;
     uint32 const orderMs =
         noClock && orderAsks ? NewRpgHelpers::OrderWaitMs(this, getMSTime(), TestConstraints::NO_CLOCK_MS) : 0;
-    // LI27j: where the clock goes on (ClockFinds::ClockGoesOn) its next look is no find's. Elsewhere, under `netclock`,
-    // the bot waits for events, known times and the net
+    // LI27j, LI27k: where the clock goes on (ClockFinds::ClockGoesOn) its next look is no find's. Elsewhere the bot
+    // waits for events and known times, and looks by itself only after about 30 s
     bool const stands = reactMs == BotEvents::STEP_CHECK_MS;
     bool const goesOn = ClockFinds::ClockGoesOn({acted, asked, stands && rpgInfo.GetStatus() == RPG_DO_QUEST,
                                                  bot->isDead() && !bot->HasPlayerFlag(PLAYER_FLAGS_GHOST)});
     sleepFollows = goesOn && !orderAsks && !sleepPaced;
     if (sleepFollows && !acted && PerfMonitor::IsEnabled())
         PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, "Scheduler clock kept"));
-    bool const netOnly = TestConstraints::ClockNet(testConstraints) && !goesOn && !sleepPaced && !bot->IsInCombat() &&
-                         !bot->InBattleground() && !HasGameClientMaster();
+    bool const netOnly = !goesOn && !sleepPaced && !KeepsClock() && !TestConstraints::ClockOld(testConstraints);
+    // A habit's time before every other, where no look of the clock follows in any case
+    habitWait = {};
+    if (habit.ms < otherMs && !sleepFollows && !sleepPaced)
+        habitWait = {habit.due, getMSTime(), habit.ms, otherMs};
     uint32 const fallbackMs = noClock   ? (orderMs ? BotEvents::STEP_CHECK_MS : TestConstraints::NO_CLOCK_MS)
-                              : netOnly ? TestConstraints::NET_CLOCK_MS
+                              : netOnly ? urand(BotEvents::NET_LEAST_MS, BotEvents::NET_MOST_MS)
                                         : reactMs;
     bool byTimer = false;
     uint32 const sleepMs = BotEvents::SleepMs(fallbackMs, timerMs, byTimer);
     if (!byTimer)
     {
+        sleepNet = netOnly;
         YieldThread(bot, fallbackMs);
         if (holdDelay >= fallbackMs)
             sleepCause = BotEvents::Cause::Hold;
@@ -481,6 +503,9 @@ void PlayerbotAI::SleepUntil(uint32 timerMs)
                 uint32 const dueMs = std::min(waitMs, timerMs);
                 // LI27j: no known time ended this wait, so what the look finds is the clock's
                 orderByNet = !noClock && leftMs == PAST_NET_MS && timerMs > waitMs;
+                sleepNet = orderByNet;
+                if (leftMs < PAST_NET_MS)
+                    habitWait.Other(leftMs);
                 uint32 const stepMs = noClock ? BotEvents::STEP_CHECK_MS : nextAICheckDelay;
                 if (dueMs > stepMs)
                     SetOrderWait(dueMs, stepMs, now);
