@@ -39,6 +39,8 @@
 //    damage dealer slows or roots the attacker at hand ("hold off slow"); counter: the fight_answer rows `slow`
 //  slow.mate: 1 and in arenas a damage dealer, melee or ranged, also slows or roots the attacker at hand of its healer
 //    or a ranged mate, 0 never; never with hold.off 0; counter: the fight_answer rows `peel`
+//  def.sees: 1 and in arenas a small defence also answers a big damage cooldown shown by an enemy who has the bot
+//    selected, whatever the bot's health (DefensiveRules.h), 0 never; counter: the play card's shown burst rows
 //  cover: 0 and a healer has no place near cover, nor any bot one behind it: the arm without the arena's base tactics
 //    stand, keepoff, far28 and hide, also where the side's tactic set names them; no counter of its own: `.playerbots
 //    tactics stats` counts both sides together
@@ -78,6 +80,7 @@
     X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(HoldReady, "hold.ready", Tune::ON_OFF, 0.0f, 1.0f)                        \
     X(SlowMate, "slow.mate", Tune::ON_OFF, 0.0f, 1.0f)                          \
+    X(DefSees, "def.sees", Tune::ON_OFF, 0.0f, 1.0f)                            \
     X(ChaseLag, "chase.lag", "ms", 0.0f, 1000.0f)                               \
     X(Judge, "judge", "times", 0.0f, 4.0f)                                      \
     X(JudgeBig, "judge.big", "times", 0.0f, 4.0f)                               \

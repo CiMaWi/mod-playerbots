@@ -46,6 +46,16 @@ struct Crowd
     uint32 fearableOnMe = 0;  // the styles (StyleBit) of those on the bot in reach that show nothing that stops a fear
 };
 
+// The latest big damage cooldown an enemy who has the bot selected shows, by what the bot noticed (pvp-2 VZ10); kept
+// for a moment
+struct ShownBurst
+{
+    ObjectGuid enemy;  // empty: none
+    uint32 atMs = 0;
+    uint8 hurts = 0;        // as HurtsOf
+    uint32 answeredBy = 0;  // the spell of the defence that took it; 0: none yet
+};
+
 struct Store
 {
     Place place;
@@ -59,6 +69,9 @@ struct Store
     bool aroundKnown = false;
     uint32 aroundMs = 0;
     Crowd around;
+    bool burstKnown = false;
+    uint32 burstMs = 0;
+    ShownBurst burst;
     uint32 chaseMs = 0;            // when the bot last watched who comes after it
     EnemyHabitRules::Book habits;  // how its enemies play: of no place, kept while the bot is logged in
 };
@@ -98,6 +111,8 @@ EnemyPictureRules::Mind MindOf(PlayerbotAI* botAI);
 EnemyPictureRules::Style StyleOf(PlayerbotAI* botAI, Unit* enemy);
 // EnemyPictureRules::PHYSICAL, MAGIC or both; 0 for a creature
 uint8 HurtsOf(PlayerbotAI* botAI, Unit* enemy);
+// The burst shown on the bot (ShownBurst)
+ShownBurst& BurstOn(PlayerbotAI* botAI);
 // Whether the bot has in mind that the enemy used an interrupt of its own at one target within the window
 bool KickedWithin(PlayerbotAI* botAI, Player const* enemy, uint32 windowMs);
 // The schools locked by an interrupt the bot saw, a mask

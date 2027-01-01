@@ -73,6 +73,30 @@ Facts Pressed(TierCase const& tier, float liveS, float fightS)
 
 bool Never() { return true; }
 
+// pvp-2 VZ10: a shown burst is a reason of its own, for small tools only
+void ShownBursts()
+{
+    for (TierCase const& tier : TIERS)
+    {
+        std::string const name = std::string(tier.name) + ": ";
+        Facts facts = Calm(tier, 100.0f, 0.0f);
+        facts.shownBurst = true;
+        Check(Reached(facts) == Reason::None, name + "a shown burst is no reason for a tool that is not small");
+        facts.lesser = true;
+        Check(Reached(facts) == Reason::Shown, name + "a shown burst makes a small tool due at full health");
+        Check(Due(facts, false, Never), name + "a small tool answers the shown burst");
+        facts.shownBurst = false;
+        Check(Reached(facts) == Reason::None, name + "a small tool with no shown burst waits");
+    }
+    Facts low = Calm(TIERS[1], 20.0f, 0.9f);
+    low.lesser = true;
+    low.shownBurst = true;
+    Check(Reached(low) == Reason::Tier, "under the line the tier stays the reason, so the burst is not spent on it");
+    Check(AnswersShown(0, 22812), "a burst nobody answered is open");
+    Check(AnswersShown(22812, 22812), "the tool that took the burst stays due until it is cast");
+    Check(!AnswersShown(22812, 30823), "one tool a shown burst: another one does not answer it again");
+}
+
 void TierLines()
 {
     for (TierCase const& tier : TIERS)
@@ -221,6 +245,7 @@ void Evasion()
 
 int main()
 {
+    ShownBursts();
     TierLines();
     TimeClause();
     NearlyDead();

@@ -126,6 +126,12 @@ void Sides()
     Check(Tune::Value(&sideA, Tune::Key::SlowMate, true) && !Tune::Value(&sideB, Tune::Key::SlowMate, true),
           "sides: slow.mate off on one side only");
 
+    sideA.testTune = std::make_shared<Tune::TuneSet const>();
+    Check(Tune::Parse("def.sees:0", second, error), "switch: def.sees");
+    sideB.testTune = std::make_shared<Tune::TuneSet const>(second);
+    Check(Tune::Value(&sideA, Tune::Key::DefSees, true) && !Tune::Value(&sideB, Tune::Key::DefSees, true),
+          "sides: def.sees off on one side only");
+
     constexpr Tune::KeyInfo MANY[Tune::CAPACITY] = {};
     static_assert(std::size(MANY) == 64);
     Tune::TuneSet high;

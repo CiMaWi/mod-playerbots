@@ -361,6 +361,25 @@ void SamePicture()
     Check(tells > 0, "same picture: a tell changes them");
 }
 
+// pvp-2 VZ10: the burst an enemy shows is the latest use of a tool tagged Burst within the window
+void ShownBurst()
+{
+    Memory memory;
+    Enemy enemy;
+    enemy.guid = 7;
+    std::uint32_t const start = 100000;
+    Record& record = Touch(memory, enemy, start);
+    Check(!BurstWithin(nullptr, start, 6000) && !BurstWithin(&record, start, 6000), "nothing seen shows no burst");
+    NoteTool(record, ToolOf(1766), start);
+    Check(!BurstWithin(&record, start, 6000), "a kick is no burst");
+    NoteTool(record, ToolOf(1719), start);
+    Check(BurstWithin(&record, start + 6000, 6000), "Recklessness shows for the window");
+    Check(!BurstWithin(&record, start + 6001, 6000), "and no longer");
+    NoteTool(record, ToolOf(12292), start + 2000);
+    Use const* const latest = BurstWithin(&record, start + 3000, 6000);
+    Check(latest && latest->atMs == start + 2000, "the latest burst is the one shown");
+}
+
 void Examples()
 {
     std::uint32_t const start = 1000 * MS;
@@ -594,6 +613,7 @@ int main(int argc, char** argv)
     Table(argv[1]);
     Histories();
     SamePicture();
+    ShownBurst();
     Examples();
     Kicks();
     Styles();

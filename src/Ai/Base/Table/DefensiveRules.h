@@ -17,8 +17,9 @@
 // (1) the tier is reached: the bot's health is below the row's tier line and its own danger is above 0.15, whatever
 // the enemies' health (KC.28: FightDanger's burst term weighs a measured loss also against a nearly dead enemy or
 // none); or (2) time: the bot lives at most the tier's seconds and the fight lasts longer. Not due (3) when the row is
-// big and another big one runs, unless the bot lives at most 3 s. Pure: the trigger (`SpecRowTrigger.cpp`) reads the
-// inputs, FightDanger's own value among them (DE 3.1)
+// big and another big one runs, unless the bot lives at most 3 s. (4) A small tool is also due while an enemy who has
+// the bot selected shows a big damage cooldown, whatever the health, one tool a shown burst (pvp-2
+// VZ10). Pure: the trigger (`SpecRowTrigger.cpp`) reads the inputs, FightDanger's own value among them (DE 3.1)
 namespace DefensiveRules
 {
 constexpr float DANGER_FLOOR = 0.15f;         // a reached tier is due above this own danger
@@ -30,7 +31,8 @@ enum class Reason : uint8_t
 {
     None,
     Tier,  // clause (1)
-    Time   // clause (2)
+    Time,  // clause (2)
+    Shown  // clause (4)
 };
 
 struct Facts
@@ -38,9 +40,11 @@ struct Facts
     float healthPct = 100.0f;  // the bot's health, percent
     float linePct = 0.0f;      // the row's tier line, percent (the config's, as the health triggers read it)
     spec::HealthTier tier = spec::HealthTier::Critical;
-    float danger = 0.0f;    // FightDanger::danger, the bot's own
-    float liveS = 3600.0f;  // FightDanger::liveS
-    float fightS = 0.0f;    // FightDanger::fightS
+    float danger = 0.0f;      // FightDanger::danger, the bot's own
+    float liveS = 3600.0f;    // FightDanger::liveS
+    float fightS = 0.0f;      // FightDanger::fightS
+    bool lesser = false;      // the row's tool (AnswerRules::Tool::lesser)
+    bool shownBurst = false;  // an enemy who has the bot selected shows a burst that is this row's to answer
 };
 
 constexpr float TierSeconds(spec::HealthTier tier)
@@ -56,8 +60,13 @@ constexpr Reason Reached(Facts const& facts)
         return Reason::Time;
     if (facts.healthPct < facts.linePct && facts.danger > DANGER_FLOOR)
         return Reason::Tier;
+    if (facts.lesser && facts.shownBurst)
+        return Reason::Shown;
     return Reason::None;
 }
+
+// Whether a row may answer a shown burst: one tool a burst, the first that took it (0: none yet)
+constexpr bool AnswersShown(uint32_t answeredBy, uint32_t spellId) { return !answeredBy || answeredBy == spellId; }
 
 // A big row: its spell's cooldown is 2 min or more and it puts an aura on the bot; a heal is never big
 constexpr bool IsBig(uint32_t cooldownMs, bool aura) { return aura && cooldownMs >= BIG_COOLDOWN_MS; }
