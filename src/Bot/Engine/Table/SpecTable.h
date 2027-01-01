@@ -453,6 +453,7 @@ struct Row
     std::string_view option;   // a strategy that must be on the combat engine
     bool atOnce = false;       // never waits for a reaction, whatever its kind (AnswerRowRules.h)
     bool overflow = false;     // more terms or requirements than the row holds
+    bool awayOnly = false;     // a Free row that is due only to walk away (BreakRules::Reason::Away)
 
     template <typename... Terms>
     constexpr Row When(Terms const&... terms) const
@@ -493,6 +494,13 @@ struct Row
 
     // An exception to its kind: the press prepares another or is the rotation's own, so it does not wait for the bot's
     // reaction (skill-reaction VS14)
+    constexpr Row AwayOnly() const
+    {
+        Row row = *this;
+        row.awayOnly = true;
+        return row;
+    }
+
     constexpr Row AtOnce() const
     {
         Row row = *this;

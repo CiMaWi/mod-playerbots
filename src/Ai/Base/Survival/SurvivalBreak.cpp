@@ -31,8 +31,10 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "SplitMix64.h"
+#include "Steering.h"
 #include "SurvivalPick.h"
 #include "Timer.h"
+#include "Tune.h"
 #include "WorldLog.h"
 
 namespace Survival
@@ -51,6 +53,7 @@ struct HeldBy
         // the answers the bot has, read again after ANSWERS_MS: a walk over the table's rows
         uint32 readMs = 0;
         Answers answers;
+        bool walkFrees = false;  // read with them (pvp-2 VZ7)
     };
     std::array<Seen, 4> tools;  // no table has more Free rows a bot knows
     uint32 next = 0;
@@ -294,7 +297,7 @@ float Judged(PlayerbotAI* botAI, HeldBy::Seen const& held)
 }
 }  // namespace
 
-bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs)
+bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs, bool awayOnly)
 {
     Player* const bot = botAI->GetBot();
     ItemUse::BotUsable* const usable = botAI->botUsable.get();
@@ -318,6 +321,8 @@ bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs)
     if (!held.readMs || nowMs - held.readMs >= ANSWERS_MS)
     {
         held.answers = ReadyAnswers(botAI, hold.type, info->Id);
+        held.walkFrees = OnlyMoves(hold.type) && cooldownMs <= SHORT_TOOL_MS &&
+                         Tune::Value(botAI, Tune::Key::FreeAway, bot->InArena()) && Steering::WalkHasPlace(botAI);
         held.readMs = std::max<uint32>(nowMs, 1);
     }
 
@@ -338,6 +343,7 @@ bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs)
                       (facts.leftS < 0.0f || facts.leftS >= BreakRules::FIRE_SECONDS) && UnderFire(bot);
     facts.fleeing = Awareness::Moments(botAI).fleeing;
     facts.shortTool = cooldownMs <= SHORT_TOOL_MS;
+    facts.walkFrees = held.walkFrees;
     Unit* const target = context->GetValue<Unit*>("current target")->Get();
     if (target && target->IsAlive() && target->IsPlayer())
     {
@@ -354,13 +360,15 @@ bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs)
     facts.judged = Judged(botAI, held);
 
     BreakRules::Reason const reason = BreakRules::Decide(facts);
+    // a tool for the way only: its bot acts while rooted, so no other reason is worth it
+    bool const breaks = awayOnly ? reason == BreakRules::Reason::Away : BreakRules::Breaks(reason);
     if (reason != held.reason)
     {
         held.reason = reason;
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Survive, BreakRules::Breaks(reason) ? "break" : "keep",
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Survive, breaks ? "break" : "keep",
                            BreakRules::Word(reason), std::min(facts.selfLiveS, facts.mateLiveS),
                            {{"left", facts.leftS}}, info->Id);
     }
-    return BreakRules::Breaks(reason);
+    return breaks;
 }
 }  // namespace Survival

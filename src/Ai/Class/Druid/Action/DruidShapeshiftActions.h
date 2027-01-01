@@ -91,8 +91,9 @@ public:
 class CastReshiftAction : public CastBuffSpellAction
 {
 public:
-    CastReshiftAction(PlayerbotAI* botAI, std::string const& form, uint32 formAura)
-        : CastBuffSpellAction(botAI, form), actionName("reshift " + form), formAura(formAura)
+    // `word`: the form's word in the action's name, where it is not the spell's
+    CastReshiftAction(PlayerbotAI* botAI, std::string const& form, uint32 formAura, std::string const& word = "")
+        : CastBuffSpellAction(botAI, form), actionName("reshift " + (word.empty() ? form : word)), formAura(formAura)
     {
     }
 
@@ -128,6 +129,12 @@ class CastReshiftMoonkinFormAction : public CastReshiftAction
 {
 public:
     CastReshiftMoonkinFormAction(PlayerbotAI* botAI) : CastReshiftAction(botAI, "moonkin form", 24858) {}
+};
+
+class CastReshiftTreeFormAction : public CastReshiftAction
+{
+public:
+    CastReshiftTreeFormAction(PlayerbotAI* botAI) : CastReshiftAction(botAI, "tree of life", 33891, "tree form") {}
 };
 
 // Cancels one form's aura; no spell of its own

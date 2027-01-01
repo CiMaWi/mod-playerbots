@@ -70,7 +70,7 @@ struct Pick
 
 // Whether a freeing tool is spent on what holds the bot in a fight with players (VR5, BreakRules). `frees`: the tool's
 // mechanics; `cooldownMs`: until it could be used again. Writes a survive decision when the answer for a hold changes
-bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs);
+bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs, bool awayOnly = false);
 
 // The answers of the bot's table that are ready and fit the damage. hold: the control's aura type, 0 for none, and its
 // spell

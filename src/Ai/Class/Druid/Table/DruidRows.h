@@ -63,7 +63,8 @@ inline constexpr auto DashRows =
 
 // Move: the bot's form taken again against a root or snare (KC.222: every shapeshift frees the bot of those that are
 // not crowd control), on the base's Free rule (a long hold that costs now); a cat or bear only below 40 energy or rage
-// (the shift empties it: little to lose), the moonkin at any mana. Restoration has none: heals work rooted
+// (the shift empties it: little to lose), the moonkin at any mana. Heals work rooted, so Tree of Life is taken again
+// only to walk away from a melee attacker (pvp-2 VZ7: in arenas)
 constexpr spec::Row Reshift(std::string_view action)
 {
     return spec::MoveTool(action, spec::Purpose::Free)
@@ -78,6 +79,7 @@ inline constexpr auto BearReshiftRows =
                    .Requires(spec::NotKnows("dire bear form"))
                    .When(spec::PowerBelow(RESHIFT_POWER_BELOW)));
 inline constexpr auto MoonkinReshiftRow = spec::Rows(Reshift("reshift moonkin form"));
+inline constexpr auto TreeReshiftRow = spec::Rows(Reshift("reshift tree form").AwayOnly());
 
 // Move, at its head: a neighbour of the target is held before the fight begins (awareness-5 AX7d2, AX7d3)
 inline constexpr auto HoldFirstRows =

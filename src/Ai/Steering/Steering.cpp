@@ -7309,6 +7309,58 @@ void CastWishRefused(PlayerbotAI* botAI, Action* action)
     store->fightRefusedServes = true;
 }
 
+bool WalkHasPlace(PlayerbotAI* botAI)
+{
+    Store* const store = botAI->steering.get();
+    if (!store || !store->fightArmed || !store->stand || !store->stand->walks || store->stand->attackIgnored)
+        return false;
+    StandStore& stand = *store->stand;
+    Player* const bot = botAI->GetBot();
+    std::uint32_t const now = getMSTime();
+    FeetSeen seen;
+    seen.foeCount = FoesNow(bot, seen.foes);
+    SteeringRules::Bot const me = BotOf(bot);
+    FightStandRules::Facts f;
+    f.nowMs = now;
+    f.at = {me.x, me.y};
+    f.role = store->fightRole;
+    f.feet.enemies = {seen.enemies.data(),
+                      FightStandRules::EnemiesOf(std::span<FightStandRules::Foe const>{seen.foes.data(), seen.foeCount},
+                                                 seen.enemies)};
+    // first what costs nothing: who attacks, and whether any of them can follow
+    bool attacked = false;
+    for (std::size_t i = 0; i < f.feet.enemies.size(); ++i)
+    {
+        FreeFeetRules::Enemy const& enemy = f.feet.enemies[i];
+        if (!enemy.melee || !enemy.attacks)
+            continue;
+        Player const* const attacker = ObjectAccessor::GetPlayer(*bot, ObjectGuid(seen.foes[i].id));
+        if (!attacker || (FreeFeetRules::InReach(enemy, f.at) && CanMove(attacker) &&
+                          !attacker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)))
+            return false;
+        attacked = true;
+    }
+    if (!attacked)
+        return false;
+    bool const heals = f.role == FightPlaceRules::Role::Healer;
+    float const reach = ReachNow(bot, *store, nullptr);
+    seen.patient = !heals          ? OwnHealerNow(bot, *store, now)
+                   : stand.patient ? ObjectAccessor::GetPlayer(*bot, ObjectGuid(stand.patient))
+                                   : nullptr;
+    seen.target = heals ? nullptr : StandTarget(botAI, bot, *store);
+    if (seen.patient)
+        f.feet.patient = {true, PointOf(seen.patient), heals ? reach : sPlayerbotAIConfig.HealDistance};
+    if (seen.target)
+        f.feet.target = {true, PointOf(seen.target), reach};
+    std::vector<FightCoverRules::Circle> const shut = StandShut(botAI, bot, *store, me, now);
+    // the step's own look is not put off by this one
+    std::uint32_t const waysMs = stand.waysMs;
+    std::size_t rays = 0;
+    FeetWays(bot, *store, seen, shut, now, rays, f);
+    stand.waysMs = waysMs;
+    return FreeFeetRules::Choose(f.feet, FightStandRules::FeetMemory(f, stand.state), f.at, now) != nullptr;
+}
+
 bool AsksAsStanding(PlayerbotAI const* botAI)
 {
     Store const* const store = botAI->steering.get();

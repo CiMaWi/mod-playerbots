@@ -43,6 +43,8 @@
 //  feet: 1 and a healer that an enemy player attacks walks while no cast holds it (FreeFeetRules.h) in every match, 0
 //    never; without it in arenas; counter: the decision rows `fight_feet`
 //  feet.ranged: the same for a ranged damage dealer
+//  free.away: 1 and a short freeing tool takes a root or slow off a bot that would walk away from its melee attacker
+//    in every match, 0 never; without it in arenas; counter: the decision rows `survive` with the reason `away`
 //  pace: 0 and the bot's presses have no mash gap and no hesitation (Pace.h): the arm without them of a comparison;
 //    counter: the trace's `press` rows
 //  hold.ready: 0 and a bot presses in the moment a hold on it ends; without it in arenas a human's time later
@@ -69,6 +71,7 @@
     X(Cover, "cover", Tune::ON_OFF, 0.0f, 1.0f)                                 \
     X(Feet, "feet", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(FeetRanged, "feet.ranged", Tune::ON_OFF, 0.0f, 1.0f)                      \
+    X(FreeAway, "free.away", Tune::ON_OFF, 0.0f, 1.0f)                          \
     X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(HoldReady, "hold.ready", Tune::ON_OFF, 0.0f, 1.0f)                        \
     X(ChaseLag, "chase.lag", "ms", 0.0f, 1000.0f)                               \

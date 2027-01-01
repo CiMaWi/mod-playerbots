@@ -31,6 +31,17 @@ void Is(Facts const& facts, Reason expected, std::string const& what)
     }
 }
 
+void Check(bool ok, std::string const& what)
+{
+    if (ok)
+        ++passed;
+    else
+    {
+        ++failed;
+        std::cout << "FAIL: " << what << "\n";
+    }
+}
+
 Facts Hold(float leftS)
 {
     Facts facts;
@@ -112,6 +123,27 @@ int main()
     Is(With(root, [](Facts& f) { f.keptFromTarget = true; }), Reason::Calm, "kept from the target: no long tool");
     Is(With(root, [](Facts& f) { f.keptFromTarget = f.shortTool = true; }), Reason::Reach,
        "kept from the target: a short tool");
+
+    // pvp-2 VZ7: a walk away from the melee attacker is worth a short tool, and nothing longer
+    Facts const walks = With(root, [](Facts& f) { f.walkFrees = f.shortTool = true; });
+    Is(walks, Reason::Away, "the way is free: a short tool");
+    Is(With(walks, [](Facts& f) { f.walkFrees = false; }), Reason::Calm, "no way to walk");
+    // not short: the trinket (2 min), a tool of 2 minutes, one of 1 minute
+    for (char const* tool : {"the trinket", "a tool of two minutes", "a tool of one minute"})
+        Is(With(walks, [](Facts& f) { f.shortTool = false; }), Reason::Calm, std::string("the way is free: ") + tool);
+    Is(With(walks,
+            [](Facts& f)
+            {
+                f.selfLiveS = 3.0f;
+                f.fleeing = true;
+            }),
+       Reason::Flight, "on the run: flight comes first");
+    Is(With(walks, [](Facts& f) { f.keptFromTarget = true; }), Reason::Reach,
+       "kept from the target: reach comes first");
+    Is(With(walks, [](Facts& f) { f.leftS = 1.5f; }), Reason::Short, "a slow nearly over");
+    Is(With(walks, [](Facts& f) { f.movementOnly = false; }), Reason::Cheap, "a stun is judged as before");
+    Check(Breaks(Reason::Away), "away breaks");
+    Check(Word(Reason::Away) == "away", "its word");
 
     // one draw per hold: who takes 6 s for 4 does not break for a death in 5
     Facts const near = With(saves, [](Facts& f) { f.mateLiveS = 5.0f; });

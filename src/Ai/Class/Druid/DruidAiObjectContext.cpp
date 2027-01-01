@@ -169,6 +169,7 @@ public:
         creators["reshift bear form"] = &DruidAiObjectContextInternal::reshift_bear_form;
         creators["reshift dire bear form"] = &DruidAiObjectContextInternal::reshift_dire_bear_form;
         creators["reshift moonkin form"] = &DruidAiObjectContextInternal::reshift_moonkin_form;
+        creators["reshift tree form"] = &DruidAiObjectContextInternal::reshift_tree_form;
         creators["mangle (bear)"] = &DruidAiObjectContextInternal::mangle_bear;
         creators["maul"] = &DruidAiObjectContextInternal::maul;
         creators["bash"] = &DruidAiObjectContextInternal::bash;
@@ -270,6 +271,7 @@ private:
     static Action* reshift_bear_form(PlayerbotAI* botAI) { return new CastReshiftBearFormAction(botAI); }
     static Action* reshift_dire_bear_form(PlayerbotAI* botAI) { return new CastReshiftDireBearFormAction(botAI); }
     static Action* reshift_moonkin_form(PlayerbotAI* botAI) { return new CastReshiftMoonkinFormAction(botAI); }
+    static Action* reshift_tree_form(PlayerbotAI* botAI) { return new CastReshiftTreeFormAction(botAI); }
     static Action* mangle_bear(PlayerbotAI* botAI) { return new CastMangleBearAction(botAI); }
     static Action* maul(PlayerbotAI* botAI) { return new CastMaulAction(botAI); }
     static Action* bash(PlayerbotAI* botAI) { return new CastBashAction(botAI); }

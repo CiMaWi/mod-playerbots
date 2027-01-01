@@ -35,6 +35,7 @@ enum class Reason : std::uint8_t
     Fire,      // a real hold on one who fights, while enemies are at its side
     Reach,     // a melee bot is kept from its target; a short tool only
     Cheap,     // a tool that comes back soon, against a real loss of control
+    Away,      // a short tool, and free the bot walks away from the melee attacker (pvp-2 VZ7)
                // keep
     Short,     // it ends soon
     Hit,       // the next hit ends it
@@ -48,13 +49,13 @@ enum class Reason : std::uint8_t
 
 constexpr std::string_view Word(Reason reason)
 {
-    constexpr std::string_view WORDS[] = {"save", "kill",   "flight", "fire",      "reach",   "cheap", "short",
-                                          "hit",  "dispel", "tool",   "no_answer", "reserve", "calm"};
+    constexpr std::string_view WORDS[] = {"save",  "kill", "flight", "fire", "reach",     "cheap",   "away",
+                                          "short", "hit",  "dispel", "tool", "no_answer", "reserve", "calm"};
     static_assert(sizeof(WORDS) / sizeof(WORDS[0]) == static_cast<std::size_t>(Reason::Count));
     return reason < Reason::Count ? WORDS[static_cast<std::size_t>(reason)] : std::string_view("calm");
 }
 
-constexpr bool Breaks(Reason reason) { return reason <= Reason::Cheap; }
+constexpr bool Breaks(Reason reason) { return reason <= Reason::Away; }
 
 struct Facts
 {
@@ -70,6 +71,8 @@ struct Facts
     bool fleeing = false;
     bool keptFromTarget = false;  // a melee bot whose target is out of reach
     bool shortTool = false;       // the tool comes back within a minute or so
+    // a melee enemy that attacks the bot is slowed, held or out of reach now, and the walk on free feet has a place
+    bool walkFrees = false;
     float targetPct = 100.0f;
     float targetLiveS = 3600.0f;
     bool targetHealed = true;  // a free healer stands by the target
@@ -94,7 +97,9 @@ constexpr Reason Decide(Facts const& facts)
         // the bot can press what it has: only the way counts
         if (facts.fleeing && facts.selfLiveS < leftS)
             return Reason::Flight;
-        return facts.keptFromTarget && facts.shortTool ? Reason::Reach : Reason::Calm;
+        if (facts.keptFromTarget && facts.shortTool)
+            return Reason::Reach;
+        return facts.walkFrees && facts.shortTool ? Reason::Away : Reason::Calm;
     }
 
     bool const selfDies = facts.selfLiveS < leftS;

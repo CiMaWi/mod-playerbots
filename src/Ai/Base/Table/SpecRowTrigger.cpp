@@ -1097,9 +1097,10 @@ class FreeRowTrigger : public Trigger
 {
 public:
     // spell: the tool's, whose cooldown tells what it costs to spend (VR5)
-    FreeRowTrigger(PlayerbotAI* botAI, uint64 rowFrees, std::string const& spell)
+    FreeRowTrigger(PlayerbotAI* botAI, uint64 rowFrees, bool rowAwayOnly, std::string const& spell)
         : Trigger(botAI, "free row"),
           frees(rowFrees),
+          awayOnly(rowAwayOnly),
           spellId(botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell))
     {
     }
@@ -1118,9 +1119,9 @@ public:
             // no spell of the bot's: the PvP trinket, which has to be worn and ready
             bool const ready =
                 id ? !bot->GetSpellHistory()->HasCooldown(id) : CcTrinketReady(bot, botAI->GetTactics().GetCcState());
-            return ready && Survival::BreaksFree(botAI, frees, id ? CooldownOf(id) : TRINKET_COOLDOWN_MS);
+            return ready && Survival::BreaksFree(botAI, frees, id ? CooldownOf(id) : TRINKET_COOLDOWN_MS, awayOnly);
         }
-        if (!held || !spellId->Get())
+        if (awayOnly || !held || !spellId->Get())
             return false;  // the worn PvP trinket is for players only
 
         std::array<FreeRules::Hold, MAX_HOLDS> holds;
@@ -1183,6 +1184,7 @@ private:
     }
 
     uint64 frees;
+    bool awayOnly;
     Value<uint32>* spellId;
 };
 }  // namespace
@@ -1245,7 +1247,7 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
             break;
         case spec::Kind::MoveTool:
             if (row.purpose == spec::Purpose::Free)
-                owned(new FreeRowTrigger(botAI, row.frees, spell));  // the freeing rule (CF.191)
+                owned(new FreeRowTrigger(botAI, row.frees, row.awayOnly, spell));  // the freeing rule (CF.191)
             else
                 rule.registered = row.purpose == spec::Purpose::Close ? "enemy out of melee" : "enemy is close";
             break;

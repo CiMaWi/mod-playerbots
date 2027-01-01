@@ -427,6 +427,10 @@ void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info);
 // pvp-2 VZ4a: the engine had this action next, no multiplier against it, and it was not possible. While the bot walks
 // on free feet, and only its moving is in the way of a cast, the walk ends for it; else nothing
 void CastWishRefused(PlayerbotAI* botAI, Action* action);
+// pvp-2 VZ7: a melee enemy attacks the bot, each who does is slowed, held or out of his reach now, and the walk on free
+// feet would take this attack and has a place. Asks nothing of the bot's feet, so a held bot gets its answer. Casts
+// rays
+bool WalkHasPlace(PlayerbotAI* botAI);
 // ... its cast check leaves the bot's moving out now
 bool AsksAsStanding(PlayerbotAI const* botAI);
 // ... and until the bot has stopped for it nothing ranked below it goes out: that one's global cooldown would hold the
