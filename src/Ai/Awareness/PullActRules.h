@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_PULLACTRULES_H
 #define _PLAYERBOT_PULLACTRULES_H
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
@@ -32,6 +33,8 @@ constexpr float PASSED_YARDS = 0.5f;                          // a point of the 
 constexpr float THERE_YARDS = 1.0f;                           // the notice point and the stand point are reached
 constexpr float STRIKES_YARDS = 5.0f;                         // the creature has come up to the bot
 constexpr float OPENS_YARDS = PullRules::MELEE_YARDS + 1.0f;  // the bot attacks from here
+constexpr std::uint8_t PLACES_TRIED = 2;                      // without a shot that draws, then the pull is left
+constexpr float NEARER_YARDS = 5.0f;                          // the second place is this much nearer
 
 // The selftest's wrong rules; outside its build Wrong is false at compile time
 enum class Mutant : std::uint8_t
@@ -55,7 +58,9 @@ enum class Mutant : std::uint8_t
     NotAwaited,
     RimIsNotice,
     RefusedIsFailed,
-    WaitedIsUntried
+    WaitedIsUntried,
+    MissNotKept,
+    VictimWaits
 };
 
 #ifdef PULL_ACT_MUTANTS
@@ -110,6 +115,8 @@ struct State
     std::uint32_t waitedMs = 0;  // the waits before
     std::uint32_t thereMs = 0;   // since when the bot stands at the notice point or at the stand point
     bool there = false;
+    std::uint8_t missed = 0;  // places it attacked from without drawing the creature
+    bool barred = false;      // ... the present plan's is one of them
 
     bool Runs() const { return phase != Phase::None; }
 };
@@ -130,7 +137,8 @@ struct Facts
     bool gone = false;      // the creature is dead, runs home, or fights somebody else
     bool noticed = false;   // it fights the bot
     bool others = false;    // another one does
-    bool attacks = false;   // the bot has begun its attack on it
+    bool shot = false;      // the bot's shot is in the air
+    bool victim = false;    // the bot attacks it by hand: it is its victim
     bool attentive = true;  // it has a circle; one without notices nobody and is attacked at once
     bool holds = true;      // both places keep their distances from the present circles (PullRules::Keeps)
 };
@@ -155,7 +163,8 @@ inline std::uint32_t WaitedMs(State const& state, std::uint32_t now)
 inline bool Failed(State const& state, End end, std::uint32_t now)
 {
     bool const waited = WaitedMs(state, now) >= WAIT_MS && !Wrong(Mutant::WaitedIsUntried);
-    bool const untried = end == End::Left && state.plan.way.count < 2 && !waited && !Wrong(Mutant::RefusedIsFailed);
+    bool const untried =
+        end == End::Left && state.plan.way.count < 2 && !state.missed && !waited && !Wrong(Mutant::RefusedIsFailed);
     return Failed(end) && !untried;
 }
 
@@ -163,6 +172,12 @@ inline bool Failed(State const& state, End end, std::uint32_t now)
 inline std::uint32_t SpentMs(State const& state, std::uint32_t now)
 {
     return now - state.beganMs - (Wrong(Mutant::WaitsUseUpTheTime) ? 0 : WaitedMs(state, now));
+}
+
+// The range the plan is asked with after a place without a shot: nearer than that place, `least` at the least
+inline float NearerShot(float shotYards, float leastYards, float missedYards)
+{
+    return std::min(shotYards, std::max(leastYards, missedYards - NEARER_YARDS));
 }
 
 // How long the bot waits at the stand point for the creature to come up
@@ -236,12 +251,29 @@ Result Step(State& state, Facts const& f, Ask&& ask)
     if (SpentMs(state, f.nowMs) >= PULL_MS && !Wrong(Mutant::NoEnd))
         return ends(End::Late);
 
-    // Its attack is under way: the first shot flies
-    if (f.attacks && state.phase == Phase::Shoots)
-        return r;
-    // The attack door refuses it from there (out of range or sight)
+    if (state.phase == Phase::Shoots)
+    {
+        // The first shot flies
+        if (f.shot)
+            return r;
+        // A bot that attacks from afar by its role has the creature as its victim while its casts fly
+        if (f.victim && state.plan.comesSeconds <= 0.0f)
+            return r;
+        // One that comes to fight by hand has no shot out and has the creature: the fight's from here
+        if (f.victim && !Wrong(Mutant::VictimWaits))
+            return ends(End::Fight);
+    }
+    // No shot from there drew it (the door refuses it: out of range or sight)
     bool const misses =
         state.phase == Phase::Shoots && f.nowMs - state.thereMs >= NOTICE_MS && !Wrong(Mutant::ShootsForEver);
+    if (misses && !state.barred)
+    {
+        state.barred = true;
+        if (!Wrong(Mutant::MissNotKept))
+            ++state.missed;
+        if (state.missed >= PLACES_TRIED)
+            return ends(End::Left);
+    }
     // The plan is for another place, or another creature has come too near to it: the bot stands until it is asked
     // again
     bool const stale =
@@ -260,6 +292,7 @@ Result Step(State& state, Facts const& f, Ask&& ask)
         if (found)
         {
             goesOn(Phase::Approach);
+            state.barred = false;
             state.plan = plan;
             state.targetAt = f.target;
             state.next = 1;
