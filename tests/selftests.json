@@ -1269,13 +1269,7 @@
         {
             "file": "control-choice-selftest.cpp",
             "includes": [
-                "src/Ai/Base/Survival",
-                "src/Bot/Engine",
-                "src/Ai/Item",
-                "src/Ai/World/Rpg",
-                "src/Bot",
-                "src/Mgr/Travel",
-                "src/Ai/Awareness"
+                "src/Bot/Engine"
             ],
             "success": "control-choice: \\d+ passed, 0 failed"
         },

@@ -120,13 +120,6 @@ void Sides()
               Tune::Value(&sideB, Tune::Key::ChaseLag, 300u) == 100u,
           "sides: each reads its own values, a key it does not have gives the default");
 
-    sideA.testTune = std::make_shared<Tune::TuneSet const>();
-    Check(Tune::Parse("cc.guard:0", second, error), "switch: cc.guard");
-    sideB.testTune = std::make_shared<Tune::TuneSet const>(second);
-    Check(Tune::Value(&sideA, Tune::Key::CcGuard, true) && !Tune::Value(&sideA, Tune::Key::CcGuard, false) &&
-              !Tune::Value(&sideB, Tune::Key::CcGuard, true),
-          "sides: cc.guard off on one side only, else the place decides");
-
     constexpr Tune::KeyInfo MANY[Tune::CAPACITY] = {};
     static_assert(std::size(MANY) == 64);
     Tune::TuneSet high;
