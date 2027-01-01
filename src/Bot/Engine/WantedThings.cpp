@@ -210,7 +210,8 @@ WantedThings::Facts FactsOf(Player* bot)
 {
     WantedThings::Facts facts;
     Mix mix;
-    for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+    // All of the log: a bot's has no limit of 25 (questing WQ40)
+    for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
     {
         mix.Add(bot->GetQuestSlotQuestId(slot));
         mix.Add(bot->GetQuestSlotState(slot));

@@ -75,6 +75,7 @@ void Bands()
               BandOf(reaches[Order], 40.0f) == 2,
           "bands: far line, near line");
     Check(BandOf(reaches[Giver], 80.0f) == 1 && BandOf(reaches[Giver], 1.0f) == 1, "bands: a kind with no near line");
+    Check(BandOf(reaches[Giver], 0.0f) == 1, "bands: no near line where the two touch either");
     Check(CompareMs(true) == 500 && CompareMs(false) == 1000, "compare: 0.5 s walking, 1 s standing");
 }
 

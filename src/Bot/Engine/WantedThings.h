@@ -31,8 +31,8 @@ struct Note
     bool seen = false;    // it came into view; else something about its use changed
 };
 
-// What the judgements read of the bot and no hook tells, compared while something is judged (O(1): some 55 fields).
-// The quest log stands for each quest taken, done, given up and handed in
+// What the judgements read of the bot and no hook tells, compared while something is judged (some 55 fields,
+// more only for a quest log over 25). The log stands for each quest taken, done, given up and handed in
 struct Facts
 {
     std::uint64_t quests = 0;

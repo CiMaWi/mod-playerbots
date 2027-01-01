@@ -63,7 +63,7 @@ using Reaches = std::array<Reach, KINDS>;
 // 0: too far; 1: inside the far line; 2: inside the near line
 constexpr std::uint8_t BandOf(Reach const& reach, float yards)
 {
-    if (yards <= reach.nearYards)
+    if (reach.nearYards > 0.0f && yards <= reach.nearYards)
         return 2;
     return yards <= reach.farYards ? 1 : 0;
 }
