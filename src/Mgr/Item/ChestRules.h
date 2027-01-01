@@ -8,6 +8,7 @@
 #define PLAYERBOTS_CHESTRULES_H
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -107,6 +108,41 @@ private:
 
     std::uint32_t _stay = 0;
     std::vector<Entry> _chests;
+};
+
+// Any other loot target (planner PK.5): it pauses after a failure and, after the LOOT_TRIES-th, is left for the stay
+// it failed in; without a stay (0: a trip, a flight, a follower) for LEFT_WITHOUT_STAY. A fight or a move away is no
+// failure and is not counted here.
+constexpr std::uint8_t LOOT_TRIES = 3;
+constexpr std::chrono::minutes LEFT_WITHOUT_STAY{10};
+
+class Failures
+{
+public:
+    using Time = std::chrono::steady_clock::time_point;
+
+    // One more failed try in stay `stay`: true once the target is left
+    bool Failed(Time now, std::uint32_t stay)
+    {
+        if (Over(now, stay))
+            *this = {};
+        if (Left())
+            return true;
+        if (++_count < LOOT_TRIES)
+            return false;
+        _stay = stay;
+        _until = now + LEFT_WITHOUT_STAY;
+        return true;
+    }
+
+    bool Left() const { return _count >= LOOT_TRIES; }
+    // The target was left and that ended: a new stay, or the bound without one
+    bool Over(Time now, std::uint32_t stay) const { return Left() && (_stay ? stay != _stay : now >= _until); }
+
+private:
+    Time _until{};
+    std::uint32_t _stay = 0;
+    std::uint8_t _count = 0;
 };
 }  // namespace ChestRules
 

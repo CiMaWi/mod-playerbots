@@ -117,13 +117,28 @@ LootTarget::LootTarget(ObjectGuid guid, time_t asOfTime) : guid(guid), asOfTime(
 
 bool LootTarget::operator<(LootTarget const& other) const { return guid < other.guid; }
 
-bool LootTarget::IsReady() const { return Acore::Time::SteadyNow() >= _retryUntil; }
+bool LootTarget::IsReady() const { return !GivenUp() && Acore::Time::SteadyNow() >= _retryUntil; }
 
 void LootTarget::Defer()
 {
     _retryCount = std::min<uint8>(_retryCount + 1, MAX_LOOT_RETRY_ATTEMPTS);
     _retryUntil =
         Acore::Time::SteadyNow() + std::min(LOOT_RETRY_MIN_DELAY * (1u << (_retryCount - 1)), LOOT_RETRY_MAX_DELAY);
+}
+
+void LootTarget::Fail(uint32 stay)
+{
+    _failures.Failed(Acore::Time::SteadyNow(), stay);
+    Defer();
+}
+
+bool LootTarget::GivenUpOver(uint32 stay) const { return _failures.Over(Acore::Time::SteadyNow(), stay); }
+
+void LootTarget::Reconsider()
+{
+    _failures = {};
+    _retryCount = 0;
+    _retryUntil = {};
 }
 
 void LootTargetList::shrink(time_t fromTime)
@@ -773,19 +788,15 @@ void LootObjectStack::DeferLoot(ObjectGuid guid, std::string_view leftFor)
         return;
     }
 
-    LootTargetList::iterator itr = availableLoot.find(guid);
-    if (itr == availableLoot.end())
-    {
-        LootTarget target(guid);
-        target.Defer();
-        availableLoot.insert(target);
-        return;
-    }
-
-    LootTarget target = *itr;
-    availableLoot.erase(itr);
+    LootTargetList::iterator const itr = availableLoot.find(guid);
+    LootTarget target = itr == availableLoot.end() ? LootTarget(guid) : *itr;
+    if (itr != availableLoot.end())
+        availableLoot.erase(itr);
     target.asOfTime = GetEpochTime().count();
-    target.Defer();
+    if (leftFor.empty())
+        target.Defer();
+    else
+        target.Fail(CurrentStay());
     availableLoot.insert(target);
 }
 
@@ -854,12 +865,17 @@ float LootObjectStack::Reach(ObjectGuid guid) const
     return itr != availableLoot.end() ? itr->reach : 0.0f;
 }
 
-uint32 LootObjectStack::ChestStay()
+uint32 LootObjectStack::CurrentStay() const
 {
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
-    uint32 stay = 0;
-    if (botAI && !bot->IsInFlight() && !botAI->GetTravel().Trip() && AtWork(botAI->rpgInfo.GetStatus()))
-        stay = std::max<uint32>(botAI->rpgInfo.startT, 1);
+    if (!botAI || bot->IsInFlight() || botAI->GetTravel().Trip() || !AtWork(botAI->rpgInfo.GetStatus()))
+        return 0;
+    return std::max<uint32>(botAI->rpgInfo.startT, 1);
+}
+
+uint32 LootObjectStack::ChestStay()
+{
+    uint32 const stay = CurrentStay();
     if (stay == _chests.Stay())
         return stay;
 
@@ -902,7 +918,7 @@ bool LootObjectStack::IsDeferred(ObjectGuid guid) const
     if (itr == availableLoot.end())
         return false;
 
-    if (!itr->IsReady())
+    if (itr->GivenUp() ? !itr->GivenUpOver(CurrentStay()) : !itr->IsReady())
         return true;
     // The bag scan runs only for a target left for room
     if (!itr->left.Left)
@@ -923,6 +939,7 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
     bool nearestOwnKill = false;
     std::optional<uint32> freeSlots;       // read once, and only when a target was left for room
     std::optional<WorldPvp::Cover> cover;  // World PvP WP67b: read once, for the first target the bot would walk to
+    std::optional<uint32> stay;            // read once, and only when a target was given up
     // While the bot guards a quest's giver it takes no chest, vein or herb (planner PQ18); their marks stay
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
     bool const guards = botAI && botAI->rpgMemos.scene.quest;
@@ -934,7 +951,7 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
     {
         ObjectGuid guid = i->guid;
 
-        if (!i->IsReady() || (guards && guid.IsGameObject()))
+        if ((!i->GivenUp() && !i->IsReady()) || (guards && guid.IsGameObject()))
         {
             ++i;
             continue;
@@ -945,6 +962,21 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
         {
             i = availableLoot.erase(i);
             continue;
+        }
+
+        if (i->GivenUp())
+        {
+            if (!stay)
+                stay = CurrentStay();
+            if (!i->GivenUpOver(*stay))
+            {
+                ++i;
+                continue;
+            }
+            LootTarget target = *i;
+            target.Reconsider();
+            target.asOfTime = GetEpochTime().count();
+            i = availableLoot.insert(availableLoot.erase(i), target);
         }
 
         // A corpse's mark that ended (LeftForRoom::StandsOn) leaves an ordinary target

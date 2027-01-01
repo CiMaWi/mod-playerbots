@@ -96,8 +96,15 @@ public:
 public:
     LootTarget& operator=(LootTarget const& other) = default;
     bool operator<(LootTarget const& other) const;
+    // Neither paused nor left
     bool IsReady() const;
     void Defer();
+    // A failed try in the chest rule's stay `stay` (ChestRules::Failures)
+    void Fail(uint32 stay);
+    bool GivenUp() const { return _failures.Left(); }
+    bool GivenUpOver(uint32 stay) const;
+    // The leaving ended: no pause, nothing counted
+    void Reconsider();
 
 public:
     ObjectGuid guid;
@@ -108,6 +115,7 @@ public:
 private:
     std::chrono::steady_clock::time_point _retryUntil;
     uint8 _retryCount = 0;
+    ChestRules::Failures _failures;
 };
 
 class LootTargetList : public std::set<LootTarget>
@@ -158,7 +166,8 @@ public:
     bool ConsumeExpiry() { return LootInteraction::ConsumeExpiry(_interaction, *this); }
     void Trace(std::string_view event, std::string_view detail);
     // A failed attempt: the target waits before its next one. leftFor names the failure (walk: not reached, open: not
-    // opened; empty: a fight or a move away, no failure): a chest the chest rule took is then left for the stay
+    // opened; empty: a fight or a move away, no failure): a chest the chest rule took is then left for the stay, any
+    // other target after its third (ChestRules::Failures)
     void DeferLoot(ObjectGuid guid, std::string_view leftFor = {});
     bool CanAttemptLoot(ObjectGuid guid) const;
     // True while the target keeps its mark: an item left for lack of room (its worth was counted then) or nothing in
@@ -187,6 +196,8 @@ private:
     void Finish();
     void ClearSelection(ObjectGuid guid);
     void Unreach(ObjectGuid guid);
+    // What ChestStay would return, without beginning it
+    uint32 CurrentStay() const;
 
     Player* bot;
     LootTargetList availableLoot;
