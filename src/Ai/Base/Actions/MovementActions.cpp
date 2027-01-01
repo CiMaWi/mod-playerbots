@@ -2618,6 +2618,14 @@ bool MoveToLootAction::Execute(Event /*event*/)
         return FoundNoWay() ? MoveToLootRules::Order::NoWay : MoveToLootRules::Order::Held;
     };
 
+    // The trip goes on by itself once the bot has no loot target
+    struct RenewScope
+    {
+        bool& renews;
+        RenewScope(bool& r, bool on) : renews(r) { renews = on; }
+        ~RenewScope() { renews = false; }
+    } const renewScope(renewsWalk, MoveToLootRules::TakesTripWalk(botAI->GetTravel().Trip(), walkLoot == loot.guid));
+
     // One failed path search ends the walk round the target: an unreachable one costs a search, not nine (PN41)
     refusal = Refusal::None;
     MoveToLootRules::Next next = MoveToLootRules::AfterNear(

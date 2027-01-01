@@ -103,6 +103,13 @@ int main()
         Check(AfterTarget(Refused(false)) == Next::Keep, "refused by another hold of the steering: held");
     }
 
+    // Logic cost LI27g: loot goes before a trip, once per target
+    {
+        Check(TakesTripWalk(true, false), "the first order to a target takes the trip's walk");
+        Check(!TakesTripWalk(true, true), "a later one waits as any other");
+        Check(!TakesTripWalk(false, false), "without a trip it waits as any other");
+    }
+
     std::printf("move-to-loot-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

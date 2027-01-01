@@ -51,6 +51,11 @@ inline bool Sooner(bool ownKill, float distance, bool otherOwnKill, float otherD
 // corpse is fetched through both (PX4)
 inline bool GivesWay(bool corpse, bool waits, bool fought) { return !corpse && (waits || fought); }
 
+// Whether the order takes the place of the walk under way at once (logic cost LI27g). Loot within its reach goes before
+// a trip, but the trip's walk kept the order waiting for the bound of a launch, and a target with the loot distance
+// alone was behind the bot by then. Once per target (`ordered`: it had its order), so that the two never take turns
+inline bool TakesTripWalk(bool trip, bool ordered) { return trip && !ordered; }
+
 // How an order to move ended: NoWay the mesh has no way within the approach's bound; Walking the last move still runs
 // or is repeated, or the steering walks the bot to its kill; Held no answer about the way (another refusal of the
 // steering's, a passenger, no point in sight)

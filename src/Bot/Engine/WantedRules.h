@@ -100,6 +100,43 @@ struct Entry
     std::uint8_t refused = 0;     // the kinds the judge refused since the last renewal
 };
 
+// What the hooks noted for the bot's next compare. A bot that flies, fights or lies dead compares nothing, for minutes:
+// past NOTES_MAX the notes go and the whole view is due instead, each thing in it as one that just came into view, so
+// that no thing and no change is lost. Guard it with a lock
+constexpr std::size_t NOTES_MAX = 256;
+template <class Note>
+struct Notes
+{
+    std::vector<Note> kept;
+    bool viewDue = false;
+
+    void Add(Note const& note)
+    {
+        if (viewDue)
+            return;
+        if (kept.size() < NOTES_MAX)
+        {
+            kept.push_back(note);
+            return;
+        }
+        kept.clear();
+        viewDue = true;
+    }
+    // Moves the notes to `taken` (emptied first); true: the whole view is due
+    bool Take(std::vector<Note>& taken)
+    {
+        taken.clear();
+        taken.swap(kept);
+        return std::exchange(viewDue, false);
+    }
+    void Clear()
+    {
+        kept.clear();
+        viewDue = false;
+    }
+    bool Empty() const { return kept.empty() && !viewDue; }
+};
+
 // One bot's list. Only the bot's own update uses it
 class List
 {

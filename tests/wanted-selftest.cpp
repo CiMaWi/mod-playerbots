@@ -407,6 +407,22 @@ void World()
         Check(Missed(Plant::NoNote, seed) > 0, "world: the planted fault is found: a giver switched on without a note");
     }
 }
+// A long flight, fight or death: the notes stay bounded, and past the bound the whole view is due
+void NotesBound()
+{
+    Notes<std::uint64_t> notes;
+    std::vector<std::uint64_t> taken{1, 2};
+    Check(notes.Empty() && !notes.Take(taken) && taken.empty(), "notes: nothing noted, nothing due");
+    for (std::uint64_t id = 0; id < NOTES_MAX; ++id)
+        notes.Add(id);
+    Check(!notes.Take(taken) && taken.size() == NOTES_MAX && notes.Empty(), "notes: up to the bound each is kept");
+    for (std::uint64_t id = 0; id < 100 * NOTES_MAX; ++id)
+        notes.Add(id);
+    Check(notes.kept.size() <= NOTES_MAX && !notes.Empty(), "notes: past the bound they stay bounded");
+    Check(notes.Take(taken) && taken.empty(), "notes: past the bound the view is due, no note is left");
+    notes.Add(7);
+    Check(!notes.Take(taken) && taken.size() == 1, "notes: after the view they are kept again");
+}
 }  // namespace
 
 int main()
@@ -417,6 +433,7 @@ int main()
     Renewed();
     Again();
     TwoKinds();
+    NotesBound();
     World();
     std::cout << "wanted selftest: " << (checks - failed) << "/" << checks << " checks passed\n";
     return failed ? 1 : 0;

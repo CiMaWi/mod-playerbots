@@ -50,6 +50,15 @@ bool EnemyOn(Player const& bot)
     Pet const* const pet = bot.GetPet();
     return pet && !pet->getAttackers().empty();
 }
+
+// Nothing more to do at this check, whatever its last step was. A Feign Death ends the turn (KC.84; only its aura sets
+// this state on a player): enemies act after the bot, and one struck in the same update would hold the bot in the fight
+// it has just left
+bool CannotGoOn(Player const& bot)
+{
+    return !bot.IsInWorld() || !bot.IsAlive() || bot.IsBeingTeleported() || bot.IsInFlight() ||
+           bot.IsNonMeleeSpellCast(false, false, true) || bot.HasUnitState(UNIT_STATE_DIED);
+}
 }  // namespace
 
 // The scheduler's events of this update (BotEvents.h): the bits the server's hooks set, and the edges of the bot's
@@ -427,12 +436,7 @@ void PlayerbotAI::SleepUntil(uint32 timerMs)
 
 bool PlayerbotAI::TookTime()
 {
-    if (nextAICheckDelay || !bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported() || bot->IsInFlight() ||
-        bot->IsNonMeleeSpellCast(false, false, true))
-        return true;
-    // A Feign Death ends the turn (KC.84; only its aura sets this state on a player): enemies act after the bot, and
-    // one struck in the same update would hold the bot in the fight it has just left
-    if (bot->HasUnitState(UNIT_STATE_DIED))
+    if (nextAICheckDelay || CannotGoOn(*bot))
         return true;
     // Out of combat the move is the work; in combat a bot runs and strikes, and waits for its global cooldown and the
     // mash gap after it
@@ -456,7 +460,8 @@ void PlayerbotAI::RunWorkChain(bool minimal)
 {
     // Logic cost LI27g: something new came near enough. The step that finds it may be the last check's too, and the
     // next pass is the one that takes it
-    if (lastWokenBy & BotEvents::Sight)
+    bool const sighted = (lastWokenBy & BotEvents::Sight) != 0;
+    if (sighted)
         chainLast = nullptr;
     for (uint32 pass = 1; pass <= BotEvents::CHAIN_PASSES; ++pass)
     {
@@ -468,7 +473,11 @@ void PlayerbotAI::RunWorkChain(bool minimal)
             chainLast = ran;
             chainLastMs = getMSTime();
         }
-        if (minimal || HasGameClientMaster() || !BotEvents::ChainGoesOn(pass, fresh, TookTime()))
+        // A walking bot takes what it saw in this check, or it has passed it by the next one: while the steps ask to go
+        // on, the walk under way is not their work
+        bool const walksOn = sighted && asked && !bot->IsInCombat();
+        bool const tookTime = walksOn ? nextAICheckDelay || CannotGoOn(*bot) : TookTime();
+        if (minimal || HasGameClientMaster() || !BotEvents::ChainGoesOn(pass, fresh, tookTime))
             return;
         if (PerfMonitor::IsEnabled())
             PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, "Scheduler chain pass"));

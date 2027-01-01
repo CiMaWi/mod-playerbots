@@ -49,9 +49,9 @@ constexpr std::uint32_t SLOTS_UNREAD = 0xFFFFFFFF;
 
 struct Store
 {
-    // The hooks' side: chunk tasks write it from several threads. A leaf lock: hold it for the vector only
+    // The hooks' side: chunk tasks write it from several threads. A leaf lock: hold it for the notes only
     std::mutex notesLock;
-    std::vector<Note> notes;
+    WantedRules::Notes<Note> notes;
     // The bot changed (NoteBotChanged), under the lock too. The sort is due at first: the bot came into the world
     // before its AI
     bool sortDue = true;

@@ -389,6 +389,9 @@ bool LootAction::Execute(Event /*event*/)
     if (lootObject.IsEmpty() || !AI_VALUE(LootObjectStack*, "available loot")->CanAttemptLoot(lootObject.guid))
         return false;
 
+    // The pick took no time: the same check orders the walk, also while the bot walks past (logic cost LI27g)
+    if (AI_VALUE(LootObject, "loot target").guid != lootObject.guid)
+        botAI->ChainOn();
     context->GetValue<LootObject>("loot target")->Set(lootObject);
     return true;
 }

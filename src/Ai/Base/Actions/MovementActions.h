@@ -181,8 +181,6 @@ private:
     // floor under a target on water (FP8)
     PathGenerator const* ownWay = nullptr;
     bool airLine = false;  // set around FlyTo's MoveTo alone
-    // The walk after a moving target is due for a new point: MoveTo passes it (ReachCombatTo, set around that call)
-    bool renewsWalk = false;
     // The unit the walk goes to, named in its order (ReachCombatTo, set around its moves): 0 for a walk to a place
     std::uint64_t walkTarget = 0;
     // PB15a: where set, MoveTo writes the path it searched for the order it gives (MoveKeepingPath)
@@ -198,6 +196,9 @@ protected:
     Acore::CornerPath::Caller pathCaller = Acore::CornerPath::Caller::MoveTo;
     // The dearest way (the search's cost in yards) MoveTo's own search takes, 0 for any: set around the calls it is for
     float wayBound = 0.0f;
+    // MoveTo passes the walk under way of its own priority, no hold and no higher one: the walk after a moving target is
+    // due for a new point (ReachCombatTo), or loot goes before a trip (MoveToLootAction). Set around those calls alone
+    bool renewsWalk = false;
     // The yards the bot may swim under water in one breath, set around a MoveTo; none: by the breath it has
     std::optional<float> swimLimit;
     // How the last MoveTo's own search ended; empty when that call searched nothing

@@ -297,10 +297,10 @@ void TakeNotes(PlayerbotAI* botAI, VisibleWorldObjectsMap const& view)
     bool sort = false;
     bool renew = false;
     uint8 newKinds = 0;
-    store.taken.clear();
+    bool viewDue = false;
     {
         std::lock_guard<std::mutex> guard(store.notesLock);
-        store.taken.swap(store.notes);
+        viewDue = store.notes.Take(store.taken);
         sort = std::exchange(store.sortDue, false);
         renew = std::exchange(store.renewDue, false);
         newKinds = std::exchange(store.newKinds, 0);
@@ -308,9 +308,9 @@ void TakeNotes(PlayerbotAI* botAI, VisibleWorldObjectsMap const& view)
 
     if (renew)
         store.list.Renew(newKinds);
-    if (sort)
+    if (sort || viewDue)
         for (auto const& [guid, object] : view)
-            Judge(botAI, object, false);
+            Judge(botAI, object, viewDue);
 
     for (WantedThings::Note const& note : store.taken)
     {
@@ -332,7 +332,7 @@ void Add(PlayerbotAI* botAI, WorldObject const* object, bool seen)
                                   seen};
     WantedThings::Store& store = *botAI->wanted;
     std::lock_guard<std::mutex> guard(store.notesLock);
-    store.notes.push_back(note);
+    store.notes.Add(note);
     // Under the lock, as Update ends the bit under it: no note is left without its bit
     botAI->AddWork(BotWork::Sight);
 }
@@ -396,7 +396,7 @@ void WantedThings::Update(PlayerbotAI* botAI)
     {
         store.list.Clear();
         std::lock_guard<std::mutex> guard(store.notesLock);
-        store.notes.clear();
+        store.notes.Clear();
         botAI->EndWork(BotWork::Sight);
         return;
     }
@@ -433,7 +433,7 @@ void WantedThings::Update(PlayerbotAI* botAI)
     if (!store.list.Empty())
         return;
     std::lock_guard<std::mutex> guard(store.notesLock);
-    if (store.notes.empty() && !store.sortDue && !store.renewDue)
+    if (store.notes.Empty() && !store.sortDue && !store.renewDue)
         botAI->EndWork(BotWork::Sight);
 }
 
