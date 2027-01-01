@@ -513,6 +513,48 @@ struct IdleDecision
     Fallback reason{Fallback::NotReady};
 };
 
+// Planner-10 PK2 (PK.2): a company's member starts nothing of its own before it holds its share of the group's plan:
+// one wait a join and one a call that ends its "wait here". A share of a plan older than the call does not end it
+struct ShareWait
+{
+    std::uint64_t from{0};     // the group's inputs (the board's inputSeq) the share has to answer; 0: no wait
+    std::uint64_t jobFrom{0};  // the inputs the newest job's share answers; 0: the job had no share
+    std::uint32_t sinceMs{0};  // the bound counts from here; 0: from the bot's first idle look
+};
+
+// A call's wait counts from the call (`sinceMs`), a join's from the first idle look (0): a member's running order goes
+// on
+inline void OpenShareWait(ShareWait& wait, std::uint64_t from, std::uint32_t sinceMs)
+{
+    wait.from = from;
+    wait.sinceMs = sinceMs;
+}
+
+// The newest job's plan is the bot's
+inline void AnswerShareWait(ShareWait& wait)
+{
+    if (wait.jobFrom >= wait.from)
+        OpenShareWait(wait, 0, 0);
+}
+
+// The bound runs: the share is fetched as soon as it is published, without the pause between two jobs (MIN_SNAPSHOT_MS)
+inline bool ShareWaitRuns(ShareWait const& wait, std::uint32_t nowMs)
+{
+    return wait.from && wait.sinceMs && nowMs - wait.sinceMs < PLAN_WAIT_MS;
+}
+
+// Whether the bot without an order waits for its share. PLAN_WAIT_MS at most, then it plans alone; `member`: of a group
+// that shares its plan
+inline bool WaitsForShare(ShareWait& wait, bool member, std::uint32_t nowMs)
+{
+    if (wait.from && !wait.sinceMs)
+        wait.sinceMs = std::max<std::uint32_t>(nowMs, 1);
+    if (member && ShareWaitRuns(wait, nowMs))
+        return true;
+    OpenShareWait(wait, 0, 0);
+    return false;
+}
+
 inline IdleDecision DecideIdle(IdleInput const& in)
 {
     if (!in.ready)
@@ -1058,6 +1100,7 @@ struct BotGoals
     bool jobOut{false};                           // a job is out; Submit drops an older one, so its result is the one
     std::uint32_t idleSinceMs{0};                 // waiting for a plan since; 0 = not waiting
     bool waitCounted{false};
+    ShareWait shareWait;  // planner-10 PK2: a company member without its share
     bool lastRejected{false};
     bool lastFailed{false};
     std::uint8_t noOptionRun{0};  // unstarted answers in a row since the last started goal (BoundNoOption)

@@ -4237,6 +4237,59 @@ void CompanyWish()
           "WGU3b, PX2b: the seat ends the guild's meeting, a trip and an errand's walk, an offer none of them");
 }
 
+// Planner-10 PK2: a called company member waits for the group's answer to the call, a new one for its first share
+void ShareWaits()
+{
+    constexpr std::uint32_t NOW = 5000;
+    constexpr std::uint64_t CALL = 7;
+    auto const taken = [](ShareWait& wait, std::uint64_t from)
+    {
+        wait.jobFrom = from;
+        AnswerShareWait(wait);
+    };
+    ShareWait called;
+    OpenShareWait(called, CALL, NOW);
+    bool const holds = WaitsForShare(called, true, NOW);
+    taken(called, 0);
+    Check(holds && WaitsForShare(called, true, NOW + 1),
+          "share wait (PK2): a called member takes a plan without a share and starts nothing of it (mutant: any plan "
+          "ends the wait)");
+    taken(called, CALL - 1);
+    Check(
+        WaitsForShare(called, true, NOW + 2) && ShareWaitRuns(called, NOW + 2),
+        "share wait (PK2): nor does a share older than the call, held since before the stay, end it, and the next job "
+        "goes out without the pause (mutant: any share ends the wait)");
+    taken(called, CALL);
+    Check(!WaitsForShare(called, true, NOW + 3) && !ShareWaitRuns(called, NOW + 3),
+          "share wait (PK2): the share that answers the call starts at once (mutant: only a newer one does)");
+
+    ShareWait alone;
+    OpenShareWait(alone, CALL, NOW);
+    bool const bound = WaitsForShare(alone, true, NOW + PLAN_WAIT_MS - 1) &&
+                       !WaitsForShare(alone, true, NOW + PLAN_WAIT_MS) && !WaitsForShare(alone, true, NOW + 1);
+    ShareWait left;
+    OpenShareWait(left, CALL, NOW);
+    Check(
+        bound && !WaitsForShare(left, false, NOW) && !WaitsForShare(left, true, NOW),
+        "share wait (PK2): without an answer the bot plans alone 10 s after the call, once, and at once when it is no "
+        "member any more (mutants: no bound; the wait begins anew)");
+
+    ShareWait joined;
+    OpenShareWait(joined, 1, 0);
+    bool const later = !ShareWaitRuns(joined, NOW) && WaitsForShare(joined, true, NOW + PLAN_WAIT_MS) &&
+                       WaitsForShare(joined, true, NOW + 2 * PLAN_WAIT_MS - 1);
+    taken(joined, 3);
+    ShareWait none;
+    Check(later && !WaitsForShare(joined, true, NOW + PLAN_WAIT_MS) && !WaitsForShare(none, true, NOW),
+          "share wait (PK2): a new member's 10 s count from its first idle look, any share ends them, and no other bot "
+          "waits (mutant: the join's clock starts at the join)");
+
+    ShareWait wrapped;
+    OpenShareWait(wrapped, CALL, UINT32_MAX - 1000);
+    Check(WaitsForShare(wrapped, true, 5000) && !WaitsForShare(wrapped, true, 9000),
+          "share wait (PK2): the bound holds over the clock's wrap");
+}
+
 // CN.72: the route's next start waits for the plan that is being made, 10 s at most
 void StartWaits()
 {
@@ -5944,6 +5997,7 @@ int main()
     RouteSwitch();
     HeldAsk();
     StartWaits();
+    ShareWaits();
     EndingRule();
     PlanGivesNoOrderAgain();
     JoinEndsTrip();

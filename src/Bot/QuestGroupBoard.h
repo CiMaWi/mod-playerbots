@@ -78,6 +78,7 @@ public:
     {
         std::shared_ptr<Planner::Goals::RoutePlan const> route;
         uint32 version = 0;
+        uint64 inputSeq = 0;  // planner-10 PK2: the group's inputs its plan was made from (NewPlan)
         // Logic cost LI19: the share against the one in the plan the member last took (None: no share given), and
         // whether this write was the fetch of a newer plan
         enum class Change : uint8
@@ -173,6 +174,10 @@ public:
     // instead of PersonReachYards (GroupRoute::Pin), until the group's board entry goes; a new plan is asked. World
     // thread (the bridge's follow); a group with no board entry yet gets one (its first plan keeps the reach)
     bool FollowReach(uint32 group, float yards);
+    // Planner-10 PK2: marks the plan of `group` old, so the next write asks a new one (an entry is made when there is
+    // none). Returns the inputs' count: a share of this inputSeq or later answers the call. World thread or a member's
+    // map thread
+    uint64 NewPlan(uint32 group);
     // Groups-3 GC4: whether a follow reach holds for `group`. World thread
     bool HasFollowReach(uint32 group) const;
     // Groups-2 GR18 (plan 3.6): a member's price (its figures, shared and alone, the join rule's Member) for a
