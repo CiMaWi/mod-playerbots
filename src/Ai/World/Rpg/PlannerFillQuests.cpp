@@ -18,6 +18,7 @@
 #include "GoalInterface.h"
 #include "GuildOrderAsk.h"
 #include "GuildOrderBoard.h"
+#include "ItemUsageValue.h"
 #include "Log.h"
 #include "ObjectMgr.h"
 #include "PlannerIndexViews.h"
@@ -224,9 +225,10 @@ void FillUpgrades(Player* bot, Snapshot& snapshot)
             // The core asks a template for no armour or weapon kind; an armour's is that of the level it is worn from
             if (proto->Class == ITEM_CLASS_WEAPON && !sRandomItemMgr.CanEquipWeapon(proto, bot->getClass()))
                 return;
+            uint32 const wornFrom = std::max<uint32>(bot->GetLevel(), proto->RequiredLevel);
             if (proto->Class == ITEM_CLASS_ARMOR &&
-                !sRandomItemMgr.CanEquipArmorKind(proto, bot->getClass(),
-                                                  std::max<uint32>(bot->GetLevel(), proto->RequiredLevel)))
+                !sRandomItemMgr.CanEquipArmorKind(proto, bot->getClass(), wornFrom,
+                                                  ItemUsageValue::LighterArmorFits(bot, proto, wornFrom)))
                 return;
             static_assert(Strength::INVENTORY_SHIELD == INVTYPE_SHIELD &&
                           Strength::INVENTORY_HOLDABLE == INVTYPE_HOLDABLE &&

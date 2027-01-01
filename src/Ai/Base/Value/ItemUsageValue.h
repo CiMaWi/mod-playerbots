@@ -61,6 +61,12 @@ public:
     // EquipUpgradeThreshold; a worn score at or below 0 counts as an empty slot
     static bool BeatsWornScore(float score, float wornScore);
 
+    // The paladin spec the lighter armour case reads (Strength::LighterArmorFits); false for every other class
+    static bool IsHolyPaladin(Player const* bot);
+
+    // That case for this bot and piece at `level`, by what the piece's slot wears now
+    static bool LighterArmorFits(Player const* bot, ItemTemplate const* proto, uint32 level);
+
     // The bank rule's question about a lot of its sale stock (needs and errands NR12a): what kind of thing it is, over
     // the bags and the bank. It leaves out the item answer, the units kept by count (the reader takes those from the
     // answer itself, BankRulesInput.cpp) and the units of sale crafts and the town run, which the listing leaves

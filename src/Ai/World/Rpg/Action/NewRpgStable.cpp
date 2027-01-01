@@ -65,11 +65,12 @@ std::string FamilyWord(uint32 family)
 }
 
 // A beast the bot may tame now: alive, wild, out of combat (no other's fight), at or below the bot's level and
-// tameable by it (an exotic one with Beast Mastery's aura), as the core's Tame Beast checks
+// tameable by it (an exotic one with Beast Mastery's aura), as the core's Tame Beast checks. A charmed beast is no
+// target: a taming quest's own beast stands beside the hunter and has a charmer, no owner
 bool TameableNow(Player* bot, Creature const* beast, bool inOwnFight = false)
 {
     return beast && beast->IsAlive() && (!beast->IsInCombat() || (inOwnFight && beast->GetVictim() == bot)) &&
-           !beast->IsPet() && beast->GetOwnerGUID().IsEmpty() && beast->GetLevel() <= bot->GetLevel() &&
+           !beast->IsPet() && beast->GetCharmerOrOwnerGUID().IsEmpty() && beast->GetLevel() <= bot->GetLevel() &&
            beast->GetCreatureTemplate()->IsTameable(bot->CanTameExoticPets());
 }
 
@@ -110,9 +111,60 @@ SpellCastResult CastTame(Player* bot, NewRpgInfo::TameWork& tame, Creature* beas
     tame.cast = true;
     tame.castMs = getMSTime();
     tame.seenMs = 0;
+    tame.refusedWhy = 0;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "tame", "cast", static_cast<float>(beast->GetLevel()),
                        {{"tries", static_cast<float>(tame.tries)}}, beast->GetEntry());
     return result;
+}
+
+bool PassedOver(NewRpgInfo::TameWork const& tame, Creature const* beast)
+{
+    return std::find(tame.passedOver.begin(), tame.passedOver.end(), beast->GetGUID()) != tame.passedOver.end();
+}
+
+// A cast the core refused (EF6a, UpkeepNeeds::TameAfterRefusal): the reason is read with the core's own questions and
+// written as the row tame/refused:<word> (value the SpellCastResult), once until it changes or a cast succeeds. A
+// taming quest's beast is let go here. Unless the same beast is asked again, the stop passes it over
+UpkeepNeeds::TameRefused AnswerRefusal(Player* bot, NewRpgInfo::TameWork& tame, Creature const* beast,
+                                       SpellCastResult result)
+{
+    CreatureTemplate const* info = beast->GetCreatureTemplate();
+    PetStable const* stable = bot->GetPetStable();
+    UpkeepNeeds::TameAsk ask;
+    if (result == SPELL_FAILED_BAD_TARGETS)
+        ask.result = UpkeepNeeds::TameResult::BadTarget;
+    else if (result == SPELL_FAILED_DONT_REPORT || result == SPELL_FAILED_ALREADY_HAVE_SUMMON)
+        ask.result = UpkeepNeeds::TameResult::Script;
+    ask.seen = bot->CanSeeOrDetect(beast);
+    ask.attackable = bot->IsValidAttackTarget(beast);
+    ask.beastLevel = beast->GetLevel();
+    ask.botLevel = bot->GetLevel();
+    ask.exotic = info->IsExotic();
+    ask.tamesExotic = bot->CanTameExoticPets();
+    ask.tameable = info->IsTameable(ask.tamesExotic);
+    ask.pet = stable && stable->CurrentPet;
+    ask.storedPet = stable && stable->GetUnslottedHunterPet();
+    ask.charm = !bot->GetCharmGUID().IsEmpty();
+    ask.owned = !beast->GetOwnerGUID().IsEmpty();
+
+    UpkeepNeeds::TameWhy const why = UpkeepNeeds::TameWhyOf(ask);
+    if (tame.refusedWhy != static_cast<uint8>(why))
+    {
+        tame.refusedWhy = static_cast<uint8>(why);
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "tame", UpkeepNeeds::TameWhyWord(why),
+                           static_cast<float>(result), {{"tries", static_cast<float>(tame.tries)}}, beast->GetEntry());
+    }
+    if (why == UpkeepNeeds::TameWhy::Charm)
+        LetQuestBeastGo(bot);
+
+    UpkeepNeeds::TameRefused const next = UpkeepNeeds::TameAfterRefusal(why);
+    if (next != UpkeepNeeds::TameRefused::Again)
+    {
+        tame.passedOver.push_back(beast->GetGUID());
+        tame.beast.Clear();
+        tame.refusedWhy = 0;
+    }
+    return next;
 }
 
 // The channel's end in the beast's fight without a pet (WU21b-2 round 4: Swoop's stun and Wing Buffet's knockback
@@ -146,7 +198,8 @@ bool RecastTameInFight(Player* bot, uint32 entry, NewRpgInfo::TameWork& tame)
         for (Unit* unit : bot->getAttackers())
         {
             Creature* each = unit->ToCreature();
-            if (each && bot->getAttackers().size() == 1 && each->GetEntry() == entry && TameableNow(bot, each, true))
+            if (each && bot->getAttackers().size() == 1 && each->GetEntry() == entry && TameableNow(bot, each, true) &&
+                !PassedOver(tame, each))
             {
                 attacker = each;
                 break;
@@ -177,8 +230,11 @@ bool RecastTameInFight(Player* bot, uint32 entry, NewRpgInfo::TameWork& tame)
     if (bot->isMoving())
         BotMotion::Stop(GET_PLAYERBOT_AI(bot), *bot);
     // Out of range or still moving after a knockback: tried again on the next update, until TAME_RECAST_MS
-    CastTame(bot, tame, beast);
-    return true;
+    SpellCastResult const result = CastTame(bot, tame, beast);
+    if (result == SPELL_CAST_OK || AnswerRefusal(bot, tame, beast, result) == UpkeepNeeds::TameRefused::Again)
+        return true;
+    tame.seenMs = 0;
+    return false;
 }
 
 // The live units around the bot within yards
@@ -274,8 +330,8 @@ Position TameSpot(Player* bot, Creature const* beast)
 // site (WU.23), then one of the stop's entry (the planned spawn: another hunter may have tamed it), then the nearest.
 // Only an entry the index keeps as a tame target on the map (normal rank, no spell that breaks the channel, several
 // standing spawns: one lookup, WU21d) and no patrolling beast; familyRule: only a family the hunter wants (the tame
-// after a stable swap, WU21c: never the unwanted kind it just stored)
-Creature* NearestTameable(Player* bot, uint32 entry, bool familyRule = false)
+// after a stable swap, WU21c: never the unwanted kind it just stored). No beast the stop passed over (EF6a)
+Creature* NearestTameable(Player* bot, uint32 entry, NewRpgInfo::TameWork const& tame, bool familyRule)
 {
     std::shared_ptr<Planner::UpkeepIndex const> const index =
         Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
@@ -292,6 +348,7 @@ Creature* NearestTameable(Player* bot, uint32 entry, bool familyRule = false)
     {
         Creature* each = unit->ToCreature();
         if (!each || !index->TameTarget(bot->GetMapId(), each->GetEntry()) || !TameableNow(bot, each) ||
+            PassedOver(tame, each) ||
             !UpkeepNeeds::TameSpawnStands(static_cast<uint8>(each->GetDefaultMovementType())) ||
             (familyRule && !UpkeepNeeds::WantedFamily(static_cast<uint8>(each->GetCreatureTemplate()->family),
                                                       bot->CanTameExoticPets())))
@@ -402,7 +459,8 @@ namespace NewRpgInternal
 // the family word, and the upkeep row tame/tamed); else the row tame/channel_broken and another try, after a rest, with
 // the same beast while it may be tamed or the next nearest. Rows: tame/cast per cast; skip/tame_failed (tries used, or
 // no beast left after a broken channel), skip/no_beast (none at the stop, no respawn to wait for or the waits' budget
-// spent), skip/tame_refused (the core refused the cast: value its SpellCastResult), skip/tame_stuck (no cast within
+// spent), skip/tame_refused (the core refused the cast for a reason that holds for the hunter: value its
+// SpellCastResult; each reason's row is tame/refused:<word>, AnswerRefusal), skip/tame_stuck (no cast within
 // TAME_REACH_MS of the rest's end, whatever the re-picks), skip/tame_site (the site stayed busy after TAME_MAX_CLEARS
 // fights), all with the tries made and the seconds waited for a respawn. The site (WU.23): the pick avoids beasts whose
 // fight others would join, the cast fights such a creature first (tame/clear), and with no beast the stop waits for a
@@ -473,7 +531,7 @@ TameStep TameAtBeast(PlayerbotAI* botAI, WorldTravel::ErrandTask const& task, Ne
     Creature* beast = tame.beast.IsEmpty() ? nullptr : ObjectAccessor::GetCreature(*bot, tame.beast);
     if (!TameableNow(bot, beast))
     {
-        beast = NearestTameable(bot, task.Entry, task.Id != 0);
+        beast = NearestTameable(bot, task.Entry, tame, task.Id != 0);
         if (!beast)
             return ArmTameWait(bot, task, tame, now) ? TameStep::Rest : skip(tame.tries ? "tame_failed" : "no_beast");
         tame.beast = beast->GetGUID();
@@ -499,7 +557,7 @@ TameStep TameAtBeast(PlayerbotAI* botAI, WorldTravel::ErrandTask const& task, Ne
     }
     if (bot->isMoving())
     {
-        // Steering's own walk is waited out: the core refuses a cast on the move, and a refusal ends the stop
+        // Steering's own walk is waited out: the core refuses a cast on the move
         BotMotion::Stop(botAI, *bot);
         return TameStep::Busy;
     }
@@ -530,7 +588,7 @@ TameStep TameAtBeast(PlayerbotAI* botAI, WorldTravel::ErrandTask const& task, Ne
     }
 
     SpellCastResult const result = CastTame(bot, tame, beast);
-    if (result != SPELL_CAST_OK)
+    if (result != SPELL_CAST_OK && AnswerRefusal(bot, tame, beast, result) == UpkeepNeeds::TameRefused::End)
     {
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "tame_refused",
                            static_cast<float>(result), {{"tries", static_cast<float>(tame.tries)}}, beast->GetEntry());

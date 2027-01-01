@@ -27,6 +27,7 @@
 #include "RandomItemMgr.h"
 #include "RandomPlayerbotMgr.h"
 #include "StatsWeightCalculator.h"
+#include "StrengthRules.h"
 #include "WorldLog.h"
 
 namespace
@@ -78,8 +79,12 @@ std::string_view EquipReason(Player* bot, WornItem const& worn)
     if (proto && proto->Class == ITEM_CLASS_WEAPON && !sRandomItemMgr.CanEquipWeapon(proto, bot->getClass()))
         return "kind";
 
+    // A lighter piece a holy paladin below 40 wore for want of mail gives way as an upgrade (EF.3)
     if (proto && proto->Class == ITEM_CLASS_ARMOR &&
-        !sRandomItemMgr.CanEquipArmorKind(proto, bot->getClass(), bot->GetLevel()))
+        !sRandomItemMgr.CanEquipArmorKind(
+            proto, bot->getClass(), bot->GetLevel(),
+            Strength::LighterArmorFits(bot->getClass(), ItemUsageValue::IsHolyPaladin(bot), bot->GetLevel(),
+                                       proto->SubClass, false)))
         return "kind";
 
     return "upgrade";

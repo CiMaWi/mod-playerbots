@@ -926,6 +926,9 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
     // While the bot guards a quest's giver it takes no chest, vein or herb (planner PQ18); their marks stay
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
     bool const guards = botAI && botAI->rpgMemos.scene.quest;
+    // A bot told to wait walks to no loot, so only what it reaches from where it stands is loot for it: anything
+    // farther would hold its rest (dungeons DN24a)
+    bool const waits = botAI && botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT);
 
     for (LootTargetList::iterator i = availableLoot.begin(); i != availableLoot.end();)
     {
@@ -993,7 +996,7 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
 
         LootObject lootObject(bot, guid);
         lootObject.chest = _chests.Taken(guid.GetRawValue());
-        if (!lootObject.IsLootPossible(bot))
+        if (!lootObject.IsLootPossible(bot) || (waits && !lootObject.IsAtInteractDistance(bot)))
         {
             ++i;
             continue;

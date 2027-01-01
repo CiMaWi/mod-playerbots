@@ -288,6 +288,22 @@ inline std::uint32_t ArmorSubclassOf(std::uint32_t playerClass, std::uint32_t le
     return ARMOR_CLOTH;  // mage, warlock, priest
 }
 
+// The armour kind's one case (EF.3): a holy paladin whose class armour is still mail may wear leather or cloth in a
+// slot where it wears no mail with a score above 0
+inline bool LighterArmorFits(std::uint32_t playerClass, bool holy, std::uint32_t level, std::uint32_t subclass,
+                             bool wornServingMail)
+{
+    return playerClass == CLASS_PALADIN && holy && ArmorSubclassOf(playerClass, level) == ARMOR_MAIL &&
+           (subclass == ARMOR_CLOTH || subclass == ARMOR_LEATHER) && !wornServingMail;
+}
+
+// In that case mail with a score above 0 replaces the lighter piece, whatever the lighter one's score
+inline bool MailReplacesLighter(std::uint32_t playerClass, bool holy, std::uint32_t level, std::uint32_t subclass,
+                                float score, std::uint32_t wornSubclass)
+{
+    return subclass == ARMOR_MAIL && score > 0.0f && LighterArmorFits(playerClass, holy, level, wornSubclass, false);
+}
+
 inline bool ShieldClass(std::uint32_t playerClass)
 {
     return playerClass == CLASS_WARRIOR || playerClass == CLASS_PALADIN || playerClass == CLASS_SHAMAN;

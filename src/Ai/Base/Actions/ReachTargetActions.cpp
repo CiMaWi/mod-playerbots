@@ -13,6 +13,7 @@
 #include "HealRules.h"
 #include "LastMovementValue.h"
 #include "MoveSpline.h"
+#include "NoWayRules.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PvpValues.h"
@@ -114,6 +115,15 @@ bool ReachTargetAction::Execute(Event /*event*/)
     // WM12b: a creature too deep for the bot's breath is let go as one out of reach
     if (!done && refusal == Refusal::Mesh && tooDeep && target)
         CombatTarget::LeaveTooDeep(botAI, target);
+    // BA.10: the engine rule lets a creature go that the approach finds no way to. A bot off the floor learns nothing
+    // about the creature
+    if (target && target->IsCreature())
+    {
+        bool const noWay = !done && refusal == Refusal::Mesh &&
+                           !NoWay::HasWay(false, (refusalDetail & PATHFIND_FARFROMPOLY_START) != 0);
+        if (!noWay || !bot->IsFriendlyTo(target))
+            botAI->NoteWay(target->GetGUID(), noWay);
+    }
     if (traceBranches && target && CombatRecord::Any() && botAI->combatRecord)
         TraceBranch(target, done);
     return done;

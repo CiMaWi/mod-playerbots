@@ -612,17 +612,21 @@ void MarkEntryTried(Player* bot, uint32 entry, std::vector<uint32>& tried)
 
 namespace
 {
-// The units a cast of the town run's craft takes of an entry, of the herb it mills the pigments; 0 none
-uint32 RunPerCast(TownRun const& run, uint32 entry)
+// The units a cast of a recipe takes of an entry; 0 none
+uint32 UnitsPerCast(uint32 spell, uint32 entry)
 {
-    if (run.herb.Takes && run.herb.Item == entry)
-        return run.herb.PerCast;
-    std::shared_ptr<Recipes::RecipeIndex const> const index = run.recipe ? Planner::CurrentRecipeIndex() : nullptr;
-    if (Recipes::Recipe const* const recipe = index ? index->RecipeOf(run.recipe) : nullptr)
+    std::shared_ptr<Recipes::RecipeIndex const> const index = spell ? Planner::CurrentRecipeIndex() : nullptr;
+    if (Recipes::Recipe const* const recipe = index ? index->RecipeOf(spell) : nullptr)
         for (Recipes::ItemCount const& reagent : recipe->reagents)
             if (reagent.item == entry)
                 return reagent.count;
     return 0;
+}
+
+// The units a cast of the town run's craft takes of an entry, of the herb it mills the pigments; 0 none
+uint32 RunPerCast(TownRun const& run, uint32 entry)
+{
+    return run.herb.Takes && run.herb.Item == entry ? run.herb.PerCast : UnitsPerCast(run.recipe, entry);
 }
 }  // namespace
 
@@ -630,9 +634,12 @@ uint32 RunPerCast(TownRun const& run, uint32 entry)
 uint32 TownRunUnits(TownRun const& run, uint32 entry)
 {
     uint32 const part = run.part.Item == entry ? run.part.Units : 0;
+    uint32 const kept =
+        run.kept.Casts ? WorldTravel::RunUnits(run.kept.Casts, UnitsPerCast(run.kept.Recipe, entry)) : 0;
+    uint32 const casts = run.crafted ? run.left : std::max<uint32>(run.casts, 1);
     // A cut visit may have been the milling: its herbs stay for the next trip's plan
-    return std::max(part, WorldTravel::RunKeeps(std::max<uint32>(run.casts, 1), entry, RunPerCast(run, entry), run.herb,
-                                                run.milled && !run.cut));
+    return std::max(
+        {part, kept, WorldTravel::RunKeeps(casts, entry, RunPerCast(run, entry), run.herb, run.milled && !run.cut)});
 }
 
 uint32 RunBuyUnits(TownRun const& run, uint32 entry)
@@ -653,15 +660,17 @@ uint32 RunHeldUnits(PlayerbotAI* botAI, Player* bot, uint32 entry)
 }
 
 // Economy ED5c: a line of the visit is done, bought or not: where the run still lacks units of the entry, its casts
-// fall to what is held or planned at a vendor. True when they fell
-bool CutRunCasts(PlayerbotAI* botAI, Player* bot, uint32 entry)
+// fall to what is held or planned at a vendor, and before the line (economy 3 EF2) to those and the units the house
+// sells (`house`). True when they fell
+bool CutRunCasts(PlayerbotAI* botAI, Player* bot, uint32 entry, uint32 house = 0)
 {
     TownRun& run = botAI->bankMail.townRun;
     if (!RunBuyUnits(run, entry))
         return false;
     auto const vendor = std::find_if(run.vendor.begin(), run.vendor.end(),
                                      [entry](std::pair<uint32, uint32> const& unit) { return unit.first == entry; });
-    uint64 const units = uint64(RunHeldUnits(botAI, bot, entry)) + (vendor != run.vendor.end() ? vendor->second : 0);
+    uint64 const units =
+        uint64(RunHeldUnits(botAI, bot, entry)) + house + (vendor != run.vendor.end() ? vendor->second : 0);
     bool const herb = run.herb.Takes && run.herb.Item == entry;
     uint32 const left = AuctionRules::RunCastsLeft(run.casts, RunPerCast(run, entry),
                                                    herb ? WorldTravel::MillGives(run.herb, units) : units, 0);
@@ -1222,6 +1231,67 @@ BuyerAtVisit BuyerAt(PlayerbotAI* botAI, uint8 houseId)
     return at;
 }
 
+// A line as the bot estimates it at this visit: its draw, the line with it, and the most it pays a unit
+struct LineDraw
+{
+    double factor{1.0};
+    AuctionRules::BuyLine line;
+    uint64 limit{0};
+};
+
+LineDraw DrawOf(BuyerAtVisit const& at, AuctionIndex::Snapshot const& index, AuctionRules::BuyLine const& line,
+                int64 now)
+{
+    LineDraw draw;
+    uint64 reference = 0;
+    if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(line.item))
+    {
+        AuctionIndex::Evidence const evidence = index.EvidenceOf(
+            line.item, AuctionIndex::KindOf(proto->Class, proto->Quality, proto->RequiredLevel, proto->ItemLevel));
+        draw.factor = AuctionRules::BeliefDraw(at.facts.drawId, at.facts.greed, now, line.item, evidence.item,
+                                               AuctionRules::DrawSide::Buyer);
+        if (at.reference)
+            if (AuctionRules::ItemReference const* row = at.reference->Find(line.item))
+                reference = row->copper;
+    }
+    draw.line = AuctionRules::DrawnLine(line, draw.factor);
+    draw.limit = AuctionRules::DemandLimit(draw.line, reference, draw.factor, at.facts.drawId, at.visitKey);
+    return draw;
+}
+
+// Economy 3 EF2: before the visit's first purchase the run's casts fall to those every reagent allows: the units held,
+// planned at a vendor and sold here at the bot's price now. The plan counted them on the way, and the lines are decided
+// one after the other: a run bought 20 herbs for 12 casts and then found 6 of the other herb. True when they fell
+bool CutRunToHouse(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot const& index, uint8 houseId,
+                   BuyerAtVisit const& at, std::vector<AuctionRules::BuyLine> const& lines)
+{
+    TownRun const& run = botAI->bankMail.townRun;
+    if (!run.recipe || run.crafted)
+        return false;
+    AuctionMemory::SellerMemory const memory = AuctionMemory::MemoryOf(bot->GetGUID().GetCounter());
+    int64 const now = static_cast<int64>(GameTime::GetGameTime().count());
+    bool fell = false;
+    for (std::pair<uint32, uint32> const& reagent : run.held)
+    {
+        uint32 const item = reagent.first;
+        auto const line = std::find_if(lines.begin(), lines.end(), [item](AuctionRules::BuyLine const& want)
+                                       { return want.item == item && want.owner == AuctionRules::LineOwner::Path; });
+        AuctionIndex::ItemEntry const* const entry = line != lines.end() ? index.Find(item) : nullptr;
+        uint32 house = 0;
+        if (entry)
+        {
+            LineDraw const draw = DrawOf(at, index, *line, now);
+            uint64 const most = std::min<uint64>(AuctionRules::CeilingOf(draw.line), draw.limit);
+            house = WorldTravel::HouseStockOf(entry->offers, houseId, most, RunBuyUnits(run, item),
+                                              [&memory, now](AuctionIndex::OfferLine const& lot)
+                                              { return StillForSale(lot, memory, now); })
+                        .Units;
+        }
+        fell = CutRunCasts(botAI, bot, item, house) || fell;
+    }
+    return fell;
+}
+
 // What a purchase's rows say beside its line; copper but for the units
 struct PurchaseNote
 {
@@ -1309,20 +1379,9 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     buyer.ownGuid = ownGuid;
     buyer = AuctionRules::BidderBuyer(buyer, at.kind, line.owner, at.fees, config);
     buyer = AuctionRules::SpreadBuyer(buyer, at.facts.drawId, at.visitKey, line.item);
-    double factor = 1.0;
-    uint64 reference = 0;
-    if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(line.item))
-    {
-        AuctionIndex::Evidence const evidence = index.EvidenceOf(
-            line.item, AuctionIndex::KindOf(proto->Class, proto->Quality, proto->RequiredLevel, proto->ItemLevel));
-        factor = AuctionRules::BeliefDraw(at.facts.drawId, at.facts.greed, buyer.now, line.item, evidence.item,
-                                          AuctionRules::DrawSide::Buyer);
-        if (at.reference)
-            if (AuctionRules::ItemReference const* row = at.reference->Find(line.item))
-                reference = row->copper;
-    }
-    AuctionRules::BuyLine const drawn = AuctionRules::DrawnLine(led, factor);
-    uint64 const limit = AuctionRules::DemandLimit(drawn, reference, factor, at.facts.drawId, at.visitKey);
+    LineDraw const draw = DrawOf(at, index, led, buyer.now);
+    AuctionRules::BuyLine const& drawn = draw.line;
+    uint64 const limit = draw.limit;
     // EC24: a lot of this house sold or removed since the snapshot is left out at once, as one the core refused on
     // this visit
     std::vector<uint32> excluded = visit.refusedAuctions;
@@ -1640,7 +1699,17 @@ void BuildResaleLines(PlayerbotAI* botAI, AuctionIndex::Snapshot const& index, u
               [](AuctionRules::BuyLine const& a, AuctionRules::BuyLine const& b) { return a.item < b.item; });
     RecordStep("auction resale lines", started);
 }
+}  // namespace
 
+bool StillForSale(AuctionIndex::AuctionFacts const& lot, AuctionMemory::SellerMemory const& memory, int64 now)
+{
+    return lot.endTime >= now && !AuctionIndex::Gone(lot.id) &&
+           std::none_of(memory.listings.begin(), memory.listings.end(),
+                        [&lot](AuctionMemory::Listing const& listing) { return listing.auctionId == lot.id; });
+}
+
+namespace
+{
 // The cheapest unit buyout of an item in this house for a buyer of `wanted` units (0: any), rounded up to the copper
 // (SaleInputs::LotPriceEach): no lot of the bot's own, none gone since the snapshot; 0 none
 uint32 CheapestUnitHere(AuctionIndex::ItemEntry const* entry, uint8 houseId, AuctionMemory::SellerMemory const& memory,
@@ -1651,10 +1720,7 @@ uint32 CheapestUnitHere(AuctionIndex::ItemEntry const* entry, uint8 houseId, Auc
         return 0;
     for (AuctionIndex::OfferLine const& lot : entry->offers.cheapest)
     {
-        bool const own =
-            std::any_of(memory.listings.begin(), memory.listings.end(),
-                        [&lot](AuctionMemory::Listing const& listing) { return listing.auctionId == lot.id; });
-        if (lot.houseId != houseId || !lot.buyout || lot.endTime < now || own || AuctionIndex::Gone(lot.id))
+        if (lot.houseId != houseId || !lot.buyout || !StillForSale(lot, memory, now))
             continue;
         uint64 const each = SaleInputs::LotPriceEach(lot.buyout, AuctionRules::LotUnits(lot), wanted);
         cheapest = cheapest ? std::min(cheapest, each) : each;
@@ -1869,7 +1935,8 @@ bool BuyGift(Player* bot, AuctionVisitData& visit, Creature const* auctioneer, u
 // flipper's resale lines, the glyphs, the buffs and the inputs of products to make for sale (BuildSaleOrders), at the
 // house's current offers (WA.4: read only here, at the auctioneer), each by DecideLine. One auction per line, but for
 // the lines that open again (ReopensAfterBuyout). A run's line the house does not cover lowers the run's casts, and the
-// list is read again, so the reagents after it are bought for those casts alone (economy ED5c). The bot's own auctions
+// list is read again, so the reagents after it are bought for those casts alone (economy ED5c); before the first
+// purchase the casts fall to what the house sells of every reagent (economy 3 EF2). The bot's own auctions
 // are not left out by id (the index has no owner): the core refuses a bid on them (`own`), and the line goes on to the
 // next offer as after any refusal; each refusal leaves one more auction out, so the retries end
 VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uint8 houseId)
@@ -1878,7 +1945,8 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
     std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current();
     if (!index)
         return VisitTurn{VisitNext::End, VisitEnd::Done};
-    if (!visit.buying)
+    bool const first = !visit.buying;
+    if (first)
     {
         visit.buying = true;
         visit.openBids = AuctionRules::OpenBids(*index, bot->GetGUID().GetRawValue());
@@ -1886,14 +1954,16 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
     }
 
     auto const started = std::chrono::steady_clock::now();
+    BuyerAtVisit const at = BuyerAt(botAI, houseId);
     std::vector<AuctionRules::BuyLine> lines = BuyListHere(botAI, bot, *index, houseId);
+    if (first && CutRunToHouse(botAI, bot, *index, houseId, at, lines))
+        lines = BuyListHere(botAI, bot, *index, houseId);
     RecordStep("auction buy list", started);
     if (!visit.bagAskBuilt)
         ChooseBagAsk(botAI, bot, *index, houseId, lines);
     if (visit.bagAsk && std::none_of(lines.begin(), lines.end(),
                                      [&visit](AuctionRules::BuyLine const& line) { return line.item == visit.bagAsk; }))
         lines.push_back(AuctionRules::BagLine(visit.bagAsk, visit.bagAskWorth, 0, Planner::CopperWeightOf(botAI)));
-    BuyerAtVisit const at = BuyerAt(botAI, houseId);
     bool runFell = false;
     auto const buysOf = [&](int pass)
     {

@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_BOTMOTION_H
 #define _PLAYERBOT_BOTMOTION_H
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -47,12 +48,21 @@ struct Breathing
     std::uint32_t lookMs = std::numeric_limits<std::uint32_t>::max();
 };
 
+// The action that last stopped the bot, or asked to move or stop it, while it walked (awareness-8 BA6). The name is a
+// copy: the action can be gone when it is read
+struct Stopper
+{
+    std::array<char, BotMotionRules::NAME_SIZE> name{};
+    std::uint32_t atMs = 0;
+};
+
 // Made at the bot's first launch (PlayerbotAI::motion). Only the bot's map thread touches it; not saved
 struct Store
 {
     BotMotionRules::MoveRecord record;
     // The whole way of the last order that was given one (NoteWay)
     BotMotionRules::Way way;
+    Stopper stopper;
     // The guid of the unit that got the order: the bot, or the vehicle that it steers. Each unit counts its own orders
     std::uint64_t mover = 0;
     // The last question for a near move
@@ -72,8 +82,8 @@ struct Store
 // The bot's store, made when it has none
 Store& StoreOf(PlayerbotAI& botAI);
 
-// Whether the breathing spells are wanted before the water (water-movement WM16; GroupWaterRules::WantsBreathing): `swimming`
-// now, the bot's own dive is ordered, or its group's leader, within its reach, is under water
+// Whether the breathing spells are wanted before the water (water-movement WM16; GroupWaterRules::WantsBreathing):
+// `swimming` now, the bot's own dive is ordered, or its group's leader, within its reach, is under water
 bool WantsBreathing(PlayerbotAI& botAI, bool swimming);
 
 // Above a followed unit that only works under water the follower waits at the surface (water-movement WM16;
@@ -102,6 +112,13 @@ void NoteGlide(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Order cons
 // Records a stop of the bot; called before the stop, so the end it causes finds its owner. A stop while the bot jumps
 // on its order's way is kept, and Update does it after the landing
 void NoteStop(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Owner owner, std::uint8_t source);
+
+// Keeps the name of the action that runs as the bot's stopper; not while the bot stands, nor when nobody reads `Steer`
+void NoteStopper(PlayerbotAI* botAI, Player const& bot);
+
+// Who took a move from the layer within the last `withinMs`: the stopper, else the action whose order was launched;
+// "unnamed" when neither is known (the core, a script, a direct stop)
+std::string_view StopperName(PlayerbotAI const* botAI, std::uint32_t withinMs);
 
 // What a stop takes from the motion master before it halts the spline
 enum class Clearing : std::uint8_t

@@ -934,6 +934,21 @@ void RunLooks()
           "underway: an effect without a caster or an id");
     SR::Look(ground, base + 3000);
     Check(SR::Underway(trouble, SR::Kind::Ground, 0, base + 5000) == &ground, "looked at again: over");
+
+    // awareness-8 BA5: one danger draws one reaction, also when its escape is cut and begins again
+    SR::Ring cut;
+    SR::Event& danger1 = Look(cut, bot, danger, base);
+    uint32 const drawnDue = danger1.DueMs;
+    uint32 lookMs = base;
+    for (; SR::Before(lookMs, drawnDue); lookMs += 200)
+        SR::Look(danger1, lookMs);
+    Check(SR::Passes(cut, danger1, lookMs), "the answer to a danger never comes");
+    SR::Look(danger1, lookMs);
+    uint32 const againMs = lookMs + 3000;  // the escape was cut, the stop's second over, and the danger is there still
+    SR::Event* const still = SR::Underway(cut, SR::Kind::Danger, 7, againMs);
+    Check(still == &danger1 && still->DueMs == drawnDue && SR::Passes(cut, *still, againMs),
+          "an escape that was cut waits for a second reaction to the same danger");
+
     Check(SR::HealthBand(100.0f) == 10 && SR::HealthBand(99.9f) == 9 && SR::HealthBand(0.5f) == 0 &&
               SR::HealthBand(120.0f) == 10,
           "health bands");

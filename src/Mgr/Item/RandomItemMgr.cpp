@@ -213,7 +213,7 @@ bool RandomItemMgr::CanEquipArmor(ItemTemplate const* proto, uint8 clazz, uint32
     return CanUseItemStats(clazz, sp, ap, tank);
 }
 
-bool RandomItemMgr::CanEquipArmorKind(ItemTemplate const* proto, uint8 clazz, uint32 level) const
+bool RandomItemMgr::CanEquipArmorKind(ItemTemplate const* proto, uint8 clazz, uint32 level, bool lighter) const
 {
     // skip null proto or invalid class
     if (!proto || clazz >= MAX_CLASSES)
@@ -259,7 +259,7 @@ bool RandomItemMgr::CanEquipArmorKind(ItemTemplate const* proto, uint8 clazz, ui
     // the bot's armor subclass only (exempt: cloaks, and the misc subclass of rings, necks, trinkets, shirts and held
     // off-hands, which is no armor kind and needs no armor skill)
     return proto->InventoryType == INVTYPE_CLOAK || proto->SubClass == ITEM_SUBCLASS_ARMOR_MISC ||
-           proto->SubClass == requiredSubClass;
+           proto->SubClass == requiredSubClass || lighter;
 }
 
 bool RandomItemMgr::CanEquipWeapon(ItemTemplate const* proto, uint8 clazz) const

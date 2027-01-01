@@ -39,7 +39,9 @@
 // one scroll) or when they share a spell group (the record's groups list its parents too: battle 1, guardian 2, the
 // flask both, well-fed 1001, every scroll 1087). A buff is never used into a group a long aura on the bot already
 // holds; only a scroll may replace a held aura of its group, and only one strictly weaker (the group's stronger
-// wins, as for a class buff of the same stat).
+// wins, as for a class buff of the same stat). Nor is a buff used that shares a group with a companion's aura that took
+// one of the bot's before, while that companion is in the group (EF.5): the game gives nothing back, so the next one
+// would go the same way.
 //
 // The score of a buff for the role is the sum of its aura effects' amounts per stat times the bot's weight of that
 // stat (BuffStats, BuffScore). The weights are a span indexed by BuffStat; a span shorter than BUFF_STAT_COUNT means
@@ -255,10 +257,11 @@ struct BuffBot
     Role role{Role::Melee};
     std::uint8_t level{1};
     Ahead ahead{Ahead::None};
-    float aheadMinutes{0.0f};                   // 0: AHEAD_MINUTES of the Ahead
-    std::span<std::uint32_t const> auraGroups;  // spell groups of the long auras on the bot, with their amounts
-    std::span<std::int32_t const> auraAmounts;  // per group: the largest amount of the aura that holds it
-    std::span<float const> statWeights;         // indexed by BuffStat; shorter than BUFF_STAT_COUNT: RoleWeights
+    float aheadMinutes{0.0f};                        // 0: AHEAD_MINUTES of the Ahead
+    std::span<std::uint32_t const> auraGroups;       // spell groups of the long auras on the bot, with their amounts
+    std::span<std::int32_t const> auraAmounts;       // per group: the largest amount of the aura that holds it
+    std::span<std::uint32_t const> companionGroups;  // EF4: spell groups of BuffEnds::CompanionSpells
+    std::span<float const> statWeights;              // indexed by BuffStat; shorter than BUFF_STAT_COUNT: RoleWeights
     float thrift{0.0f};
     float daring{0.0f};
     std::uint32_t deathCopper{0};
@@ -272,6 +275,7 @@ struct BuffBot
 
 // Why a pick is used or skipped, the item_buff row's reason. Words: ahead_dungeon ahead_elite ahead_group ahead_bg
 // main_hand off_hand | nothing_ahead excluded not_worth coated control alone covered
+// companion
 enum class BuffReason : std::uint8_t
 {
     AheadDungeon,
@@ -285,15 +289,16 @@ enum class BuffReason : std::uint8_t
     NotWorth,
     Coated,
     Control,
-    Alone,    // WI21b: a group buff with no other member in its reach
-    Covered,  // WI21b: a group buff whose members in reach all hold its blessing or a stronger one
-    Count     // skip
+    Alone,      // WI21b: a group buff with no other member in its reach
+    Covered,    // WI21b: a group buff whose members in reach all hold its blessing or a stronger one
+    Companion,  // economy 3 EF4: a companion's aura of its group took such a buff before (CompanionTakes)
+    Count       // skip
 };
 
 constexpr std::size_t BUFF_REASON_COUNT = static_cast<std::size_t>(BuffReason::Count);
 constexpr std::array<std::string_view, BUFF_REASON_COUNT> BUFF_REASON_WORDS = {
     "ahead_dungeon", "ahead_elite", "ahead_group", "ahead_bg", "main_hand", "off_hand", "nothing_ahead",
-    "excluded",      "not_worth",   "coated",      "control",  "alone",     "covered"};
+    "excluded",      "not_worth",   "coated",      "control",  "alone",     "covered",  "companion"};
 
 constexpr std::string_view BuffReasonWord(BuffReason reason)
 {
@@ -520,6 +525,18 @@ inline bool SlotTaken(BuffBot const& bot, Record const& record)
     return false;
 }
 
+// EF.5: the record shares a spell group with a companion's aura that took a buff of the bot
+inline bool CompanionTakes(BuffBot const& bot, Record const& record)
+{
+    auto const end = record.groups.begin() + std::min<std::size_t>(record.groupCount, MAX_GROUPS);
+    return std::any_of(record.groups.begin(), end,
+                       [&bot](std::uint32_t group)
+                       {
+                           return group != 0 && std::find(bot.companionGroups.begin(), bot.companionGroups.end(),
+                                                          group) != bot.companionGroups.end();
+                       });
+}
+
 // The bot can use the entry now: one is left, it is ready and the bot's level is enough
 inline bool BuffUsable(BuffBot const& bot, UsableEntry const& entry, Record const& record)
 {
@@ -608,6 +625,8 @@ inline std::vector<BuffPick> PickBuffs(BuffBot const& bot, std::span<UsableEntry
             pick.reason = BuffReason::NothingAhead;
         else if (SlotTaken(bot, records[index]))
             pick.reason = BuffReason::Excluded;
+        else if (CompanionTakes(bot, records[index]))
+            pick.reason = BuffReason::Companion;
         else
         {
             pick.verdict = Spend(BuffSpendCase(bot, list[index], records[index]));

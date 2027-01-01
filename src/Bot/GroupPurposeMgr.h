@@ -258,11 +258,12 @@ public:
     bool HadItsRaise(Player const* member) const;
 
     // playerbots group list | purpose <bot> <kind> <map> <x> <y> <z> [<seconds> [<target>]] | purpose end <bot> |
-    // purpose left <bot> <seconds> | check <bot> ..
+    // purpose left <bot> <seconds> | purpose wiped <bot> <n> | check <bot> ..
     static bool HandleListCommand(ChatHandler* handler, char const* args);
     static bool HandlePurposeCommand(ChatHandler* handler, char const* args);
     static bool HandlePurposeEndCommand(ChatHandler* handler, char const* args);
     static bool HandlePurposeLeftCommand(ChatHandler* handler, char const* args);
+    static bool HandlePurposeWipedCommand(ChatHandler* handler, char const* args);
     static bool HandleCheckCommand(ChatHandler* handler, char const* args);
 
 private:

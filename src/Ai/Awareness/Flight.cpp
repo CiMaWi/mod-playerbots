@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -398,6 +399,83 @@ void WaterOfFlight(PlayerbotAI* botAI, Player* bot, Store& store)
                            here.x, here.y, store.flightWater->x, store.flightWater->y))));
 }
 
+// awareness-8 BA1b: the ground of a way is asked in pieces of at most this length, each one's end for deep water
+constexpr float WAY_PIECE_YARDS = 6.0f;
+
+// Whether the floor leads along `route` from the bot, through no water to swim in when the flight keeps dry, and at its
+// height into no circle (AwarenessRules::WayShut)
+bool GroundLeads(Player* bot, std::span<AwarenessRules::Spot const> route, bool dry,
+                 AwarenessRules::FlightChasers const& chasers, AwarenessRules::WayCircles const& circles, float pace)
+{
+    G3D::Vector3 at(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+    std::vector<AwarenessRules::Spot> places{AwarenessRules::Spot{at.x, at.y}};
+    std::vector<float> heights{at.z};
+    for (std::size_t i = 1; i < route.size(); ++i)
+    {
+        float const yards = AwarenessRules::PlanarDistance(route[i - 1].x, route[i - 1].y, route[i].x, route[i].y);
+        float const angle = std::atan2(route[i].y - route[i - 1].y, route[i].x - route[i - 1].x);
+        int const pieces = static_cast<int>(std::ceil(yards / WAY_PIECE_YARDS));
+        for (int piece = 0; piece < pieces; ++piece)
+        {
+            float const length = yards / static_cast<float>(pieces);
+            SteeringRules::GroundAnswer const answer = Steering::GroundAt(bot, at, angle, length);
+            if (!SteeringRules::Passes(answer, length) ||
+                (dry && Steering::SwimsAt(bot, answer.endX, answer.endY, answer.endZ)))
+                return false;
+            at = G3D::Vector3(answer.endX, answer.endY, answer.endZ);
+            places.push_back(AwarenessRules::Spot{at.x, at.y});
+            heights.push_back(at.z);
+        }
+    }
+    return !AwarenessRules::WayShut(places, chasers, circles.List(), pace, heights);
+}
+
+// awareness-8 BA1b (BA.1): the flight looks round for a free way (AwarenessRules::FreeWay) at its first entries, and
+// again, FLIGHT_LOOK_MS after the last look at the soonest, once a creature that does not chase the bot has the rest of
+// the way or the ground ended it (groundEnded). The way becomes the flight's trail; none at the first look leaves the
+// trail back, none later leaves no trail, for the way is shut. A run past and a flight to water keep their own way.
+// True when it looked: a row `way`, amount the seconds since the take
+bool LookRound(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs, bool groundEnded)
+{
+    using namespace AwarenessRules;
+    if (store.flightPassing || store.flightWater || !TestConstraints::LooksForWay(botAI->testConstraints) ||
+        !MayLook(store.flightLook, nowMs))
+        return false;
+    PerfMonitorScope const scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_VALUE, "awareness way")
+                                                          : nullptr);
+    WayAsk ask;
+    ask.here = Spot{bot->GetPositionX(), bot->GetPositionY()};
+    ask.mapId = bot->GetMapId();
+    ask.takeMs = store.flight.takeMs;
+    ask.pace = bot->GetSpeed(MOVE_RUN);
+    ask.step = store.flightTrailStep;
+    FlightChasers const& chasers = store.flightEntryChasers;
+    // A creature on another floor shuts a way only where the way's ground comes to its height
+    WayCircles const circles = WayCirclesOf(Read(botAI, false));
+    WayCircles const level = LevelWith(circles, bot->GetPositionZ());
+    bool const dry = !ShedByWater(chasers) && !bot->IsInWater();
+    auto const leads = [&](std::span<Spot const> route)
+    { return GroundLeads(bot, route, dry, chasers, circles, ask.pace); };
+    if (store.flightLook.done && !groundEnded)
+    {
+        WayBack const rest = WayBackOf(ask, store.flightTrail);
+        std::span<Spot const> const route(rest.route.data(), rest.count);
+        if (!WayShut(route, chasers, level.List(), ask.pace) &&
+            (!WayShut(route, chasers, circles.List(), ask.pace) || leads(route)))
+            return false;
+    }
+    FreeWayAnswer const way = FreeWay(ask, store.flightTrail, chasers, level.List(), leads);
+    if (way.kind == WayKind::Look || (way.kind == WayKind::None && store.flightLook.done))
+    {
+        store.flightTrail = way.trail;
+        store.flightTrailStep = 0;
+    }
+    store.flightLook = FlightLook{true, way.kind, nowMs, ask.here};
+    EventLog::Emit(bot, EventLog::EventType::Retreat, "way", WayRowId(way),
+                   getMSTimeDiff(store.flight.takeMs, nowMs) / 1000);
+    return true;
+}
+
 // AS.26's entries (AwarenessRules::FlightEntriesOf) onto the layer as Source::Flight, at most the layer's list
 void SetFlightEntries(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs)
 {
@@ -409,6 +487,7 @@ void SetFlightEntries(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32
                     [](AwarenessRules::FlightChaser const& one) { return one.fightsBot; }))
         store.flightEntryChasers = store.flightChasers;
     WaterOfFlight(botAI, bot, store);
+    LookRound(botAI, bot, store, nowMs, false);
     AwarenessRules::Spot const here{bot->GetPositionX(), bot->GetPositionY()};
     AwarenessRules::FlightEntriesOf(flight, store.flightEntryChasers, store.flightTrail, store.flightTrailStep,
                                     bot->GetMapId(), store.flight.takeMs, 0, store.flightPassing ? &here : nullptr,
@@ -845,6 +924,7 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     store->flightTrail = passes ? store->passAhead : store->trail;
     store->flightTrailStep =
         passes ? 0 : AwarenessRules::FlightTrailStep(store->flightTrail, 0, bot->GetPositionX(), bot->GetPositionY());
+    store->flightLook = AwarenessRules::FlightLook{};
     store->flightHomeYards = NearestHome(store->flightChasers, bot->GetPositionX(), bot->GetPositionY());
     store->flightPressed = 0;
     store->flightPressedAway = 0;
@@ -1013,6 +1093,13 @@ void OnFlightTick(PlayerbotAI* botAI)
         bool const still =
             held || bot->IsNonMeleeSpellCast(false, false, true) || (store->flightWater && Steering::TouchesWater(bot));
         now.onSpot = AwarenessRules::OnOneSpot(store->flightWatch, x, y, nowMs, still);
+        // BA1b: ground that ends the way it looked for lets it look once more before it ends the flight
+        if (noWay && now.fighting && !now.turns && LookRound(botAI, bot, *store, nowMs, true) &&
+            store->flightLook.kind != AwarenessRules::WayKind::None)
+        {
+            now.noGround = false;
+            changed = true;
+        }
     }
     AwarenessRules::FlightOutcome const outcome = AwarenessRules::FlightNext(now);
     if (outcome != AwarenessRules::FlightOutcome::On)
@@ -1033,10 +1120,11 @@ void OnFlightTick(PlayerbotAI* botAI)
     if (AwarenessRules::WatchStep(store->flightWatch, x, y, nowMs, held, advanced))
         EventLog::Emit(bot, EventLog::EventType::Retreat, "slow", getMSTimeDiff(store->flight.takeMs, nowMs) / 1000,
                        static_cast<int64>(std::lround(advanced * 10.0f)));
-    std::uint8_t const step = store->flightPassing
-                                  ? AwarenessRules::PassTrailStep(store->flightTrail, store->flightTrailStep,
-                                                                  store->takeX, store->takeY, x, y)
-                                  : AwarenessRules::FlightTrailStep(store->flightTrail, store->flightTrailStep, x, y);
+    std::uint8_t const step =
+        store->flightPassing
+            ? AwarenessRules::PassTrailStep(store->flightTrail, store->flightTrailStep, store->takeX, store->takeY, x,
+                                            y)
+            : AwarenessRules::WayStep(store->flightLook, store->flightTrail, store->flightTrailStep, x, y);
     // While a point of the route is left, the place behind the bot moves with it
     changed = changed || step != store->flightTrailStep || (store->flightPassing && step < store->flightTrail.count);
     store->flightTrailStep = step;

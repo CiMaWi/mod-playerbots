@@ -212,7 +212,7 @@ Result PersonLead(Player* bot, bool person, Refusal& why);
 // company keeps the person in follow reach, in another group a bridge goal to the person, never a master; an alt
 // takes the person as master. World thread
 Result PersonFollow(PlayerbotAI* ai, Player* person, Refusal& why);
-// Groups-4 GD.1: a call ("follow", "come to me") to a bot that waits in a dungeon ends the wait
+// Groups-4 GD.1: a call ("follow", "come to me") to a waiting bot ends the wait
 // (GoalApply::CallEndsStay); false: nothing changed, the call has its own rules. World thread or the bot's map thread
 bool CallWaiting(PlayerbotAI* ai, Player* person);
 // Groups-3 GC25: for a bot holding a "wait here", ends it when the strategy is gone or GC.24's end has come

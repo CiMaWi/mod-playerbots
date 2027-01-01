@@ -15,8 +15,10 @@
 #include <algorithm>
 #include <cstdio>
 #include <limits>
+#include <map>
 #include <optional>
 #include <random>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -29,6 +31,7 @@
 #include "QuestFieldExec.h"
 #include "TestConstraints.h"
 #include "WorldTravelRules.h"
+#include "creature-mark-replay.h"
 
 namespace
 {
@@ -832,6 +835,101 @@ void DangerMemory()
           "danger: a held plan's field order at a node with a danger entry is given; the route's rule decides");
 }
 
+// Awareness-8 BA12: a night's orders replayed through the book. An order whose node the memory shuts is not given; one
+// that is ends as it did: its node is not reached for travel's first pause, and the creatures shut its ways
+struct ReplayResult
+{
+    std::uint32_t given{0};
+    std::uint32_t afterMark{0};  // given at a node a creature shut an order at since the mark on it that still holds
+    std::uint32_t written{0};
+    std::uint32_t joined{0};
+    std::uint32_t evicted{0};
+    std::size_t nodes{0};  // the most nodes shut under one mark
+};
+
+// `asRecorded`: every order is given, as the night's book gave it; it fills the book as it was filled then
+ReplayResult ReplayOrders(std::span<ReplayedOrder const> orders, bool asRecorded = false)
+{
+    constexpr std::uint32_t START = 1000;
+    ReplayResult result;
+    BotGoals goals;
+    struct Mark
+    {
+        std::uint64_t untilMs{0};
+        std::vector<std::uint32_t> nodes;
+    };
+    std::map<std::uint32_t, Mark> marks;  // kept beside the book, without its bounds
+    std::map<std::uint32_t, std::vector<std::uint32_t>> row;
+    for (ReplayedOrder const& one : orders)
+    {
+        QuestOrder order;
+        order.node = one.node;
+        order.word = one.field ? QuestOrderWord::Field : QuestOrderWord::HandIn;
+        order.expected = {{one.quest, one.field ? std::uint8_t{0} : ORDER_HAND_IN, 1}};
+        std::uint32_t const begins = START + one.atMs;
+        if (!asRecorded && Remembered(RememberedNodes(goals, 10, begins, begins), order))
+            continue;
+        ++result.given;
+        for (auto const& [creature, mark] : marks)
+            if (one.field && begins < mark.untilMs &&
+                std::find(mark.nodes.begin(), mark.nodes.end(), one.node) != mark.nodes.end())
+                ++result.afterMark;
+        FailedAt at = FailedWhen(1, begins + one.ranMs);
+        at.level = 10;
+        at.wayBlocked = true;
+        at.endsMs = at.gameMs + FailureBook::FIRST_PAUSE_MS;
+        RememberOrder(goals, order, OrderFail::Unreached, StatusEnd::Outcome::Danger, "way_blocked", at);
+        std::vector<std::uint32_t> const quests =
+            one.field ? std::vector<std::uint32_t>{one.quest} : std::vector<std::uint32_t>{};
+        for (Marked const& marked : NoteShutBy(goals, quests, one.node, one.creatures, at))
+        {
+            ++(marked.joined ? result.joined : result.written);
+            if (!marked.joined)
+                marks[marked.creature] = {FailureBook::MarkOf(goals.failures, marked.creature, 10, at.gameMs)->untilMs,
+                                          {}};
+        }
+        if (one.field)
+            for (std::uint32_t const creature : one.creatures)
+            {
+                std::vector<std::uint32_t>& last = row[creature];
+                last.push_back(one.node);
+                auto const mark = marks.find(creature);
+                if (mark == marks.end() || at.gameMs >= mark->second.untilMs)
+                    continue;
+                std::vector<std::uint32_t>& nodes = mark->second.nodes;
+                nodes.insert(nodes.end(), last.end() - std::min<std::ptrdiff_t>(std::ssize(last), 3), last.end());
+                std::sort(nodes.begin(), nodes.end());
+                nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
+                result.nodes = std::max(result.nodes, nodes.size());
+                last.clear();
+            }
+        for (FailureBook::Ended const& ended : std::exchange(goals.cleared, {}))
+            if (ended.entry.cause == FailureBook::Cause::CreatureThere && std::string(ended.why) == "evicted")
+                ++result.evicted;
+    }
+    return result;
+}
+
+void CreatureReplays()
+{
+    for (auto const& [bot, orders] : {std::pair<char const*, std::span<ReplayedOrder const>>{"2694", REPLAY_2694},
+                                      std::pair<char const*, std::span<ReplayedOrder const>>{"1785", REPLAY_1785}})
+    {
+        ReplayResult const got = ReplayOrders(orders);
+        std::printf(
+            "replay of bot %s: %zu orders, %u given, %u at a node its mark had shut, %u marks, %u joins, "
+            "%u marks pushed out, at most %zu nodes a mark\n",
+            bot, orders.size(), got.given, got.afterMark, got.written, got.joined, got.evicted, got.nodes);
+        ReplayResult const full = ReplayOrders(orders, true);
+        std::printf("  as recorded: %u marks, %u joins, %u marks pushed out\n", full.written, full.joined,
+                    full.evicted);
+        std::string const name = std::string("creature replay: bot ") + bot;
+        Check(got.written && got.joined && !got.afterMark && got.given < orders.size(),
+              (name + " gets no order at a node its creature shut while the mark holds").c_str());
+        Check(!got.evicted && full.written && !full.evicted, (name + ": no live mark is pushed out").c_str());
+    }
+}
+
 // Groups-guilds WS16d-1 (WS.40): a danger entry's life on the bot. An order keeps the lowest fight left and the
 // strongest begun alone (NoteLeft, NoteTaken); WS16d-3: the judgement that lowers it writes the entry (NoteDanger,
 // before any end; an equal or stronger fight writes nothing), which reaches the memory (RememberedNodes); a held plan
@@ -914,8 +1012,8 @@ void DangerEntries()
     Check(olderPlan && newerPlan,
           "danger: a held plan older than the entry gives no order at its node; a newer one may");
 
-    // Awareness-7 AZ13: a held plan older than a creature's entry gives no field order of its quest, at any node: only
-    // the next plan knows which of them hold the creature
+    // Awareness-7 AZ13: a held plan older than a creature's mark gives no field order, at any node: only the next plan
+    // knows which of them hold the creature. BA12: a node that joins the mark later is just dry
     {
         constexpr std::uint32_t CREATURE = 5844;
         QuestOrder const other = OrderAt(9, 0, Word::Field, {{1, 1, 3}});
@@ -923,17 +1021,57 @@ void DangerEntries()
         BotGoals held;
         TakePlan(held, RouteOf({a, b, other, handIn}), 1000);
         std::vector<std::uint32_t> const quests{1};
-        std::vector<QuestCreature> const there{{1, CREATURE}};
-        bool const early = NoteKilledBy(held, quests, CREATURE, when(AT, 10)).empty();
-        bool const now = NoteKilledBy(held, quests, CREATURE, when(AT, 10)) == there;
+        bool const early = NoteKilledBy(held, quests, a.node, CREATURE, when(AT, 10)).empty();
+        bool const now =
+            NoteKilledBy(held, quests, a.node, CREATURE, when(AT, 10)) == std::vector<Marked>{{CREATURE, false}};
         NodeMemory const knows = RememberedNodes(held, 10, AT + 1, AT + 1);
         held.planMs = AT - 1;
         NodeMemory const older = HeldPlanMemory(held, knows);
         held.planMs = AT + 1;
-        Check(early && now && knows.creatures == there && Remembered(older, a) && Remembered(older, other) &&
-                  !Remembered(older, b) && !Remembered(older, handIn) && HeldPlanMemory(held, knows) == knows,
-              "creature: a held plan older than the entry gives no field order of its quest; its hand-in, another "
-              "quest's order and a newer plan stay");
+        Check(early && now && knows.creatures == std::vector<std::uint32_t>{CREATURE} &&
+                  knows.dry == std::vector<std::uint32_t>{a.node} && Remembered(older, a) && Remembered(older, other) &&
+                  Remembered(older, b) && !Remembered(older, handIn) && HeldPlanMemory(held, knows) == knows,
+              "creature: a held plan older than the mark gives no field order; its hand-in and a newer plan stay");
+        std::vector<std::uint32_t> const shutBy{CREATURE};
+        bool const joins =
+            NoteShutBy(held, quests, b.node, shutBy, when(AT + 9000, 10)) == std::vector<Marked>{{CREATURE, true}} &&
+            NoteShutBy(held, quests, b.node, shutBy, when(AT + 9000, 10)).empty();
+        NodeMemory const joined = HeldPlanMemory(held, RememberedNodes(held, 10, AT + 9001, AT + 9001));
+        std::uint64_t const endMs = held.failures.entries.front().untilMs;
+        Check(joins && Remembered(joined, a) && Remembered(joined, b) && !Remembered(joined, other) &&
+                  endMs == AT + BLOCK_MS,
+              "creature: one more order the creature shuts closes its node for the plan the bot holds, no other, and "
+              "the mark ends when it did (mutant: the end moves with each node)");
+        bool const died = NoteKilledBy(held, quests, other.node, CREATURE, when(AT + 9500, 10)) ==
+                          std::vector<Marked>{{CREATURE, true}};
+        Check(died, "creature: a death while the mark holds closes the order's node too");
+
+        // BA12: a group's order may hold a quest that only a mate still has. The planner reads the log around each
+        // death (Planner::NoteKilledBy); a quest that is not in it takes neither the count nor the mark along
+        BotGoals mate;
+        auto const settle = [&mate](std::uint64_t nowMs)
+        { FailureBook::ReadProgress(mate.failures, [](std::uint32_t) { return std::nullopt; }, nowMs); };
+        std::vector<std::uint32_t> counted;
+        for (ReplayedDeath const& death : REPLAY_2707)
+        {
+            settle(AT + death.atMs);
+            std::vector<std::uint32_t> const theirs{death.quest};
+            counted.push_back(static_cast<std::uint32_t>(
+                NoteKilledBy(mate, theirs, death.node, REPLAY_2707_CREATURE, when(AT + death.atMs, 10)).size()));
+            settle(AT + death.atMs);
+        }
+        std::uint64_t const after = AT + REPLAY_2707[1].atMs + 1;
+        NodeMemory const closed = RememberedNodes(mate, 10, after, after);
+        Check(counted == std::vector<std::uint32_t>{0, 1} &&
+                  closed.dry == std::vector<std::uint32_t>{REPLAY_2707[1].node} &&
+                  closed.creatures == std::vector<std::uint32_t>{REPLAY_2707_CREATURE},
+              "creature: two deaths at a mate's quest write the mark (mutant: the count goes with a quest not in the "
+              "log)");
+        NoteNodeSuccess(held, 777, {}, 10, AT + 9600);
+        bool const stays = held.cleared.empty() && RememberedNodes(held, 10, AT + 9600, AT + 9600).dry.size() == 3;
+        NoteNodeSuccess(held, b.node, {}, 10, AT + 9600);
+        Check(stays && RememberedNodes(held, 10, AT + 9600, AT + 9600) == NodeMemory{},
+              "creature: a credit at one of its nodes ends the mark, one elsewhere does not");
 
         // What an order's end counts as, and the entry's rows
         using Says = CreatureSays;
@@ -954,24 +1092,33 @@ void DangerEntries()
               "and an order taken away say nothing, any other end is over the row");
         BotGoals told;
         std::vector<std::uint32_t> const shut{CREATURE, CREATURE + 2};
-        std::vector<QuestCreature> const both{{1, CREATURE}, {1, CREATURE + 2}};
-        bool const twice = NoteShutBy(told, quests, shut, when(AT, 10)).empty() &&
-                           NoteShutBy(told, quests, shut, when(AT, 10)).empty();
-        bool const third = NoteShutBy(told, quests, shut, when(AT, 10)) == both && told.cleared.empty();
+        std::vector<Marked> const both{{CREATURE, false}, {CREATURE + 2, false}};
+        // Two quests at one node are one order; an order without field work counts for nothing
+        std::vector<std::uint32_t> const twoQuests{1, 2};
+        std::vector<std::uint32_t> const noQuest;
+        bool const twice = NoteShutBy(told, twoQuests, a.node, shut, when(AT, 10)).empty() &&
+                           NoteShutBy(told, noQuest, a.node, shut, when(AT, 10)).empty() &&
+                           NoteShutBy(told, noQuest, a.node, {}, when(AT, 10)).empty() &&
+                           NoteShutBy(told, quests, b.node, shut, when(AT, 10)).empty();
+        bool const third =
+            NoteShutBy(told, quests, other.node, shut, when(AT, 10)) == both && told.cleared.empty() &&
+            RememberedNodes(told, 10, AT, AT).dry == std::vector<std::uint32_t>{a.node, b.node, other.node};
         NoteEnded(told, 11, AT + 1);
-        Check(
-            twice && third && told.cleared.size() == 2 &&
-                told.cleared[0].entry.subject == FailureBook::CreatureSubject(1, CREATURE) &&
-                std::string(told.cleared[0].why) == "level",
-            "creature: the third refused order writes an entry for each creature in the way; its end waits for a row");
+        Check(twice && third && told.cleared.size() == 2 &&
+                  told.cleared[0].entry.subject == FailureBook::CreatureSubject(CREATURE) &&
+                  std::string(told.cleared[0].why) == "level",
+              "creature: the third refused order in a row, whatever the quests, marks each creature in the way and "
+              "closes the "
+              "three nodes; its end waits for a row (mutant: an order counts once for each of its quests)");
         BotGoals many;
-        NoteKilledBy(many, quests, CREATURE, when(AT, 10));
-        NoteKilledBy(many, quests, CREATURE, when(AT, 10));
-        for (std::uint32_t i = 1; i <= FailureBook::MAX_ENTRIES; ++i)
+        NoteKilledBy(many, quests, a.node, CREATURE, when(AT, 10));
+        NoteKilledBy(many, quests, a.node, CREATURE, when(AT, 10));
+        for (std::uint32_t i = 1; i <= FailureBook::MAX_ENTRIES + 1; ++i)
             NoteDanger(many, a, {1000 + i, 2000, 10}, when(AT + i, 10));
         Check(many.cleared.size() == 1 && std::string(many.cleared[0].why) == "evicted" &&
-                  FailureBook::CreatureOf(many.cleared[0].entry.subject) == CREATURE,
-              "creature: an entry pushed out of the book is named for its row");
+                  many.cleared[0].entry.subject.id == 1001 &&
+                  RememberedNodes(many, 10, AT + 1, AT + 1).creatures == std::vector<std::uint32_t>{CREATURE},
+              "creature: an entry pushed out of the book is named for its row, and it is not the mark");
     }
 
     auto const wins = [&goals](DangerNode const& fight) { return NoteNodeSuccess(goals, fight.node, fight, 10, AT); };
@@ -5789,6 +5936,7 @@ int main()
     SeenEmpty();
     DangerMemory();
     DangerEntries();
+    CreatureReplays();
     DangerSpanLapse();
     DangerPredicate();
     HealFirst();
@@ -6902,10 +7050,9 @@ int main()
               "groups-4 GD2a: the party's way out ends every wait");
         Check(!StayOver(false, false, 0xFFFFFF00u, 0x100u), "the wait's age survives the clock's wrap");
 
-        Check(CallEndsStay(true, true, true), "groups-4 GD.1: in a dungeon the call of its party's person frees it");
-        Check(!CallEndsStay(false, true, true), "a bot that does not wait keeps the call's own rules");
-        Check(!CallEndsStay(true, false, true), "nobody else's call frees it: a stranger's, or one from another map");
-        Check(!CallEndsStay(true, true, false), "in the open world the call is a trip, by the trip's rules");
+        Check(CallEndsStay(true, true), "groups-4 GD.1, DN24c: the call of its party's person frees it, wherever said");
+        Check(!CallEndsStay(false, true), "a bot that does not wait keeps the call's own rules");
+        Check(!CallEndsStay(true, false), "nobody else's call frees it: a stranger's, or one from another map");
 
         // The published view: OnIdle publishes a stale one, also for a bot that then waits for its plan
         BotGoals viewed;

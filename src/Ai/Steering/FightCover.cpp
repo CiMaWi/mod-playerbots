@@ -567,7 +567,7 @@ bool Over(Player* bot, Query const& query, float walk, bool healers, std::uint32
            FightCoverRules::Apart(query.from, PointOf(bot)) >= FightCoverRules::FLOOR_MOVED_YARDS;
 }
 
-void Begin(Player* bot, Query& query, std::span<std::uint64_t const> enemies, float walk, bool healers,
+void Begin(Player* bot, Query& query, std::span<std::uint64_t const> enemies, float walk, bool healers, bool slices,
            std::uint32_t nowMs)
 {
     PerfMonitorScope const scope(RowOf("steering cover"));
@@ -579,6 +579,7 @@ void Begin(Player* bot, Query& query, std::span<std::uint64_t const> enemies, fl
     query.from = PointOf(bot);
     query.walk = walk;
     query.healers = healers;
+    query.slices = slices;
     // A larger floor comes in parts, a call each. A bot that asks on keeps it, and the parts it has of the next one
     if (getMSTimeDiff(query.askedMs, nowMs) > QUERY_FORGOTTEN_MS)
     {
@@ -630,7 +631,7 @@ Answer Ask(Player* bot, Query& query, HiddenRules::Memory const* memory, std::sp
         {
             FightCoverRules::WalkFrom(floor, CellOf(bot), shut, query.search.walks, most);
             FightCoverRules::Begin(sweep, floor, query.search.walks, query.enemies[i], PointOf(enemy),
-                                   enemy->GetPositionZ());
+                                   enemy->GetPositionZ(), query.slices);
             query.begun = i + 1;
         }
         Asks const asks{{bot}, floor, enemy, nullptr, nullptr, {}, rays};
