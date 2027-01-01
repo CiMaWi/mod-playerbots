@@ -197,8 +197,8 @@ bool OrderNearMove(PlayerbotAI& botAI, MotionMaster& mm, Player& bot, NearMoveRu
 
 // Orders the bot to a point over the ground: the way at hand is walked when it leads there (pathing-cost PC4), its
 // corners rounded (awareness AV9c) and its stretches with it; else the point generator searches its own
-void OrderGroundPoint(PlayerbotAI& botAI, MotionMaster& mm, Player& bot, float x, float y, float z,
-                      ForcedMovement forced, PathGenerator const* way)
+void OrderGroundPoint(MotionMaster& mm, Player& bot, float x, float y, float z, ForcedMovement forced,
+                      PathGenerator const* way)
 {
     // A dive ends where the water boxes do, or afloat: up to some yards beside its point. A search of the point
     // generator's own would end there too, and would not know the limit this one was asked with
@@ -208,7 +208,6 @@ void OrderGroundPoint(PlayerbotAI& botAI, MotionMaster& mm, Player& bot, float x
         Acore::PathStretches::Stretches stretches = way->GetStretches();
         Movement::PointsArray const rounded = Steering::RoundedWay(&bot, way->GetPath(), stretches);
         mm.MoveCornerWay(0, rounded, stretches, forced);
-        BotMotion::NoteWay(botAI, bot, rounded);
     }
     else
         mm.MovePoint(0, x, y, z, forced, 0.0f, 0.0f, true, false);
@@ -1805,7 +1804,7 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
     else if (generatePath && unit == bot)
     {
         if (!OrderNearMove(*botAI, *mm, *bot, {x, y, z}, way, held))
-            OrderGroundPoint(*botAI, *mm, *bot, x, y, z, FORCED_MOVEMENT_NONE, way);
+            OrderGroundPoint(*mm, *bot, x, y, z, FORCED_MOVEMENT_NONE, way);
     }
     else if (airLine && unit == bot)
         CheckMountStateAction::OrderAirLine(bot, x, y, z);
