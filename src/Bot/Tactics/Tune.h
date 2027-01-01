@@ -37,6 +37,8 @@
 //  hold.off: 1 and a bot that fights from a distance holds off an enemy player at hand (HoldOffAction.h) in every
 //    match, 0 never; without it only in arenas where nobody is known to heal, and beside a healer a healer or ranged
 //    damage dealer slows or roots the attacker at hand ("hold off slow"); counter: the fight_answer rows `slow`
+//  slow.mate: 1 and in arenas a damage dealer, melee or ranged, also slows or roots the attacker at hand of its healer
+//    or a ranged mate, 0 never; never with hold.off 0; counter: the fight_answer rows `peel`
 //  cover: 0 and a healer has no place near cover, nor any bot one behind it: the arm without the arena's base tactics
 //    stand, keepoff, far28 and hide, also where the side's tactic set names them; no counter of its own: `.playerbots
 //    tactics stats` counts both sides together
@@ -75,6 +77,7 @@
     X(FreeAway, "free.away", Tune::ON_OFF, 0.0f, 1.0f)                          \
     X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(HoldReady, "hold.ready", Tune::ON_OFF, 0.0f, 1.0f)                        \
+    X(SlowMate, "slow.mate", Tune::ON_OFF, 0.0f, 1.0f)                          \
     X(ChaseLag, "chase.lag", "ms", 0.0f, 1000.0f)                               \
     X(Judge, "judge", "times", 0.0f, 4.0f)                                      \
     X(JudgeBig, "judge.big", "times", 0.0f, 4.0f)                               \

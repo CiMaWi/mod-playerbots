@@ -118,6 +118,21 @@ void Slows()
     Check(!SlowDue({.sincePressMs = 500}) && SlowDue({.sincePressMs = SLOW_GUARD_MS}), "a while between two presses");
     Check(!SlowDue({.patientPct = 20.0f}), "not while a heal is urgent");
     Check(!SlowDue({.targetPct = 10.0f}), "not while the target is about to die");
+    // pvp-2 VZ6: whose attacker, in this order
+    Check(SlowRank(false, true, {.self = true}) == 0 && SlowRank(true, true, {.self = true}) == 0,
+          "a ranged bot its own first, healer or not");
+    Check(SlowRank(false, false, {.self = true}) == NONE, "a melee dealer not for itself");
+    Check(SlowRank(false, false, {.heals = true, .ranged = true}) == 1, "a melee dealer for its healer");
+    Check(SlowRank(false, true, {.heals = true}) == 1, "a ranged dealer for its healer");
+    Check(SlowRank(false, false, {.ranged = true}) == 2, "a ranged mate after the healer");
+    Check(SlowRank(false, true, {}) == NONE, "no melee mate");
+    Check(
+        SlowRank(true, true, {.heals = true, .ranged = true}) == NONE && SlowRank(true, true, {.ranged = true}) == NONE,
+        "a healer for itself only");
+    Foe atMate = At(Pursuer::Contact, 3.0f);
+    atMate.onMate = true;
+    Check(Best(11, atMate, 0, true) == NONE, "a root that takes who strikes the bot helps no mate");
+    Check(Name(Best(1, atMate, 0, true)) == "piercing howl", "a tool around the bot counts with him in it");
     Check(Best(5, At(Pursuer::Contact, 3.0f), 0, true) == NONE, "only fears ready: nothing");
     Check(Name(Best(9, At(Pursuer::Contact, 3.0f), 0, true)) == "curse of exhaustion", "no fear, the curse");
     Check(Name(Best(1, At(Pursuer::Contact, 3.0f), 0, true)) == "piercing howl", "no stun, the howl");

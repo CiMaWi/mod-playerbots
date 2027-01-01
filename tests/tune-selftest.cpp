@@ -120,6 +120,12 @@ void Sides()
               Tune::Value(&sideB, Tune::Key::ChaseLag, 300u) == 100u,
           "sides: each reads its own values, a key it does not have gives the default");
 
+    sideA.testTune = std::make_shared<Tune::TuneSet const>();
+    Check(Tune::Parse("slow.mate:0", second, error), "switch: slow.mate");
+    sideB.testTune = std::make_shared<Tune::TuneSet const>(second);
+    Check(Tune::Value(&sideA, Tune::Key::SlowMate, true) && !Tune::Value(&sideB, Tune::Key::SlowMate, true),
+          "sides: slow.mate off on one side only");
+
     constexpr Tune::KeyInfo MANY[Tune::CAPACITY] = {};
     static_assert(std::size(MANY) == 64);
     Tune::TuneSet high;

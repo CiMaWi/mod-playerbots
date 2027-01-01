@@ -33,8 +33,9 @@ public:
     bool Execute(Event event) override;
 };
 
-// pvp-2 VZ5: in an arena beside a healer, an enemy player who fights at hand is on a healer or a ranged damage dealer
-// with no slow on him, or one about to end, while nothing urgent waits (HinderRules::SlowDue). Tune.h, hold.off
+// pvp-2 VZ5, VZ6: in an arena beside a healer, an enemy player who fights at hand is on a ranged bot, or on the healer
+// or a ranged mate of a damage dealer (HinderRules::SlowRank), with no slow on him, or one about to end, while nothing
+// urgent waits (HinderRules::SlowDue). Tune.h, hold.off and slow.mate
 class AttackerUnslowedTrigger : public Trigger
 {
 public:

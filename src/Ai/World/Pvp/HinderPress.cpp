@@ -27,6 +27,7 @@ Press PressAt(PlayerbotAI* botAI, Player* foe, bool press, bool waitsForTurn, Hi
         foe->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE)};
     if (slowsOnly)  // an immunity is a buff anyone sees; a tool around the bot is not checked against him
     {
+        seen.onMate = foe->GetTarget() != bot->GetGUID();
         seen.proofSnare = foe->HasAuraTypeWithMiscvalue(SPELL_AURA_MECHANIC_IMMUNITY, MECHANIC_SNARE);
         seen.proofRoot = foe->HasAuraTypeWithMiscvalue(SPELL_AURA_MECHANIC_IMMUNITY, MECHANIC_ROOT);
     }

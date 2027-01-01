@@ -39,11 +39,12 @@ struct Tool
     std::uint8_t playerClass;  // the engine's class id
     char const* spell;
     Hold hold;
-    float yards;          // its reach
-    float fromYards;      // nearer than this it cannot be used
-    bool around;          // around the bot: it needs no target and no facing
-    bool byPet = false;   // the pet delivers it to whom it attacks: only while that is the enemy
-    bool knocks = false;  // throws him back as well
+    float yards;            // its reach
+    float fromYards;        // nearer than this it cannot be used
+    bool around;            // around the bot: it needs no target and no facing
+    bool byPet = false;     // the pet delivers it to whom it attacks: only while that is the enemy
+    bool knocks = false;    // throws him back as well
+    bool onStrike = false;  // takes only who strikes the bot
 };
 
 // Instant tools only (Hinder::PressAt leaves out who lacks the talent for it). Their reach is that of the
@@ -80,7 +81,7 @@ constexpr std::array TOOLS{
     Tool{9, "howl of terror", Hold::Fear, 8.0f, 0.0f, true},
     Tool{11, "bash", Hold::Stun, 5.0f, 0.0f, false},
     Tool{11, "typhoon", Hold::Snare, 20.0f, 0.0f, false, false, true},
-    Tool{11, "nature's grasp", Hold::Root, 5.0f, 0.0f, true},
+    Tool{11, "nature's grasp", Hold::Root, 5.0f, 0.0f, true, false, false, true},
 };
 static_assert(TOOLS.size() <= 32);  // the bits of `tried`
 
@@ -146,6 +147,7 @@ struct Foe
     bool ailing;              // damage over time runs on him: it would end a daze at once
     bool proofSnare = false;  // nothing slows him now
     bool proofRoot = false;
+    bool onMate = false;  // he is on a mate of the bot, not on the bot
 };
 
 // The way a player of that class hurts, as anyone can see it: a druid by its form, a shaman or a paladin by whether it
@@ -184,7 +186,8 @@ constexpr int Best(std::uint8_t playerClass, Foe const& foe, std::uint32_t tried
         if (tool.playerClass != playerClass || (tried & (1u << i)) || foe.yards > tool.yards ||
             foe.yards < tool.fromYards || (foe.slowed && tool.hold == Hold::Snare) ||
             (foe.ailing && tool.hold == Hold::Daze) || (slowsOnly && !Slows(tool)) ||
-            (foe.proofSnare && tool.hold == Hold::Snare) || (foe.proofRoot && tool.hold == Hold::Root))
+            (foe.proofSnare && tool.hold == Hold::Snare) || (foe.proofRoot && tool.hold == Hold::Root) ||
+            (foe.onMate && tool.onStrike))
             continue;
         int const help = Help(tool.hold, foe.pursuer);
         if (help != NO_HELP && (best == NONE || help > Help(TOOLS[best].hold, foe.pursuer)))
@@ -231,6 +234,27 @@ constexpr bool SlowDue(SlowFacts const& f)
 {
     return f.heldMs < SLOW_ENDS_MS && f.sincePressMs >= SLOW_GUARD_MS && f.patientPct >= URGENT_PCT &&
            f.targetPct >= NEAR_DEAD_PCT;
+}
+
+// pvp-2 VZ6: whose attacker at hand the slow is for. A bot that fights from a distance takes its own first, healer or
+// not; a damage dealer, melee or ranged, then the one on its healer, then the one on a ranged mate
+struct Victim
+{
+    bool self = false;
+    bool heals = false;
+    bool ranged = false;
+};
+
+// The place of that victim in the order, the lowest first; NONE: not the bot's to answer
+constexpr int SlowRank(bool botHeals, bool botRanged, Victim const& victim)
+{
+    if (victim.self)
+        return botRanged ? 0 : NONE;
+    if (botHeals)
+        return NONE;
+    if (victim.heals)
+        return 1;
+    return victim.ranged ? 2 : NONE;
 }
 
 // The world log's word of a hold (literals: the log keeps the pointer)
