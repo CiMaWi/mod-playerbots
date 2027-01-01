@@ -140,6 +140,8 @@ enum class Mutant : std::uint8_t
     StandUnwatched,     // AZ20b: a bot that only stands has no watch
     StandLooksOnOrder,  // ... it is looked at while it stands with its walk's order
     StandHoldsOrder,    // SteeringSourceRules.h: the stay of a bot that stood refuses its walk
+    PostedLeads,        // LI27e: a bot posted in a dungeon is led off as one that only stands
+    PostedNewOnly,      // ... and a creature it knows wakes it no more when it comes near
     StandLeavesAny,     // ThreatWalkRules.h: any creature that comes moves it (threat-walk's selftest)
     StandLeavesStill,   // ... also one that stood there before (threat-walk's selftest)
     StandEndsAtEdge,    // ... the stay ends at the edge of the creature's reach (threat-walk's selftest)
@@ -3467,6 +3469,7 @@ struct WatchIn
     bool resting = false;   // its recovery runs (AwarenessRules::Recovery: begun, not ended)
     bool sick = false;      // recovering only by its sickness (AS.57)
     bool guarded = false;   // AZ20b: the watch may lead it off when it stands: nobody else has a say in where it is
+    bool posted = false;    // LI27e: it stands in a dungeon, where the run has the say: the watch only wakes it
 };
 
 inline bool Watches(WatchIn const& in)
@@ -3481,7 +3484,7 @@ inline bool Watches(WatchIn const& in)
     if (mutant == Mutant::StandUnwatched)
         return in.resting || in.ordered || (!in.inFight && (in.moves || in.sick));
 #endif
-    return in.resting || in.ordered || (!in.inFight && (in.moves || in.sick || in.guarded));
+    return in.resting || in.ordered || (!in.inFight && (in.moves || in.sick || in.guarded || in.posted));
 }
 
 // AZ20b: the bot only stands: no walk, no fight, no recovery, and the watch may lead it off
@@ -3491,7 +3494,18 @@ inline bool Stands(WatchIn const& in)
 #ifdef STEERING_RULES_MUTANTS
     ordered = ordered && mutant != Mutant::StandLooksOnOrder;
 #endif
-    return Watches(in) && in.guarded && !in.moves && !ordered && !in.inFight && !in.resting && !in.sick;
+    bool led = in.guarded;
+#ifdef STEERING_RULES_MUTANTS
+    led = led || (in.posted && mutant == Mutant::PostedLeads);
+#endif
+    return Watches(in) && led && !in.moves && !ordered && !in.inFight && !in.resting && !in.sick;
+}
+
+// LI27e: the bot only stands in a dungeon: looked at as one that only stands, and woken, never led off
+inline bool Posted(WatchIn const& in)
+{
+    return Watches(in) && in.posted && !in.guarded && !in.moves && !in.ordered && !in.inFight && !in.resting &&
+           !in.sick;
 }
 
 // Whether the armed watch looks at its step: not while the bot only stands with its walk's order. A look there would
@@ -3792,6 +3806,45 @@ inline bool AnyNew(AttentionList const& before, AttentionList const& now)
             return true;
     }
     return false;
+}
+
+// LI27e: what wakes a bot that is posted in a dungeon: a creature with attention now that had none (it came within
+// ATTENTION_YARDS), or the first one whose reach comes over the bot (RecoveryNear), which may have stood in sight all
+// along. `unit`: the nearest of those that wake it, an index into the picture
+struct PostNotice
+{
+    bool wakes = false;
+    bool reached = false;  // a creature's reach is over the bot now: the next question's `nearBefore`
+    std::size_t unit = 0;
+};
+
+inline PostNotice NoticeAtPost(Watcher const& bot, Unit const* units, std::size_t unitCount,
+                               AttentionList const& before, bool nearBefore)
+{
+    PostNotice notice;
+    notice.reached = AnyRecoveryNear(bot, units, unitCount);
+    bool comesNear = notice.reached && !nearBefore;
+#ifdef STEERING_RULES_MUTANTS
+    comesNear = comesNear && mutant != Mutant::PostedNewOnly;
+#endif
+    float best = 0.0f;
+    for (std::size_t u = 0; u < unitCount && u < UNITS_MAX; ++u)
+    {
+        if (!HasAttention(bot, units[u]))
+            continue;
+        bool const known = std::find(before.id.begin(), before.id.begin() + before.count, units[u].id) !=
+                           before.id.begin() + before.count;
+        if (known && !(comesNear && RecoveryNear(bot, units[u])))
+            continue;
+        Point const from = Sub(KeepOutAnchor(units[u]), Point{bot.x, bot.y});
+        float const distance = Dot(from, from);
+        if (notice.wakes && distance >= best)
+            continue;
+        notice.wakes = true;
+        notice.unit = u;
+        best = distance;
+    }
+    return notice;
 }
 
 // What the walk's rule (WalkChoiceRules.h) and its caller ask of a way and of a creature with the bot's attention

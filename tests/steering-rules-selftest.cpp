@@ -3187,9 +3187,10 @@ void CaseWatchQuiet()
                       "a walk does not end the stay of a bot that stood, or another order or stay is let go");
             }
     Check(20, !Steering::EndsStandStay(List{}, true, Raw::Order), "a stay ends that does not hold");
-    for (int bits = 0; bits < 512; ++bits)
+    for (int bits = 0; bits < 1024; ++bits)
     {
         WatchIn in;
+        in.posted = (bits & 512) != 0;
         in.moves = (bits & 1) != 0;
         in.inFight = (bits & 2) != 0;
         in.ghost = (bits & 4) != 0;
@@ -3205,14 +3206,16 @@ void CaseWatchQuiet()
         // AV4e: the order keeps the watch armed through a fight too, where only a recovery's watch looks
         // AZ20b: and one that only stands, where nobody else has a say: its look is not the walk's
         bool const expected =
-            afoot && (in.resting || in.ordered || (!in.inFight && (in.moves || in.sick || in.guarded)));
-        bool const stands = bits == 256;
+            afoot && (in.resting || in.ordered || (!in.inFight && (in.moves || in.sick || in.guarded || in.posted)));
+        bool const stands = bits == 256 || bits == 768;
         Check(20, Stands(in) == stands, "another bot than one that only stands is looked at as one, or that is not");
+        // LI27e: one that only stands in a dungeon is looked at too, and never counts as one the watch may lead off
+        Check(20, Posted(in) == (bits == 512), "another bot than one that only stands in a dungeon is posted");
         Check(20, Watches(in) == expected,
               "the watch arms other than on a move outside a fight or for a recovering bot, alive, afoot");
         Check(20, Looks(in) == (afoot && (in.resting || stands || (!in.inFight && (in.moves || in.sick)))),
               "the watch looks while its bot only stands on its walk, or in a fight");
-        if ((bits & 480) == 0)
+        if ((bits & 992) == 0)
             Check(20, Watches(in) == (bits == 1), "the watch arms other than on a move outside a fight, alive, afoot");
     }
 }
@@ -3250,6 +3253,37 @@ void CaseRecoverNear()
     Check(33, !RecoveryNear(bot, units[5]), "recover-near: a friend beside the bot is near");
     Check(33, AnyRecoveryNear(bot, units.data(), units.size()) && !AnyRecoveryNear(bot, units.data(), 1),
           "recover-near: the picture's answer is not any creature's");
+}
+
+// LI27e: the bot stands in a dungeon. A creature that comes within 30 yd wakes it once; one it knows wakes it again
+// when its reach comes over the bot, and not at each look after that; a friend, and one out of both, never
+void CasePostNotice()
+{
+    currentCase = "post-notice";
+    Watcher bot;
+    std::array<Unit, 3> units{WatchUnit(1, {40.0f, 0.0f}, 10.0f), WatchUnit(2, {0.0f, 25.0f}, 10.0f),
+                              WatchUnit(3, {3.0f, 0.0f}, 10.0f)};
+    units[2].side = Side::Ally;
+    AttentionList known;
+    bool reached = false;
+    auto const look = [&]()
+    {
+        PostNotice const notice = NoticeAtPost(bot, units.data(), units.size(), known, reached);
+        known = Attend(bot, units.data(), units.size());
+        reached = notice.reached;
+        return notice;
+    };
+    PostNotice notice = look();
+    Check(21, notice.wakes && notice.unit == 1 && !notice.reached, "post-notice: a creature 25 yd off is not noticed");
+    Check(21, !look().wakes, "post-notice: a creature that stands there wakes the bot again");
+    units[0].x = 28.0f;
+    notice = look();
+    Check(21, notice.wakes && notice.unit == 0, "post-notice: a second creature that comes is not noticed");
+    units[1].y = 11.0f;
+    notice = look();
+    Check(21, notice.wakes && notice.unit == 1 && notice.reached,
+          "post-notice: a known creature that comes near wakes nobody");
+    Check(21, !look().wakes, "post-notice: a creature that stays near wakes the bot at each look");
 }
 
 // Invariant 21: a long reach the bot rides into within the second, beyond 30 yd; a creature within 30 yd to the side;
@@ -4039,6 +4073,7 @@ void HandMade()
     CaseWatchReach();
     CaseWatchFriend();
     CaseRecoverNear();
+    CasePostNotice();
     CaseWalkOff();
     CaseWalkTarget();
     CaseWalkSource();
@@ -7240,7 +7275,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 113> MUTANTS{{
+constexpr std::array<MutantRow, 115> MUTANTS{{
     {Mutant::ShoreIgnored, "lets a chaser follow past its shore", 75},
     {Mutant::ShoreStopsSwimmer, "stops one that can follow at the shore", 75},
     {Mutant::ShoreReachKept, "keeps the whole reach of one that cannot come", 75},
@@ -7270,6 +7305,8 @@ constexpr std::array<MutantRow, 113> MUTANTS{{
     {Mutant::WatchLooksInFight, "looks in a fight", 20},
     {Mutant::StandUnwatched, "watches no bot that only stands", 20},
     {Mutant::StandLooksOnOrder, "takes a bot with its walk's order as one that only stands", 20},
+    {Mutant::PostedLeads, "leads off a bot that stands in a dungeon", 20},
+    {Mutant::PostedNewOnly, "wakes no posted bot for a known creature that comes near", 21},
     {Mutant::StandHoldsOrder, "keeps a bot that stood from its walk", 20},
     {Mutant::AttentionNearOnly, "gives attention within 30 yd only", 21},
     {Mutant::AttentionStill, "takes the creatures as standing", 21},
