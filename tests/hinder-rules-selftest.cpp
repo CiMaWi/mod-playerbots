@@ -107,6 +107,39 @@ void Closers()
           "a shaman's slow within its reach");
     Check(Closes(8, 3.0f, false, true) == "none", "a class without a row has none");
 }
+// pvp-2 VZ5: the row beside a healer
+void Slows()
+{
+    Check(SlowDue({}), "a free attacker is slowed");
+    Check(!SlowDue({.heldMs = 5000}), "one slowed for 5 s is left");
+    Check(SlowDue({.heldMs = 1000}), "a slow about to end is renewed");
+    Check(!SlowDue({.heldMs = ~0u}), "one rooted for good is left");
+    Check(!SlowDue({.heldMs = 2000}), "a totem's pulse, renewed while he stands in it, asks for no second totem");
+    Check(!SlowDue({.sincePressMs = 500}) && SlowDue({.sincePressMs = SLOW_GUARD_MS}), "a while between two presses");
+    Check(!SlowDue({.patientPct = 20.0f}), "not while a heal is urgent");
+    Check(!SlowDue({.targetPct = 10.0f}), "not while the target is about to die");
+    Check(Best(5, At(Pursuer::Contact, 3.0f), 0, true) == NONE, "only fears ready: nothing");
+    Check(Name(Best(9, At(Pursuer::Contact, 3.0f), 0, true)) == "curse of exhaustion", "no fear, the curse");
+    Check(Name(Best(1, At(Pursuer::Contact, 3.0f), 0, true)) == "piercing howl", "no stun, the howl");
+    Check(Name(Best(8, At(Pursuer::Contact, 3.0f), 0, true)) == "frost nova", "a root goes first");
+    int const nova = Best(8, At(Pursuer::Contact, 3.0f), 0, true);
+    int const cone = Best(8, At(Pursuer::Contact, 3.0f), 1u << nova, true);
+    Check(Name(cone) == "cone of cold", "then a slow, no daze");
+    int const slow = Best(8, At(Pursuer::Contact, 3.0f), 1u << nova | 1u << cone, true);
+    Check(
+        Name(slow) == "slow" && Best(8, At(Pursuer::Contact, 3.0f), 1u << nova | 1u << cone | 1u << slow, true) == NONE,
+        "nothing that throws him back");
+    Check(Best(11, At(Pursuer::Contact, 3.0f), 1u << Best(11, At(Pursuer::Contact, 3.0f), 0, true), true) == NONE,
+          "a druid's root only: no stun, no typhoon");
+    Foe proof = At(Pursuer::Contact, 3.0f);
+    proof.proofSnare = true;
+    Check(Best(7, proof, 0, true) == NONE, "none on who cannot be slowed");
+    Check(Name(Best(8, proof, 0, true)) == "frost nova", "but he can be rooted");
+    proof.proofRoot = true;
+    Check(Best(8, proof, 0, true) == NONE, "or neither");
+    Check(Name(Best(8, At(Pursuer::Contact, 3.0f), 1u << nova)) == "dragon's breath" && Asks(5000, 1, AGAIN_MS, 3.0f),
+          "the old answers are unchanged");
+}
 }  // namespace
 
 int main()
@@ -115,6 +148,7 @@ int main()
     Pursuers();
     Moments();
     Closers();
+    Slows();
     std::printf("hinder-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

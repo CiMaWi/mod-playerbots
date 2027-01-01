@@ -33,4 +33,23 @@ public:
     bool Execute(Event event) override;
 };
 
+// pvp-2 VZ5: in an arena beside a healer, an enemy player who fights at hand is on a healer or a ranged damage dealer
+// with no slow on him, or one about to end, while nothing urgent waits (HinderRules::SlowDue). Tune.h, hold.off
+class AttackerUnslowedTrigger : public Trigger
+{
+public:
+    AttackerUnslowedTrigger(PlayerbotAI* botAI) : Trigger(botAI, "attacker unslowed") {}
+
+    bool IsActive() override;
+};
+
+// A slow or a root at him, nothing else (no fear, stun, daze or knock back: those are the control choice's)
+class HoldOffSlowAction : public Action
+{
+public:
+    HoldOffSlowAction(PlayerbotAI* botAI) : Action(botAI, "hold off slow") {}
+
+    bool Execute(Event event) override;
+};
+
 #endif

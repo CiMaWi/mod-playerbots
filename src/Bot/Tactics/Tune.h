@@ -35,7 +35,8 @@
 //    for the bench's opponents
 //  target.keep: how much better another enemy must be before a bot leaves the one it fights; for the same
 //  hold.off: 1 and a bot that fights from a distance holds off an enemy player at hand (HoldOffAction.h) in every
-//    match, 0 never; without it only in arenas where nobody is known to heal
+//    match, 0 never; without it only in arenas where nobody is known to heal, and beside a healer a healer or ranged
+//    damage dealer slows or roots the attacker at hand ("hold off slow"); counter: the fight_answer rows `slow`
 //  cover: 0 and a healer has no place near cover, nor any bot one behind it: the arm without the arena's base tactics
 //    stand, keepoff, far28 and hide, also where the side's tactic set names them; no counter of its own: `.playerbots
 //    tactics stats` counts both sides together

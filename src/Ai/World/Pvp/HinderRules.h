@@ -39,10 +39,11 @@ struct Tool
     std::uint8_t playerClass;  // the engine's class id
     char const* spell;
     Hold hold;
-    float yards;         // its reach
-    float fromYards;     // nearer than this it cannot be used
-    bool around;         // around the bot: it needs no target and no facing
-    bool byPet = false;  // the pet delivers it to whom it attacks: only while that is the enemy
+    float yards;          // its reach
+    float fromYards;      // nearer than this it cannot be used
+    bool around;          // around the bot: it needs no target and no facing
+    bool byPet = false;   // the pet delivers it to whom it attacks: only while that is the enemy
+    bool knocks = false;  // throws him back as well
 };
 
 // Instant tools only (Hinder::PressAt leaves out who lacks the talent for it). Their reach is that of the
@@ -72,13 +73,13 @@ constexpr std::array TOOLS{
     Tool{8, "cone of cold", Hold::Snare, 8.0f, 0.0f, false},
     Tool{8, "slow", Hold::Snare, 30.0f, 0.0f, false},
     Tool{8, "dragon's breath", Hold::Daze, 8.0f, 0.0f, false},
-    Tool{8, "blast wave", Hold::Snare, 8.0f, 0.0f, true},
+    Tool{8, "blast wave", Hold::Snare, 8.0f, 0.0f, true, false, true},
     Tool{9, "death coil", Hold::Fear, 30.0f, 0.0f, false},
     Tool{9, "shadowfury", Hold::Stun, 30.0f, 0.0f, false},
     Tool{9, "curse of exhaustion", Hold::Snare, 30.0f, 0.0f, false},
     Tool{9, "howl of terror", Hold::Fear, 8.0f, 0.0f, true},
     Tool{11, "bash", Hold::Stun, 5.0f, 0.0f, false},
-    Tool{11, "typhoon", Hold::Snare, 20.0f, 0.0f, false},
+    Tool{11, "typhoon", Hold::Snare, 20.0f, 0.0f, false, false, true},
     Tool{11, "nature's grasp", Hold::Root, 5.0f, 0.0f, true},
 };
 static_assert(TOOLS.size() <= 32);  // the bits of `tried`
@@ -141,8 +142,10 @@ struct Foe
 {
     Pursuer pursuer;
     float yards;
-    bool slowed;  // a further snare gains nothing
-    bool ailing;  // damage over time runs on him: it would end a daze at once
+    bool slowed;              // a further snare gains nothing
+    bool ailing;              // damage over time runs on him: it would end a daze at once
+    bool proofSnare = false;  // nothing slows him now
+    bool proofRoot = false;
 };
 
 // The way a player of that class hurts, as anyone can see it: a druid by its form, a shaman or a paladin by whether it
@@ -167,9 +170,12 @@ constexpr Pursuer PursuerOf(std::uint8_t playerClass, bool fightsInForm, bool ca
     }
 }
 
+// Slows or roots where he stands
+constexpr bool Slows(Tool const& tool) { return (tool.hold == Hold::Snare || tool.hold == Hold::Root) && !tool.knocks; }
+
 // The best tool of the class against that pursuer that is not in `tried` (the bits of the ones that were not ready), or
-// NONE
-constexpr int Best(std::uint8_t playerClass, Foe const& foe, std::uint32_t tried)
+// NONE. `slowsOnly`: of the tools only those that slow or root where he stands
+constexpr int Best(std::uint8_t playerClass, Foe const& foe, std::uint32_t tried, bool slowsOnly = false)
 {
     int best = NONE;
     for (std::size_t i = 0; i < TOOLS.size(); ++i)
@@ -177,7 +183,8 @@ constexpr int Best(std::uint8_t playerClass, Foe const& foe, std::uint32_t tried
         Tool const& tool = TOOLS[i];
         if (tool.playerClass != playerClass || (tried & (1u << i)) || foe.yards > tool.yards ||
             foe.yards < tool.fromYards || (foe.slowed && tool.hold == Hold::Snare) ||
-            (foe.ailing && tool.hold == Hold::Daze))
+            (foe.ailing && tool.hold == Hold::Daze) || (slowsOnly && !Slows(tool)) ||
+            (foe.proofSnare && tool.hold == Hold::Snare) || (foe.proofRoot && tool.hold == Hold::Root))
             continue;
         int const help = Help(tool.hold, foe.pursuer);
         if (help != NO_HELP && (best == NONE || help > Help(TOOLS[best].hold, foe.pursuer)))
@@ -203,6 +210,27 @@ constexpr bool Asks(std::uint32_t sinceStartMs, std::uint32_t presses, std::uint
     if (!presses && sinceStartMs < PRESS_MS)
         return true;
     return presses < PRESSES && yards <= ON_BOT_YARDS && (!presses || sincePressMs >= AGAIN_MS);
+}
+
+// pvp-2 VZ5: in arenas beside a healer who attacks a healer or a ranged damage dealer stays slowed while its victim has
+// a slow ready. It costs no cast that heals or kills
+constexpr std::uint32_t SLOW_ENDS_MS = 1500;   // a slow or root with less left counts as gone
+constexpr std::uint32_t SLOW_GUARD_MS = 1500;  // between two presses: a resisted one is not pressed again at once
+constexpr float URGENT_PCT = 35.0f;            // a patient under it waits for nothing (as the walk on free feet)
+constexpr float NEAR_DEAD_PCT = 25.0f;         // a target under it is to be finished
+
+struct SlowFacts
+{
+    std::uint32_t heldMs = 0;  // how much longer a slow of another or a root holds him; 0: free
+    std::uint32_t sincePressMs = ~0u;
+    float patientPct = 100.0f;  // the lowest of a healer's team; 100 for any other bot
+    float targetPct = 100.0f;   // the enemy player the bot has as its target; 100 without one
+};
+
+constexpr bool SlowDue(SlowFacts const& f)
+{
+    return f.heldMs < SLOW_ENDS_MS && f.sincePressMs >= SLOW_GUARD_MS && f.patientPct >= URGENT_PCT &&
+           f.targetPct >= NEAR_DEAD_PCT;
 }
 
 // The world log's word of a hold (literals: the log keeps the pointer)

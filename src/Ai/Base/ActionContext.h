@@ -146,6 +146,7 @@ public:
         creators["flee attackers"] = &ActionContext::flee_attackers;
         creators["keep at hand"] = [](PlayerbotAI* botAI) { return new KeepAtHandAction(botAI); };
         creators["hold off"] = [](PlayerbotAI* botAI) { return new HoldOffAction(botAI); };
+        creators["hold off slow"] = [](PlayerbotAI* botAI) { return new HoldOffSlowAction(botAI); };
         creators["retreat"] = &ActionContext::retreat;
         creators["dps aoe"] = &ActionContext::dps_aoe;
         creators["attack rti target"] = &ActionContext::attack_rti_target;

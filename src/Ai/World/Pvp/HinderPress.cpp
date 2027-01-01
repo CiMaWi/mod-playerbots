@@ -18,18 +18,23 @@
 
 namespace Hinder
 {
-Press PressAt(PlayerbotAI* botAI, Player* foe, bool press, bool waitsForTurn, HinderRules::Hold& hold)
+Press PressAt(PlayerbotAI* botAI, Player* foe, bool press, bool waitsForTurn, HinderRules::Hold& hold, bool slowsOnly)
 {
     Player* const bot = botAI->GetBot();
-    HinderRules::Foe const seen{
+    HinderRules::Foe seen{
         HinderRules::PursuerOf(foe->getClass(), foe->IsInFeralForm(), foe->HasUnitState(UNIT_STATE_CASTING)),
-        bot->GetDistance(foe), foe->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED),
+        bot->GetDistance(foe), !slowsOnly && foe->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED),
         foe->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE)};
+    if (slowsOnly)  // an immunity is a buff anyone sees; a tool around the bot is not checked against him
+    {
+        seen.proofSnare = foe->HasAuraTypeWithMiscvalue(SPELL_AURA_MECHANIC_IMMUNITY, MECHANIC_SNARE);
+        seen.proofRoot = foe->HasAuraTypeWithMiscvalue(SPELL_AURA_MECHANIC_IMMUNITY, MECHANIC_ROOT);
+    }
     Press result = Press::None;
     CastSourceScope const castSource(botAI, ESCAPE_PRESS_SOURCE);  // every tool holds or slows the foe
     uint32 tried = 0;
-    for (int best = HinderRules::Best(bot->getClass(), seen, tried); best != HinderRules::NONE;
-         best = HinderRules::Best(bot->getClass(), seen, tried))
+    for (int best = HinderRules::Best(bot->getClass(), seen, tried, slowsOnly); best != HinderRules::NONE;
+         best = HinderRules::Best(bot->getClass(), seen, tried, slowsOnly))
     {
         HinderRules::Tool const& tool = HinderRules::TOOLS[best];
         tried |= 1u << best;

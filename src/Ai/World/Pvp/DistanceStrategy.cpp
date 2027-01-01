@@ -9,5 +9,7 @@
 void DistanceStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     triggers.push_back(new TriggerNode("attacker at hand", {NextAction("hold off", ACTION_EMERGENCY + 0.5f)}));
+    // pvp-2 VZ5: above the heal rows (30 to 35), below the move rows
+    triggers.push_back(new TriggerNode("attacker unslowed", {NextAction("hold off slow", ACTION_MOVE + 5.0f)}));
     triggers.push_back(new TriggerNode("enemy keeps away", {NextAction("keep at hand", ACTION_INTERRUPT - 0.5f)}));
 }

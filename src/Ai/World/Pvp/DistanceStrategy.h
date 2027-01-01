@@ -19,7 +19,8 @@ class PlayerbotAI;
 // below the defensives that save a life now and above everything else; "enemy keeps away" -> "keep at hand"
 // (KeepAtHandAction.h) for who fights at hand, below its interrupts. Every bot has it. In
 // battlegrounds and arenas both answer only where a test side switched them on (Tune.h, hold.off and keep.near), but
-// "hold off" also in arenas while nobody in the match is known to heal
+// "hold off" also in arenas while nobody in the match is known to heal. Beside a healer an arena's healers and ranged
+// damage dealers have "attacker unslowed" -> "hold off slow" instead: slows and roots only
 class DistanceStrategy : public Strategy
 {
 public:
