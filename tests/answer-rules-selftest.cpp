@@ -96,10 +96,6 @@ void Tools(std::string const& path)
         Check(tool.big == (size == "big"), "size " + size + ":" + parts[6]);
         Check(tool.stops == (walk == "stops"), "walk " + walk + ":" + parts[6]);
         Check(tool.instant == (speed == "instant"), "speed " + speed + ":" + parts[6]);
-        // pvp-2 VZ10: Power Word: Shield, Ice Barrier, Barkskin, Shamanistic Rage, Cloak of Shadows, Anti-Magic Shell
-        bool const small = facts.firstRank == 17 || facts.firstRank == 11426 || facts.firstRank == 22812 ||
-                           facts.firstRank == 30823 || facts.firstRank == 31224 || facts.firstRank == 48707;
-        Check(tool.lesser == small, std::string(small ? "small" : "not small") + ":" + parts[6]);
     }
     Check(rows >= 40, "the fixture has its rows: " + std::to_string(rows));
 }

@@ -102,7 +102,6 @@ struct Tool
     bool big = false;           // 2 min or more to its next use and an aura on the bot
     bool stops = false;         // the bot cannot walk or act freely while it lasts
     bool instant = true;
-    bool lesser = false;  // a short-cooldown protection that heals nobody and does not stop the bot (pvp-2 VZ10)
 };
 
 namespace Detail
@@ -259,8 +258,6 @@ constexpr Tool ToolOf(Facts const& facts)
     tool.big = aura && tool.kind != Kind::Control && tool.kind != Kind::None && facts.cooldownMs >= BIG_MS;
     tool.stops = tool.stops || facts.channeled;
     tool.instant = !facts.channeled && !facts.casts;
-    tool.lesser = facts.cooldownMs && facts.cooldownMs < BIG_MS && !tool.stops &&
-                  (tool.kind == Kind::Absorb || tool.kind == Kind::Reduction || tool.kind == Kind::Avoidance);
     return tool;
 }
 

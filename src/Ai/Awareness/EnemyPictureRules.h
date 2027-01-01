@@ -578,18 +578,6 @@ inline Use const* UseOf(Record const* record, std::uint8_t tool)
     return nullptr;
 }
 
-// The enemy's latest big damage cooldown the bot has in mind, used within the window; nullptr: none
-inline Use const* BurstWithin(Record const* record, std::uint32_t nowMs, std::uint32_t windowMs)
-{
-    Use const* latest = nullptr;
-    if (record)
-        for (Use const& use : record->uses)
-            if (use.tool < TOOLS.size() && (TOOLS[use.tool].kinds & Burst) && Since(use.atMs, nowMs) <= windowMs &&
-                (!latest || Since(use.atMs, nowMs) < Since(latest->atMs, nowMs)))
-                latest = &use;
-    return latest;
-}
-
 constexpr bool OfRace(PlayerRace asked, std::uint8_t race)
 {
     bool const horde = race == Orc || race == Undead || race == Tauren || race == Troll || race == BloodElf;

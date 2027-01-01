@@ -39,9 +39,8 @@
 //    damage dealer slows or roots the attacker at hand ("hold off slow"); counter: the fight_answer rows `slow`
 //  slow.mate: 1 and in arenas a damage dealer, melee or ranged, also slows or roots the attacker at hand of its healer
 //    or a ranged mate, 0 never; never with hold.off 0; counter: the fight_answer rows `peel`
-//  def.sees: 1 and in arenas a small defence also answers a big damage cooldown shown by an enemy who has the bot
-//    selected, whatever the bot's health (DefensiveRules.h), and the small defences' arena rows stand
-//    (spec::IsSmallDefence), 0 neither; counter: the play card's shown burst and danger rows
+//  def.sees: 1 and in arenas the small defences' arena rows stand, which ask such a tool earlier
+//    (spec::IsSmallDefence), 0 not; counter: the play card's danger rows
 //  cover: 0 and a healer has no place near cover, nor any bot one behind it: the arm without the arena's base tactics
 //    stand, keepoff, far28 and hide, also where the side's tactic set names them; no counter of its own: `.playerbots
 //    tactics stats` counts both sides together

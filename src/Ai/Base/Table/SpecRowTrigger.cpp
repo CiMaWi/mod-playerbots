@@ -57,7 +57,6 @@
 #include "RelieveRowRules.h"
 #include "ResolveRules.h"
 #include "SharedDefines.h"
-#include "SkillChoice.h"
 #include "SpecTableStrategy.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
@@ -886,11 +885,9 @@ public:
     };
 
     // From SpecRowTrigger::Resolve, which sees the whole table: this row's size and the other big rows' spells; its
-    // tool, its own spell and the rows of an earlier step of answers (VR3)
-    void Hold(bool isBig, std::vector<uint32> others, AnswerRules::Tool const& rowTool, uint32 rowSpell,
-              std::vector<Sibling> before)
+    // tool and the rows of an earlier step of answers (VR3)
+    void Hold(bool isBig, std::vector<uint32> others, AnswerRules::Tool const& rowTool, std::vector<Sibling> before)
     {
-        spellId = rowSpell;
         big = isBig;
         otherBig = std::move(others);
         tool = rowTool;
@@ -915,8 +912,7 @@ public:
 private:
     // PvP survival (VR3): the tool must fit the damage; a strong protection of anybody's counts as another big one that
     // runs; early in a match a big one waits for the critical tier or a burst that kills as fast; and a row gives way
-    // to an earlier step's (a hold, a short cooldown) that is due, enough and not held back. A small one also answers
-    // a burst the enemy shows (pvp-2 VZ10)
+    // to an earlier step's (a hold, a short cooldown) that is due, enough and not held back
     bool DueAgainstPlayers(DefensiveRules::Facts facts, float burstS)
     {
         // a test's careful side answers earlier (Tune.h def.hp)
@@ -928,61 +924,24 @@ private:
             facts.tier = spec::HealthTier::Critical;
             facts.linePct = TierLinePct(facts.tier);
         }
-        EnemyPicture::ShownBurst* const burst = OpenBurst();
-        facts.lesser = tool.lesser;
-        facts.shownBurst = burst != nullptr;
-        DefensiveRules::Reason const reason = DefensiveRules::Reached(facts);
-        if (reason == DefensiveRules::Reason::None)
+        if (DefensiveRules::Reached(facts) == DefensiveRules::Reason::None)
             return false;
-        float physicalShare = Survival::PhysicalShare(botAI, bot);
-        // a burst not yet felt: what its owner hurts with
-        if (reason == DefensiveRules::Reason::Shown && burst->hurts == EnemyPictureRules::PHYSICAL)
-            physicalShare = 1.0f;
-        else if (reason == DefensiveRules::Reason::Shown && burst->hurts == EnemyPictureRules::MAGIC)
-            physicalShare = 0.0f;
+        float const physicalShare = Survival::PhysicalShare(botAI, bot);
         if (!AnswerRules::Fits(tool, physicalShare))
             return false;
         if (!DefensiveRules::Due(
                 facts, big, [this, physicalShare]()
                 { return OtherBigRuns() || Survival::Protected(bot, physicalShare) >= AnswerRules::STRONG_SHARE; }))
             return false;
-        auto const take = [this, reason, burst]()
-        {
-            if (reason == DefensiveRules::Reason::Shown)
-                burst->answeredBy = spellId;
-            return true;
-        };
         if (!AnswerRules::ORDER_ON)
-            return take();
+            return true;
         for (Sibling const& other : earlier)
             if (Survival::Ready(bot, other.spellId) &&
                 AnswerRules::Enough(Survival::LiveAfter(botAI, other.spellId, other.tool, physicalShare),
                                     AnswerRules::PUSH_SECONDS) &&
                 !Survival::HeldBack(bot, other.spellId) && other.row->Live())
                 return false;
-        return take();
-    }
-
-    // pvp-2 VZ10: the burst an enemy shows on the bot, when it is open to this row's small tool, the tool can be
-    // pressed and the bot thinks of it: one draw for each shown burst, by its Foresight [E]. Arenas only
-    EnemyPicture::ShownBurst* OpenBurst()
-    {
-        constexpr uint8 AT_SKILL_1 = 40;
-        constexpr uint8 AT_SKILL_99 = 98;
-        constexpr char const* KEY = "answers a shown burst";
-        if (!tool.lesser || !spellId || !Survival::SmallDefences(botAI))
-            return nullptr;
-        EnemyPicture::ShownBurst& burst = EnemyPicture::BurstOn(botAI);
-        if (!burst.enemy || !DefensiveRules::AnswersShown(burst.answeredBy, spellId))
-            return nullptr;
-        BotSkill const& skill = botAI->GetBotSkill();
-        uint8 const chance = SkillUseChance(AT_SKILL_1, AT_SKILL_99, skill.GetAttribute(BotAttribute::Foresight),
-                                            sPlayerbotAIConfig.SkillGate.CurveExponent);
-        if (!SkillAnswer(skill.Full(), true, chance, bot->GetGUID().GetCounter(), ChoiceKey(KEY),
-                         SplitMix64(burst.enemy.GetRawValue() ^ (static_cast<uint64>(burst.atMs) << 24))) ||
-            !Survival::Ready(bot, spellId) || Survival::HeldBack(bot, spellId))
-            return nullptr;
-        return &burst;
+        return true;
     }
 
     bool OtherBigRuns() const
@@ -997,7 +956,6 @@ private:
     bool big = false;
     std::vector<uint32> otherBig;
     AnswerRules::Tool tool;
-    uint32 spellId = 0;
     std::vector<Sibling> earlier;
 };
 
@@ -1485,7 +1443,7 @@ void SpecRowTrigger::Resolve()
             if (SpecRowTrigger* const sibling = dynamic_cast<SpecRowTrigger*>(context->GetTrigger(name)))
                 earlier.push_back({sibling, otherTool, id});
         }
-        defensive->Hold(big, std::move(others), tool, ownId, std::move(earlier));
+        defensive->Hold(big, std::move(others), tool, std::move(earlier));
     }
     if (CooldownRowTrigger* const cooldown = dynamic_cast<CooldownRowTrigger*>(rule.owned.get()))
     {

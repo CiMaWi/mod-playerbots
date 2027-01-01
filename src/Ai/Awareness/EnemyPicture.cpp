@@ -49,7 +49,6 @@ namespace
 constexpr float SEEN_YARDS = 60.0f;
 constexpr uint32 TEACH_EVERY_MS = 1000;
 constexpr uint32 KEEP_ANSWER_MS = 250;
-constexpr uint32 BURST_SHOWN_MS = 6000;  // how long a big damage cooldown is news to answer [E]
 constexpr float AROUND_YARDS = 40.0f;
 constexpr uint32 AROUND_SEEN_MS = 10000;
 constexpr float ON_ME_YARDS = 8.0f;      // the reach of the shorter of the fears around the caster
@@ -155,7 +154,6 @@ Rules::Record& Note(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs)
     Store& store = StoreOf(botAI);
     store.kindsOf.Clear();  // the kept answers are out of date
     store.aroundKnown = false;
-    store.burstKnown = false;
     return Rules::Touch(store.memory, EnemyOf(enemy), nowMs);
 }
 
@@ -913,33 +911,6 @@ uint8 HurtsOf(PlayerbotAI* botAI, Unit* enemy)
     if (!player)
         return 0;
     return Rules::HurtsOf(EnemyOf(player), LookOf(botAI->GetBot(), player), RecordOf(botAI, player, getMSTime()));
-}
-
-ShownBurst& BurstOn(PlayerbotAI* botAI)
-{
-    uint32 const nowMs = getMSTime();
-    Store& store = StoreOf(botAI);
-    if (store.burstKnown && getMSTimeDiff(store.burstMs, nowMs) < KEEP_ANSWER_MS)
-        return store.burst;
-
-    Player* const bot = botAI->GetBot();
-    ShownBurst latest;
-    for (Player* const enemy : ShownEnemies(botAI))
-    {
-        if (enemy->GetTarget() != bot->GetGUID())
-            continue;
-        Rules::Record const* const record = RecordOf(botAI, enemy, nowMs);
-        Rules::Use const* const use = Rules::BurstWithin(record, nowMs, BURST_SHOWN_MS);
-        if (!use || (latest.enemy && Rules::Since(use->atMs, nowMs) >= Rules::Since(latest.atMs, nowMs)))
-            continue;
-        latest = {enemy->GetGUID(), use->atMs, Rules::HurtsOf(EnemyOf(enemy), LookOf(bot, enemy), record), 0};
-    }
-    if (latest.enemy == store.burst.enemy && latest.atMs == store.burst.atMs)
-        latest.answeredBy = store.burst.answeredBy;
-    store.burst = latest;
-    store.burstMs = nowMs;
-    store.burstKnown = true;
-    return store.burst;
 }
 
 bool KickedWithin(PlayerbotAI* botAI, Player const* enemy, uint32 windowMs)
