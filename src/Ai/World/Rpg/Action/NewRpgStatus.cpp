@@ -333,7 +333,9 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
                 RpgStatus::End(botAI, StatusEnd::Outcome::TimedOut);
                 return true;
             }
-            botAI->LookAt(BotEvents::Due::Status, WorldTravel::ERRAND_DEADLINE_MS - spentMs + 1);
+            // While a trip of the status runs the clock stands, and its rest would be named anew at each look
+            if (!trip)
+                botAI->LookAt(BotEvents::Due::Status, WorldTravel::ERRAND_DEADLINE_MS - spentMs + 1);
             break;
         }
         default:

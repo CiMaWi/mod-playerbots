@@ -1656,6 +1656,9 @@ void SightCases()
     memory.Note(7, 1000, 300000);
     Check(memory.Away(7, 1000 + 299999) && !memory.Away(7, 1000 + 300000), "memory: away until its respawn");
     Check(!memory.Away(8, 1000) && !memory.Away(0, 1000), "memory: a spawn not noted is not away");
+    Check(memory.LeftMs(7, 1000) == 300000 && memory.LeftMs(7, 300999) == 1 && !memory.LeftMs(7, 301000) &&
+              !memory.LeftMs(8, 1000) && !memory.LeftMs(0, 1000),
+          "memory: what is left of a respawn ends as the spawn is back");
     memory.Note(9, 0xFFFFFF00u, 1000);
     Check(memory.Away(9, 0x100u) && !memory.Away(9, 0x400u), "memory: the clock's wrap");
     memory.Note(7, 500000, 300000);
