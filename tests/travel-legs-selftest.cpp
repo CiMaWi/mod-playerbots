@@ -3642,6 +3642,17 @@ TravelLegs::FollowView FollowAt(TC::Stop const* stop, TC::Direction direction, s
     return view;
 }
 
+// A follower poses at a stop only from the stop's own level: the lift's docks are apart in height alone
+void CheckNearStop()
+{
+    using TravelLegs::NearStop;
+    Check(!NearStop(STOP_BOTTOM, Point{0, 495.0f, 500.0f, 107.0f}), "a follower 97 yd above a dock is not near it");
+    Check(NearStop(STOP_BOTTOM, Point{0, 555.0f, 500.0f, 10.0f}), "one 60 yd off on the same floor is near");
+    Check(NearStop(STOP_BOTTOM, Point{0, 515.0f, 500.0f, 14.0f}), "one on a ramp a few yards higher is near");
+    Check(!NearStop(STOP_BOTTOM, Point{0, 601.0f, 500.0f, 10.0f}), "one over 100 yd off on the floor is not near");
+    Check(!NearStop(STOP_BOTTOM, Point{1, 495.0f, 500.0f, 10.0f}), "one on another map is not near");
+}
+
 void CheckFollowAboard()
 {
     using TravelLegs::FollowAct;
@@ -6317,6 +6328,7 @@ int main()
     CheckDeckReach();
     CheckCarWindow();
     CheckShortStandPhase();
+    CheckNearStop();
     CheckFollowAboard();
     CheckFollowerOwesRide();
     CheckScanPace();
