@@ -100,6 +100,9 @@ float SplineYardsLeft(Unit const& unit)
     return std::max(0, spline.timeElapsed()) / 1000.0f * spline.Velocity();
 }
 
+// So near the end of a piece of way the next one is ordered
+constexpr float PIECE_END_YARDS = 10.0f;
+
 // The struck or refused order's row: its values for a time never measured and for the first order's motion
 constexpr float NEVER_MS = -1.0f;
 constexpr float FIRST_ORDER_YARDS = 9999.0f;
@@ -222,6 +225,18 @@ WorldPosition NewRpgTravelAction::WalkOwnEnd(HeldTrip& data, TravelRoute::Point 
     return WorldPosition(own.mapId, own.x, own.y, own.z);
 }
 
+// Logic cost LI27j: the trip's next piece of way is ordered when the last yards of this one begin. The bot looks then,
+// and not first where it has stopped
+void NewRpgTravelAction::NameNextPiece()
+{
+    if (!bot->isMoving() || bot->IsInFlight() || bot->movespline->Finalized())
+        return;
+    float const yards = SplineYardsLeft(*bot) - PIECE_END_YARDS;
+    float const velocity = bot->movespline->Velocity();
+    if (yards > 0.0f && velocity > 0.0f)
+        botAI->LookAt(BotEvents::Due::Walk, static_cast<uint32>(yards / velocity * IN_MILLISECONDS) + 1);
+}
+
 bool NewRpgTravelAction::MoveFarTo(WorldPosition dest, WorldPosition const& ownEnd)
 {
     auto* const travel = botAI->GetTravel().Trip();
@@ -339,9 +354,9 @@ std::optional<bool> NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPos
             // Near its end in a straight line, the walk may still be long on its path: a dock point 2 yd off that the
             // mesh joins only through a long corridor was ordered again from each new spot, and the bot oscillated
             // on its first yards (PA69, G332: Bouldercrag's lift 149045, 133-point paths). The path left decides
-            if (remaining <= 10.0f)
+            if (remaining <= PIECE_END_YARDS)
                 remaining = SplineYardsLeft(*bot);
-            if (remaining > 10.0f)
+            if (remaining > PIECE_END_YARDS)
                 return true;
         }
     }

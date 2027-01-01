@@ -252,6 +252,27 @@ struct StepSnap
     }
 };
 
+// LI27j: the bot's own fields (quest log, bags, money, stand state and all else a client is told), to name what a look
+// of the clock did that no cast, move or row tells
+using OwnFields = std::array<uint32, PLAYER_END>;
+
+void ReadFields(Player const* bot, OwnFields& fields)
+{
+    for (uint16 i = 0; i < PLAYER_END; ++i)
+        fields[i] = bot->GetUInt32Value(i);
+}
+
+// What a look with the outcome `none` or `changed` did after all: its last row, or the first field that changed
+std::string DeedWord(Player const* bot, OwnFields const& before)
+{
+    if (!BotStepRows::tally.logged.empty())
+        return " row " + BotStepRows::tally.logged;
+    for (uint16 i = 0; i < PLAYER_END; ++i)
+        if (bot->GetUInt32Value(i) != before[i])
+            return " field " + std::to_string(i);
+    return {};
+}
+
 StepSnap SnapStep(Player* bot, NewRpgInfo& info)
 {
     StepSnap snap;
@@ -696,6 +717,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     lastWokenBy = std::exchange(wokenBy, 0);
     lastOrderDue = std::exchange(orderDue, false);
     lastPaced = std::exchange(sleepPaced, false);
+    lastFollows = std::exchange(sleepFollows, false);
     if (PerfMonitor::IsEnabled())
     {
         uint32 knownMs = ClockFinds::NO_KNOWN_TIME;
@@ -1116,9 +1138,25 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
     uint64 const stepEngineNs = BotStepRows::tally.engineNs;
     bool const stepCombat = bot->IsInCombat();
     bool const stepAlive = bot->IsAlive();
+    acted = false;
+    NewRpgStatus const statusBefore = rpgInfo.GetStatus();
+    uint32 const statusSince = rpgInfo.startT;
+    ClockFinds::Look const look{lastCause,
+                                lastWokenBy,
+                                lastOrderDue,
+                                lastPaced,
+                                lastNext,
+                                lastFollows,
+                                !TestConstraints::ClockNet(testConstraints)      ? nullptr
+                                : TestConstraints::SightStopped(testConstraints) ? "blind"
+                                                                                 : "net"};
+    static thread_local OwnFields fieldsBefore;
     if (stepRows)
     {
         stepBefore = SnapStep(bot, rpgInfo);
+        BotStepRows::tally.logged.clear();
+        if (ClockFinds::ByClock(look))
+            ReadFields(bot, fieldsBefore);
         BotStepRows::tally.part = BotStepRows::PartOther;
         BotStepRows::tally.action.clear();
         BotStepRows::tally.findAction.clear();
@@ -1150,6 +1188,8 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         WantedThings::Looked(this);
     Steering::EndTurn(this, askedGiveUp);
     botSkill->Reactions().Looked();
+    if (rpgInfo.GetStatus() != statusBefore || rpgInfo.startT != statusSince)
+        acted = true;
 
     if (stepRows && PerfMonitor::IsEnabled())
     {
@@ -1172,15 +1212,19 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         if (lastCause == BotEvents::Cause::Event && outcome == BotStepRows::Outcome::None)
             for (std::uint32_t const bit : BotStepRows::EmptyEventKinds(lastWokenBy))
                 PerfMonitor::CountCall(EmptyEventRow(bit, status));
-        // LI27a: a find of the clock
+        // LI27a: a find of the clock. Not of a bot whose looks stay (LI27j: a fight, a battleground, a real player's
+        // bot)
+        bool const staysClocked = stepCombat || bot->InBattleground() || HasGameClientMaster();
         std::string how = BotStepRows::OutcomeWord(outcome);
         if (BotStepRows::tally.part != BotStepRows::PartOther)
             how = std::string(BotStepRows::PartWord(BotStepRows::tally.part)) + " " + how;
-        std::string const find = ClockFinds::FindName(
-            {lastCause, lastWokenBy, lastOrderDue, lastPaced, lastNext}, BotStepRows::StatusWord(status),
-            {BotStepRows::tally.command, BotStepRows::tally.reply, BotStepRows::tally.planned,
-             BotStepRows::tally.packet, BotStepRows::tally.findAction, how});
-        if (!find.empty())
+        if (ClockFinds::ByClock(look) && !staysClocked && outcome <= BotStepRows::Outcome::Changed)
+            how += DeedWord(bot, fieldsBefore);
+        std::string const find =
+            ClockFinds::FindName(look, BotStepRows::StatusWord(status),
+                                 {BotStepRows::tally.command, BotStepRows::tally.reply, BotStepRows::tally.planned,
+                                  BotStepRows::tally.packet, BotStepRows::tally.findAction, how});
+        if (!find.empty() && !staysClocked)
             PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, find));
     }
 

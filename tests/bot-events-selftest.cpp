@@ -286,6 +286,18 @@ int main()
               "find: a standing look's action");
         Check(ClockFinds::FindName({Cause::Step, 0, false, true}, "idle", act) == "Clock find: pace, idle, loot",
               "find: a paced look is named pace");
+        // LI27j: after which checks the clock goes on
+        using ClockFinds::ClockGoesOn;
+        Check(!ClockGoesOn({}) && ClockGoesOn({.acted = true}) && ClockGoesOn({.asked = true}) &&
+                  ClockGoesOn({.questing = true}) && ClockGoesOn({.bodyLies = true}),
+              "clock: it goes on after a check that did something or left work without a known time");
+        // LI27j: a look after one that did something comes in any case; a bot under `netclock` is named by the net
+        Check(ClockFinds::FindName({Cause::Fallback, 0, false, false, ClockFinds::Next::Unsaid, true}, "idle", act)
+                  .empty(),
+              "find: a look that follows one that did something is none");
+        Check(ClockFinds::FindName({Cause::Fallback, 0, false, false, ClockFinds::Next::Unsaid, false, "net"}, "idle",
+                                   act) == "Clock find: net, idle, loot",
+              "find: the net's look is named net");
         // LI27j: what else would have brought the look, and what its check came to
         using ClockFinds::Next;
         using ClockFinds::NextOf;

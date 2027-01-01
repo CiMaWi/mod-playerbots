@@ -146,6 +146,10 @@ constexpr Set REDIRECT = Bit(47);
 // the order's known time only; its travel pace's looks stay (logic cost LI27a)
 constexpr Set NOCLOCK = Bit(70);
 constexpr std::uint32_t NO_CLOCK_MS = 60 * 60 * 1000;
+// after a look that did nothing the bot looks on events, timers and known times, and after NET_CLOCK_MS at the latest;
+// a fight, a battleground and a real player's bot keep their looks (logic cost LI27j)
+constexpr Set NETCLOCK = Bit(80);
+constexpr std::uint32_t NET_CLOCK_MS = 30 * 1000;
 // a wanted thing that comes near enough does not wake the bot (WantedThings.h, logic cost LI27g); 77 and 78 are taken
 // on an unlanded plan branch
 constexpr Set NOSIGHT = Bit(79);
@@ -309,6 +313,8 @@ constexpr Row ROWS[] = {
     {"noclock", Kind::Other, NOCLOCK,
      "PlayerbotAI::SleepUntil: no regular and no standing look; events, timers, the order's wait and the travel pace "
      "wake it"},
+    {"netclock", Kind::Other, NETCLOCK,
+     "PlayerbotAI::SleepUntil: outside a fight, after a look that did nothing, the clock's next one comes after 30 s"},
     {"nosight", Kind::Other, NOSIGHT, "WantedThings::Update: a wanted thing in view wakes nobody; the list goes on"},
     {"noprofession", Kind::Other, NOPROFESSION, "errand start: no profession offer and no tool shop offer in the plan"},
     {"ghoststall", Kind::Other, GHOSTSTALL,
@@ -576,6 +582,8 @@ inline bool WalksFree(Set set) { return (set & FREEWALK) != 0; }
 inline bool OftenFires(Set set) { return (set & OFTEN) != 0; }
 // noclock, read by the scheduler's sleep (PlayerbotAI::SleepUntil; nothing to apply or undo)
 inline bool ClockStopped(Set set) { return (set & NOCLOCK) != 0; }
+// netclock, read by the scheduler's sleep and its rows (nothing to apply or undo)
+inline bool ClockNet(Set set) { return (set & NETCLOCK) != 0; }
 // nosight, read by the compare of the wanted things (WantedThings::Update; nothing to apply or undo)
 inline bool SightStopped(Set set) { return (set & NOSIGHT) != 0; }
 // noprofession, read by the errand start (NewRpgErrandStart.cpp, after CollectOffers; nothing to apply or undo): the

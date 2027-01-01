@@ -732,6 +732,8 @@ bool NewRpgTravelAction::Execute(Event /*event*/)
         stepped && still && still->tripId == tripId && still->trip.legIdx == legIdx && still->trip.next == next &&
         BotStepRows::tally.casts == casts && BotStepRows::tally.moves == moves &&
         (still->trip.lastAct == TravelLegs::Act::Walk || still->trip.lastAct == TravelLegs::Act::Wait);
+    if (stepped && still && still->tripId == tripId)
+        NameNextPiece();
     return stepped;
 }
 

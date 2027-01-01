@@ -51,6 +51,10 @@ struct Look
     bool orderDue = false;      // the quest order's wait ended at its due time: a known time
     bool paced = false;         // the sleep before this look was BotTravel::PaceMs, not the clock's own
     Next next = Next::Unsaid;
+    bool follows = false;  // the look before it did something, so this one comes after any clock (LI27j)
+    // `net`: the bot is under the constraint `netclock`, only the net's look is left of the clock; `blind`: and under
+    // `nosight`, a wake switched off; nullptr: today's clock
+    char const* arm = nullptr;
 };
 
 struct Done
@@ -74,6 +78,8 @@ inline char const* NoOpReason(std::string_view action)
     // decides, so whatever reads that count after the experience came reads it forgotten, whenever the look comes
     if (action == "xp gain")
         return "handled before any decision that reads the count of deaths";
+    if (action == "way danger")
+        return "judges the trip's way and always says true";
     return nullptr;
 }
 
@@ -95,8 +101,21 @@ inline char const* LeftOutReason(std::string_view packet)
 constexpr bool ByClock(Look const& look)
 {
     return (look.cause == BotEvents::Cause::Fallback || look.cause == BotEvents::Cause::Step) && !look.wokenBy &&
-           !look.orderDue;
+           !look.orderDue && !look.follows;
 }
+
+// LI27j: what a check outside a fight leaves behind, for the clock's next look
+struct Left
+{
+    bool acted = false;     // it did something: what the bot does in a row it does without a pause
+    bool asked = false;     // the quest order asked for its wait, whether or not that wait could begin
+    bool questing = false;  // the bot stands at its quest order
+    bool bodyLies = false;  // it is dead and its spirit not released yet
+};
+
+// Whether the clock's next look comes after its usual delay. Else the bot waits for an event or a known time. An order
+// that could not begin its wait has named no time, and it ends before it looks: a late look would end it unseen
+constexpr bool ClockGoesOn(Left const& left) { return left.acted || left.asked || left.questing || left.bodyLies; }
 
 // What the look found, in the order a find is named by: command, reply, packet, plan, action; empty for nothing
 inline std::string What(Done const& done)
@@ -112,8 +131,8 @@ inline std::string What(Done const& done)
     return done.action;
 }
 
-// `Clock find: <cause>, <status>, <what> [<next> <how>]`, the cause `pace` for a look the travel pace timed; empty when
-// there is no find of the clock
+// `Clock find: <cause>, <status>, <what> [<next> <how>]`, the cause `pace` for a look the travel pace timed and the
+// arm's word for one of a bot under `netclock`; empty when there is no find of the clock
 inline std::string FindName(Look const& look, char const* status, Done const& done)
 {
     if (!ByClock(look))
@@ -122,7 +141,7 @@ inline std::string FindName(Look const& look, char const* status, Done const& do
     if (what.empty())
         return {};
     std::string name = "Clock find: ";
-    name += look.paced ? "pace" : BotEvents::CauseName(look.cause);
+    name += look.paced ? "pace" : look.arm ? look.arm : BotEvents::CauseName(look.cause);
     name += ", ";
     name += status;
     name += ", ";

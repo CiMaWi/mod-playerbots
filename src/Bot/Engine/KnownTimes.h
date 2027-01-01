@@ -37,6 +37,8 @@ enum class Due : std::uint8_t
     Move,      // the end of the time in which a move to the same place is refused as a repeat
     Habit,     // the next turn of a small habit (HabitTurn)
     Scan,      // the next scan for loot around the bot
+    Walk,      // the last yards of a trip's piece of way: the next piece is ordered before the bot stops
+    Lead,      // the next look of the leader of a dungeon run
     Count
 };
 

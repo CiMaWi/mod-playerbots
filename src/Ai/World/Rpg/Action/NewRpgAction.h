@@ -378,6 +378,8 @@ public:
     // those after it on this map, as many as `points` takes; 0 when the order is not its walk leg's. AtTransport: its
     // transport leg is past the approach, so it waits at the dock, rides or steps off
     static std::size_t WayOn(PlayerbotAI* botAI, float endX, float endY, std::span<TravelRoute::Point> points);
+    // Names the time at which the trip's next piece of way is ordered
+    void NameNextPiece();
     static bool AtTransport(PlayerbotAI* botAI);
 
 private:

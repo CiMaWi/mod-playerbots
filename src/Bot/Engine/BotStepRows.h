@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "BotEvents.h"
@@ -190,9 +191,22 @@ struct Tally
     std::string findAction;
     // LI27h: the action only waited (its Execute says true to keep the turn): no find. Read after each action
     bool onlyWaited = false;
+    // LI27j: the check's first world log rows about a bot (NoteLogged); empty for none. Kept with the PerfMonitor on
+    std::string logged;
 };
 
 inline thread_local Tally tally;
+
+// The check's first rows say what it did; a later one adds to them only while they are few
+inline void NoteLogged(std::string_view word, std::string_view detail)
+{
+    constexpr std::size_t MOST = 60;
+    if (tally.logged.size() > MOST)
+        return;
+    (tally.logged += tally.logged.empty() ? "" : "+") += word;
+    if (!detail.empty())
+        (tally.logged += ':') += detail;
+}
 }  // namespace BotStepRows
 
 #endif

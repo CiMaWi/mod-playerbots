@@ -17,7 +17,6 @@
 #include <unordered_set>
 
 #include "BotEventTypes.h"
-#include "BotEventTypes.h"
 #include "Chat.h"
 #include "ChatFilter.h"
 #include "ChatHelper.h"
@@ -112,14 +111,14 @@ namespace EngineRules
 // EngineRules.h
 class DropMarks;
 struct Memory;
-}
+}  // namespace EngineRules
 namespace CombatTally
 {
 // CombatTallyState.h
 enum class CastRefusal : std::uint8_t;
 struct Fight;
 struct PowerGate;
-}
+}  // namespace CombatTally
 namespace Planner
 {
 struct BotState;  // PlannerBotState.h
@@ -139,13 +138,13 @@ struct BotEnthusiasm;
 struct FlagState;
 struct PlaceMemo;
 struct ThreatMemo;
-}
+}  // namespace WorldPvp
 
 namespace ItemUse
 {
 struct BotItems;
 struct BotUsable;
-}
+}  // namespace ItemUse
 
 namespace Awareness
 {
@@ -641,8 +640,7 @@ public:
     bool CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell = true, Item* itemTarget = nullptr,
                       Item* castItem = nullptr);
     bool CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkHasSpell = true, Item* castItem = nullptr);
-    bool CanCastSpell(uint32 spellid, float x, float y, float z, bool checkHasSpell = true,
-                      Item* itemTarget = nullptr);
+    bool CanCastSpell(uint32 spellid, float x, float y, float z, bool checkHasSpell = true, Item* itemTarget = nullptr);
 
     Aura* GetAura(std::string const& spellName, Unit* unit, bool checkIsOwner = false, bool checkDuration = false,
                   int checkStack = -1);
@@ -662,7 +660,7 @@ public:
                      bool fixed = false);
 
     uint32 GetEquipGearScore(Player* player);
-    //uint32 GetEquipGearScore(Player* player, bool withBags, bool withBank);
+    // uint32 GetEquipGearScore(Player* player, bool withBags, bool withBank);
     static uint32 GetMixedGearScore(Player* player, bool withBags, bool withBank, uint32 topN = 0);
     bool HasSkill(SkillType skill);
     bool IsAllowedCommand(std::string const text);
@@ -709,8 +707,7 @@ public:
 
     bool HasCheat(BotCheatMask mask)
     {
-        return ((uint32)mask & (uint32)cheatMask) != 0 ||
-               ((uint32)mask & (uint32)sPlayerbotAIConfig.BotCheatMask) != 0;
+        return ((uint32)mask & (uint32)cheatMask) != 0 || ((uint32)mask & (uint32)sPlayerbotAIConfig.BotCheatMask) != 0;
     }
     BotCheatMask GetCheat() { return cheatMask; }
     void SetCheat(BotCheatMask mask) { cheatMask = mask; }
@@ -859,6 +856,8 @@ public:
             LookAt(due, left);
         return left != 0;
     }
+    // Logic cost LI27j: this check ran an action that did something
+    void NoteActed() { acted = true; }
     Action* LastRan() const { return chainLast; }
     uint32 LastRanMs() const { return chainLastMs; }
     BotEvents::Cause LastCause() const { return lastCause; }
@@ -979,8 +978,8 @@ public:
     // When the bot last held off an attacker at hand (open-world fights VW13), 0: never. Not in the enthusiasm: a bot
     // that is not persistent has none
     uint32 heldOffMs{0};
-    // A flight holds back the visit of the zone it ends in (BotRecordMgr::OnZoneEnter, RecordRules::EntersZone); only the
-    // bot's map thread touches it
+    // A flight holds back the visit of the zone it ends in (BotRecordMgr::OnZoneEnter, RecordRules::EntersZone); only
+    // the bot's map thread touches it
     bool landingDue{false};
     // The item use path's timed use until its row (ItemUse.h), lazily; not saved
     std::unique_ptr<ItemUse::BotItems> botItems;
@@ -1058,6 +1057,7 @@ private:
         return player && player->GetSession() && player->IsInWorld() && !player->IsDuringRemoveFromWorld() &&
                !player->IsBeingTeleported();
     }
+
 protected:
     Player* bot;
     Player* master;
@@ -1128,6 +1128,11 @@ protected:
     bool reactPaced = false;
     bool sleepPaced = false;
     bool lastPaced = false;
+    // LI27j: whether this check did something (NoteActed, a packet, a command, a new status); then the next look
+    // follows after the clock's delay even under `netclock`, and whether the last look came that way
+    bool acted = false;
+    bool sleepFollows = false;
+    bool lastFollows = false;
     // LI27j: what else would have brought the next look: its time as SleepUntil knew it (0: none), and the last look's
     uint32 knownLookAtMs = 0;
     ClockFinds::Next lastNext{};

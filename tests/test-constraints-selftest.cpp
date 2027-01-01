@@ -419,6 +419,11 @@ bool RowWorks(Row const& row)
         return untouched && ClockStopped(NOCLOCK) && ClockStopped(HOLD | NOCLOCK) && !ClockStopped(0) &&
                !ClockStopped(STATES & ~NOCLOCK) && !ClockStopped(HOLD) && (NOCLOCK & HOLD) == 0 &&
                !EndsStatus(0, NOCLOCK);
+    // Only netclock leaves the net's look alone; nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "netclock")
+        return untouched && ClockNet(NETCLOCK) && ClockNet(HOLD | NETCLOCK) && !ClockNet(0) &&
+               !ClockNet(STATES & ~NETCLOCK) && !ClockNet(HOLD) && !ClockStopped(NETCLOCK) && (NETCLOCK & HOLD) == 0 &&
+               !EndsStatus(0, NETCLOCK);
     // Only nosight stops the wakes of wanted things; nothing on the bot changes, the hold never sets it, it ends no
     // status
     if (name == "nosight")
@@ -746,7 +751,8 @@ void TestTable()
               "planner, status, errand, hearth, noquest, nofight, nodamage, flyfail, flyabort, nodestroy, notaxi, "
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
-              "freewalk, often, noclock, nosight, noprofession, ghoststall, slowplan, noauction, joins, nomeet, "
+              "freewalk, often, noclock, netclock, nosight, noprofession, ghoststall, slowplan, noauction, joins, "
+              "nomeet, "
               "leavehold, "
               "nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "

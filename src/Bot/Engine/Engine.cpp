@@ -1416,9 +1416,12 @@ bool Engine::ListenAndExecute(Action* action, Event event)
         BotStepRows::tally.action = action->getName();
     // LI27a: the first that did something, for the `Clock find:` row
     bool const onlyWaited = std::exchange(BotStepRows::tally.onlyWaited, false);
-    if (actionExecuted && !onlyWaited && PerfMonitor::IsEnabled() && BotStepRows::tally.findAction.empty() &&
-        !ClockFinds::NoOpReason(action->getName()))
-        BotStepRows::tally.findAction = action->getName();
+    if (actionExecuted && !onlyWaited && !ClockFinds::NoOpReason(action->getName()))
+    {
+        botAI->NoteActed();
+        if (PerfMonitor::IsEnabled() && BotStepRows::tally.findAction.empty())
+            BotStepRows::tally.findAction = action->getName();
+    }
 
     actionExecuted = actionExecutionListeners.OverrideResult(action, actionExecuted, event);
     actionExecutionListeners.After(action, actionExecuted, event);

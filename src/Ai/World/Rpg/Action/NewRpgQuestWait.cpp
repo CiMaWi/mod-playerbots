@@ -13,6 +13,7 @@
 
 #include "Awareness.h"
 #include "AwarenessRules.h"
+#include "BotStepRows.h"
 #include "BotTravel.h"
 #include "NewRpgAction.h"
 #include "NewRpgHelpers.h"
@@ -60,8 +61,10 @@ bool NewRpgDoQuestAction::WaitAside(NewRpgInfo::DoQuest& data)
             NewRpgHelpers::StandFromOrderWait(botAI, "wait");
             if (data.walkDest != WorldPosition())
                 ResetWalk(data);
-            if (bot->GetExactDist2d(point.GetPositionX(), point.GetPositionY()) > AwarenessRules::WAIT_ARRIVED_YARDS)
-                MoveTo(bot->GetMapId(), point.GetPositionX(), point.GetPositionY(), point.GetPositionZ());
+            // Logic cost LI27j: at the place, or with no way to it, the bot only waits
+            BotStepRows::tally.onlyWaited =
+                bot->GetExactDist2d(point.GetPositionX(), point.GetPositionY()) <= AwarenessRules::WAIT_ARRIVED_YARDS ||
+                !MoveTo(bot->GetMapId(), point.GetPositionX(), point.GetPositionY(), point.GetPositionZ());
             return true;
         case AwarenessRules::HoldAct::Crowded:
         {

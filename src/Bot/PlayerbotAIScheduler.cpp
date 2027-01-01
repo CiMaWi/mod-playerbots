@@ -17,6 +17,7 @@
 #include "BotMotion.h"
 #include "BotMotionRules.h"
 #include "BotTactics.h"
+#include "ClockFinds.h"
 #include "CombatTallyState.h"
 #include "GameTime.h"
 #include "GoalInterface.h"
@@ -42,6 +43,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "TacticHooks.h"
+#include "TestConstraints.h"
 #include "Timer.h"
 #include "Tune.h"
 #include "World.h"
@@ -442,7 +444,19 @@ void PlayerbotAI::SleepUntil(uint32 timerMs)
     bool const orderAsks = asked && reactMs == BotEvents::STEP_CHECK_MS && !holdDelay && !thinkDelay;
     uint32 const orderMs =
         noClock && orderAsks ? NewRpgHelpers::OrderWaitMs(this, getMSTime(), TestConstraints::NO_CLOCK_MS) : 0;
-    uint32 const fallbackMs = !noClock ? reactMs : orderMs ? BotEvents::STEP_CHECK_MS : TestConstraints::NO_CLOCK_MS;
+    // LI27j: where the clock goes on (ClockFinds::ClockGoesOn) its next look is no find's. Elsewhere, under `netclock`,
+    // the bot waits for events, known times and the net
+    bool const stands = reactMs == BotEvents::STEP_CHECK_MS;
+    bool const goesOn = ClockFinds::ClockGoesOn({acted, asked, stands && rpgInfo.GetStatus() == RPG_DO_QUEST,
+                                                 bot->isDead() && !bot->HasPlayerFlag(PLAYER_FLAGS_GHOST)});
+    sleepFollows = goesOn && !orderAsks && !sleepPaced;
+    if (sleepFollows && !acted && PerfMonitor::IsEnabled())
+        PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, "Scheduler clock kept"));
+    bool const netOnly = TestConstraints::ClockNet(testConstraints) && !goesOn && !sleepPaced && !bot->IsInCombat() &&
+                         !bot->InBattleground() && !HasGameClientMaster();
+    uint32 const fallbackMs = noClock   ? (orderMs ? BotEvents::STEP_CHECK_MS : TestConstraints::NO_CLOCK_MS)
+                              : netOnly ? TestConstraints::NET_CLOCK_MS
+                                        : reactMs;
     bool byTimer = false;
     uint32 const sleepMs = BotEvents::SleepMs(fallbackMs, timerMs, byTimer);
     if (!byTimer)
@@ -460,15 +474,20 @@ void PlayerbotAI::SleepUntil(uint32 timerMs)
                 uint32 const now = getMSTime();
                 // No later than what else the bot can foresee (LI27c: its next chat reply)
                 constexpr uint32 NET_MS = Planner::QuestFieldExec::ORDER_NET_MS;
-                uint32 const waitMs = noClock ? orderMs : NewRpgHelpers::OrderWaitMs(this, now, NET_MS);
+                // A time that falls into the net's own step of the poll is that time's look, not the net's
+                constexpr uint32 PAST_NET_MS = NET_MS + BotEvents::STEP_CHECK_MS;
+                uint32 const leftMs = noClock ? orderMs : NewRpgHelpers::OrderWaitMs(this, now, PAST_NET_MS);
+                uint32 const waitMs = noClock ? leftMs : std::min(leftMs, NET_MS);
                 uint32 const dueMs = std::min(waitMs, timerMs);
                 // LI27j: no known time ended this wait, so what the look finds is the clock's
-                orderByNet = !noClock && waitMs == NET_MS && timerMs > waitMs;
+                orderByNet = !noClock && leftMs == PAST_NET_MS && timerMs > waitMs;
                 uint32 const stepMs = noClock ? BotEvents::STEP_CHECK_MS : nextAICheckDelay;
                 if (dueMs > stepMs)
                     SetOrderWait(dueMs, stepMs, now);
                 else if (noClock && dueMs && WakeIn(dueMs))
                     sleepCause = BotEvents::Cause::Timer;
+                else
+                    sleepFollows = true;  // its time lies within the poll's next step: that step is a known time's
             }
         }
         return;
