@@ -10,6 +10,7 @@
 #include "ObjectGuid.h"
 #include "Player.h"
 #include "PlayerbotAIBase.h"
+#include <mutex>
 
 class ChatHandler;
 class PlayerbotAI;
@@ -110,6 +111,7 @@ protected:
 private:
     Player* const master;
     PlayerBotErrorMap errors;
+    std::mutex errorsMutex;
     time_t lastErrorTell;
 };
 
