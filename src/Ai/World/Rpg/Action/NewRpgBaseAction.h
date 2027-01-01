@@ -128,8 +128,15 @@ protected:
     bool MoveRandomNear(float moveStep = 50.0f, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL,
                         WorldObject* center = nullptr);
     static constexpr int ROAM_SAMPLES = 8;
+    // What a roam sample is for. Spot: a place the caller names, on the bot's own floor (the core's slope check), the
+    // step to it may be short. Wander: anywhere the mesh leads, GoTo::ROAM_STEP_YARDS or more away
+    enum class RoamKind : uint8
+    {
+        Spot,
+        Wander
+    };
     // One roam sample: valid coords, no water, a carried path (GoTo::RoamCarried), then the order
-    bool OrderRoamSample(float x, float y, float z, MovementPriority priority);
+    bool OrderRoamSample(float x, float y, float z, MovementPriority priority, RoamKind kind = RoamKind::Spot);
     bool ForceToWait(uint32 duration, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
 
     /* QUEST RELATED CHECK */

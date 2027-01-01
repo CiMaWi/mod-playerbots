@@ -414,13 +414,14 @@ bool NewRpgBaseAction::MoveRandomNear(float moveStep, MovementPriority priority,
     {
         float const distance = (0.4f + rand_norm() * 0.6f) * moveStep;
         float const angle = static_cast<float>(rand_norm()) * 2.0f * static_cast<float>(M_PI);
-        if (OrderRoamSample(x + distance * std::cos(angle), y + distance * std::sin(angle), z, priority))
+        if (OrderRoamSample(x + distance * std::cos(angle), y + distance * std::sin(angle), z, priority,
+                            RoamKind::Wander))
             return true;
     }
     return false;
 }
 
-bool NewRpgBaseAction::OrderRoamSample(float x, float y, float z, MovementPriority priority)
+bool NewRpgBaseAction::OrderRoamSample(float x, float y, float z, MovementPriority priority, RoamKind kind)
 {
     Map* const map = bot->GetMap();
     // Judged from the floor its walk starts on: a bot that stands on a thing over that floor (a canopy, a crate) would
@@ -431,7 +432,10 @@ bool NewRpgBaseAction::OrderRoamSample(float x, float y, float z, MovementPriori
     if (!bot->IsInWater() && !bot->IsFlying() && !bot->GetTransport())
         NavMeshSnap::Nearest(map, fromX, fromY, fromZ, WorldTravel::OFF_MESH_ACROSS_YARDS,
                              WorldTravel::OFF_MESH_VERTICAL_YARDS);
-    if (!map->CanReachPositionAndGetValidCoords(bot, fromX, fromY, fromZ, x, y, z))
+    // No slope check for a wander: it compares the two ends' heights with the body's, so a short bot would never step
+    // off a counter. The ray on the mesh and the path below judge the way
+    bool const wanders = kind == RoamKind::Wander;
+    if (!map->CanReachPositionAndGetValidCoords(bot, fromX, fromY, fromZ, x, y, z, true, !wanders))
         return false;
     if (map->IsInWater(bot->GetPhaseMask(), x, y, z, bot->GetCollisionHeight()))
         return false;
@@ -441,7 +445,8 @@ bool NewRpgBaseAction::OrderRoamSample(float x, float y, float z, MovementPriori
     G3D::Vector3 const& end = path.GetActualEndPosition();
     uint32 const type = path.GetPathType();
     float const endYards = std::sqrt((end.x - x) * (end.x - x) + (end.y - y) * (end.y - y) + (end.z - z) * (end.z - z));
-    if (!::GoTo::RoamCarried(type, endYards))
+    float const leastYards = wanders ? ::GoTo::ROAM_STEP_YARDS : 0.0f;
+    if (!::GoTo::RoamCarried(type, endYards, bot->GetExactDist2d(x, y), leastYards))
         return false;
     return MoveCounted(bot->GetMapId(), x, y, z, MeshMove::Kind::Other, path, priority);
 }
