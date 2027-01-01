@@ -8,6 +8,7 @@
 #define PLAYERBOTS_GENERICTRIGGERS_H
 
 #include "HealthTriggers.h"
+#include "KnownTimes.h"
 #include "LifeRules.h"
 #include "Player.h"
 #include "RangeTriggers.h"
@@ -440,15 +441,37 @@ public:
     bool IsCheckedSeldom() const override { return true; }
 
 protected:
+    // The rolls' sides: 1 chance in this many
+    int32 Sides() const;
+    // LI27a: how often each chance trigger fires, by the bot's status (a counter only)
+    void CountFired();
+
     int32 probability;
     uint32 lastCheck;
 };
 
-// `often`: random as every RandomTrigger; a test's `often` constraint makes it fire at every check
-class OftenTrigger : public RandomTrigger
+// LI27i: `often`, `very often`, `random` and `seldom`. Outside a fight and a battleground, whose looks stay, the habit
+// draws the time of its next turn (BotEvents::HabitTurn), on average as often as the die gave it
+class HabitTrigger : public RandomTrigger
 {
 public:
-    OftenTrigger(PlayerbotAI* botAI) : RandomTrigger(botAI, "often", 5) {}
+    // `wakes`: the bot looks at the turn's time. `very often` does not: its loot roll has its own event (LI27c), and
+    // master fishing is a real player's bot, which keeps its looks
+    HabitTrigger(PlayerbotAI* botAI, std::string const name, int32 probability, bool wakes = true)
+        : RandomTrigger(botAI, name, probability), wakes(wakes) {}
+
+    bool IsActive() override;
+
+private:
+    BotEvents::HabitTurn turn;
+    bool wakes;
+};
+
+// `often`: a habit; a test's `often` constraint makes it fire at every check
+class OftenTrigger : public HabitTrigger
+{
+public:
+    OftenTrigger(PlayerbotAI* botAI) : HabitTrigger(botAI, "often", 5) {}
 
     bool IsActive() override;
 };

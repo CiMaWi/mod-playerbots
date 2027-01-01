@@ -325,14 +325,20 @@ bool RandomTrigger::IsActive()
         return false;
 
     lastCheck = getMSTime();
-    int32 k = (int32)(probability / sPlayerbotAIConfig.RandomChangeMultiplier);
-    if (k < 1)
-        k = 1;
-
-    if ((rand() % k) != 0)
+    if ((rand() % Sides()) != 0)
         return false;
 
-    // LI27a: how often each chance trigger fires, by the bot's status (a counter only)
+    CountFired();
+    return true;
+}
+
+int32 RandomTrigger::Sides() const
+{
+    return std::max<int32>(1, static_cast<int32>(probability / sPlayerbotAIConfig.RandomChangeMultiplier));
+}
+
+void RandomTrigger::CountFired()
+{
     if (PerfMonitor::IsEnabled())
     {
         uint32 const status =
@@ -340,12 +346,33 @@ bool RandomTrigger::IsActive()
         PerfMonitor::CountCall(
             sPerfMonitor.acquire(PERF_MON_TOTAL, ClockFinds::ChanceName(getName(), BotStepRows::StatusWord(status))));
     }
-    return true;
+}
+
+bool HabitTrigger::IsActive()
+{
+    if (bot->IsInCombat() || bot->InBattleground())
+    {
+        turn.Forget();
+        return RandomTrigger::IsActive();
+    }
+
+    uint32 const now = getMSTime();
+    bool const comes = turn.Drawn() && !turn.LeftMs(now);
+    if (comes || !turn.Drawn())
+    {
+        double const u = (rand() + 1.0) / (RAND_MAX + 1.0);
+        turn.Draw(now, BotEvents::HabitGapMs(Sides(), BotEvents::HabitRollMs(sPlayerbotAIConfig.RepeatDelay), u));
+    }
+    if (wakes)
+        botAI->LookAt(BotEvents::Due::Habit, turn.LeftMs(now));
+    if (comes)
+        CountFired();
+    return comes;
 }
 
 bool OftenTrigger::IsActive()
 {
-    return TestConstraints::OftenFires(botAI->testConstraints) || RandomTrigger::IsActive();
+    return TestConstraints::OftenFires(botAI->testConstraints) || HabitTrigger::IsActive();
 }
 
 bool WantedInSightTrigger::IsActive() { return (botAI->LastWokenBy() & BotEvents::Sight) != 0; }

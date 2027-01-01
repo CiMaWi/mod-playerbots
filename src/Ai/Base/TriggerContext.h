@@ -405,11 +405,11 @@ private:
     static Trigger* enemy_player_near(PlayerbotAI* botAI) { return new EnemyPlayerNear(botAI); }
     static Trigger* wsg_support_threat(PlayerbotAI* botAI) { return new WsgSupportThreat(botAI); }
     static Trigger* wsg_escort_separated(PlayerbotAI* botAI) { return new WsgEscortSeparated(botAI); }
-    static Trigger* Random(PlayerbotAI* botAI) { return new RandomTrigger(botAI, "random", 20); }
-    static Trigger* seldom(PlayerbotAI* botAI) { return new RandomTrigger(botAI, "seldom", 300); }
+    static Trigger* Random(PlayerbotAI* botAI) { return new HabitTrigger(botAI, "random", 20); }
+    static Trigger* seldom(PlayerbotAI* botAI) { return new HabitTrigger(botAI, "seldom", 300); }
     static Trigger* often(PlayerbotAI* botAI) { return new OftenTrigger(botAI); }
     static Trigger* wanted_in_sight(PlayerbotAI* botAI) { return new WantedInSightTrigger(botAI); }
-    static Trigger* very_often(PlayerbotAI* botAI) { return new RandomTrigger(botAI, "often", 3); }
+    static Trigger* very_often(PlayerbotAI* botAI) { return new HabitTrigger(botAI, "often", 3, false); }
     // every Playerbots.RepeatDelay (probability 1)
     static Trigger* bg_join_check(PlayerbotAI* botAI) { return new RandomTrigger(botAI, "bg join check", 1); }
     static Trigger* EnemyOutOfMelee(PlayerbotAI* botAI) { return new EnemyOutOfMeleeTrigger(botAI); }

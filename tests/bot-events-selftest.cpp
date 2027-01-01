@@ -8,6 +8,7 @@
 // after a check, the health bands a group hears of, the wait for energy and the chain of passes. Exit code 1 on a
 // failed check.
 #include <iostream>
+#include <random>
 #include <set>
 #include <string>
 #include <vector>
@@ -29,6 +30,39 @@ void Check(bool ok, std::string const& what)
         return;
     ++failed;
     std::cout << "FAIL: " << what << "\n";
+}
+
+// Turns per hour of a habit with 1 chance in `sides`, looked at every `minMs` to `maxMs`: the old die (one roll at most
+// in the 2 s RepeatDelay), or the drawn turns
+double HabitsPerHour(bool die, int sides, std::uint32_t minMs, std::uint32_t maxMs)
+{
+    std::mt19937 random(27);
+    std::uniform_int_distribution<std::uint32_t> look(minMs, maxMs);
+    std::uniform_int_distribution<int> roll(0, sides - 1);
+    std::uniform_real_distribution<double> part(0.0, 1.0);
+    BotEvents::HabitTurn turn;
+    // 20000 turns and more; the clock starts near its wrap
+    std::uint64_t const span = std::uint64_t{20000} * sides * 3500;
+    std::uint32_t const start = 0xFFFF0000u;
+    std::uint32_t lastRollMs = start;
+    std::uint64_t turns = 0;
+    for (std::uint64_t at = 0; at < span; at += look(random))
+    {
+        std::uint32_t const now = start + static_cast<std::uint32_t>(at);
+        if (die)
+        {
+            if (now - lastRollMs < 2000)
+                continue;
+            lastRollMs = now;
+            turns += roll(random) == 0;
+            continue;
+        }
+        bool const comes = turn.Drawn() && !turn.LeftMs(now);
+        turns += comes;
+        if (comes || !turn.Drawn())
+            turn.Draw(now, BotEvents::HabitGapMs(sides, BotEvents::HabitRollMs(2000), 1.0 - part(random)));
+    }
+    return turns * 3600000.0 / span;
 }
 }  // namespace
 
@@ -320,6 +354,36 @@ int main()
         Check(PlanDueMs(wait, 2000) == 29000, "plan: a fallback status asks on its own clock");
         wait.fallbackMs = 0;
         Check(PlanDueMs(wait, 2000) == NO_TIME, "plan: nothing asked, nothing awaited");
+    }
+
+    // LI27i: drawn habits come as often as the die gave them at the regular look, whatever the looks' interval
+    for (int const sides : {3, 5, 20, 300})
+    {
+        double const old = HabitsPerHour(true, sides, 1500, 4500);
+        struct Looks
+        {
+            std::uint32_t minMs, maxMs;
+        };
+        for (Looks const looks : {Looks{250, 250}, Looks{1500, 4500}, Looks{4500, 4500}, Looks{9000, 9000}})
+        {
+            // A look rarer than the habit cannot take every turn
+            if (looks.maxMs > 4500 && sides < 20)
+                continue;
+            double const drawn = HabitsPerHour(false, sides, looks.minMs, looks.maxMs);
+            Check(drawn > old * 0.95 && drawn < old * 1.05,
+                  "habit 1 in " + std::to_string(sides) + ", looks to " + std::to_string(looks.maxMs) +
+                      " ms: " + std::to_string(drawn) + " per hour, the die " + std::to_string(old));
+        }
+    }
+    {
+        HabitTurn turn;
+        turn.Draw(1000, 7000);
+        Check(turn.LeftMs(1000) == 7000 && turn.LeftMs(9000) == 0, "habit: the turn comes at its time");
+        turn.Draw(9000, 7000);
+        Check(turn.LeftMs(9000) == 6000, "habit: the next turn runs from the last one, not from the look");
+        turn.Draw(60000, 7000);
+        Check(turn.LeftMs(60000) == 7000, "habit: after a long time without a look the turns start anew");
+        Check(HabitGapMs(1, 3500, 0.5) == 3500 && HabitGapMs(5, 3500, 1.0) == 3500, "habit: one roll at the least");
     }
 
     std::cout << "bot-events selftest: " << (checks - failed) << "/" << checks << " checks passed\n";

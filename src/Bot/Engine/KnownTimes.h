@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -34,6 +35,7 @@ enum class Due : std::uint8_t
     Rest,      // the next step of a recovery
     Promise,   // the promise to hold a neighbour first (HoldFirst.cpp)
     Move,      // the end of the time in which a move to the same place is refused as a repeat
+    Habit,     // the next turn of a small habit (HabitTurn)
     Count
 };
 
@@ -94,6 +96,54 @@ constexpr std::uint32_t WaitLeftMs(std::uint32_t sinceMs, std::uint32_t ms, std:
     std::uint32_t const gone = nowMs - sinceMs;
     return gone < ms ? ms - gone : 0;
 }
+
+// LI27i: a small habit (a chat line, an emote, an invitation) draws the time of its next turn instead of rolling a die
+// at each look, so that fewer looks do not make it rarer. The die rolled at most once in RepeatDelay; at the regular
+// look (1.5 to 4.5 s) and RepeatDelay 2 s that was one roll in 3.5 s, 7/4 of the delay
+constexpr std::uint32_t HabitRollMs(std::uint32_t repeatDelayMs) { return repeatDelayMs * 7 / 4; }
+
+// The wait for the next turn of a habit with 1 chance in `sides` per roll: as many rolls as the die would have taken,
+// drawn at once. `u` is uniform in (0, 1]
+inline std::uint32_t HabitGapMs(std::int32_t sides, std::uint32_t rollMs, double u)
+{
+    double const rolls = sides > 1 ? 1.0 + std::floor(std::log(u) / std::log1p(-1.0 / sides)) : 1.0;
+    return static_cast<std::uint32_t>(std::min(rolls * rollMs, static_cast<double>(1u << 30)));
+}
+
+// The time of one habit's next turn. A turn runs from the one before it, not from the look that took it: the rate does
+// not depend on how often the bot looks
+class HabitTurn
+{
+public:
+    bool Drawn() const { return drawn; }
+    // No turn is waited for: the die decides (a fight, a battleground)
+    void Forget() { drawn = false; }
+
+    // The ms to the turn, 0 once it has come
+    std::uint32_t LeftMs(std::uint32_t nowMs) const
+    {
+        std::int32_t const left = static_cast<std::int32_t>(atMs - nowMs);
+        return left > 0 ? static_cast<std::uint32_t>(left) : 0;
+    }
+
+    // Draws the next turn, `gapMs` after the one that has come. One a whole gap behind comes at the next look; after
+    // a long time without a look (LATE_MS) the turns start anew from now
+    void Draw(std::uint32_t nowMs, std::uint32_t gapMs)
+    {
+        std::uint32_t const late = nowMs - atMs;
+        if (!drawn || late > LATE_MS)
+            atMs = nowMs + gapMs;
+        else
+            atMs = late < gapMs ? atMs + gapMs : nowMs;
+        drawn = true;
+    }
+
+private:
+    static constexpr std::uint32_t LATE_MS = 10000;  // longer than any regular look
+
+    std::uint32_t atMs = 0;
+    bool drawn = false;
+};
 
 // What the planner's job waits for (PlannerHook)
 struct PlanWait
