@@ -123,16 +123,7 @@ bool CastSpellAction::isPossible()
     }
 
     // Spell* currentSpell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL); //not used, line marked for removal.
-    if (Steering::StopsForCast(botAI))
-        return false;
-
-    if (botAI->CanCastSpell(spell, GetTarget()))
-        return true;
-
-    if (bot->isMoving())
-        Steering::CastWishRefused(botAI, AI_VALUE2(uint32, "spell id", spell), GetTarget());
-
-    return false;
+    return !Steering::StopsForCast(botAI) && botAI->CanCastSpell(spell, GetTarget());
 }
 
 bool CastSpellAction::AreaCounted()

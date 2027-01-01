@@ -31,6 +31,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "Strategy.h"
 #include "TestConstraints.h"
 #include "Value.h"
@@ -207,7 +208,15 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                             return true;
                         };
                         // A vetoed reaction is not asked whether it is possible
-                        auto const possible = [&] { return reactionRelevance > 0.0f && reaction->isPossible(); };
+                        auto const possible = [&]
+                        {
+                            if (reactionRelevance <= 0.0f)
+                                return false;
+                            bool const answer = reaction->isPossible();
+                            if (!answer)
+                                Steering::CastWishRefused(botAI, reaction);
+                            return answer;
+                        };
                         auto const deferred = [] { return false; };
                         auto const prerequisites = [&]
                         {

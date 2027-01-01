@@ -620,6 +620,8 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                 bool const answer = AskPossible(action);
                 if (vetoPmo)
                     vetoPmo->finish();
+                if (!answer && relevance > 0)
+                    Steering::CastWishRefused(botAI, action);
                 return answer;
             };
             auto const deferred = [&]

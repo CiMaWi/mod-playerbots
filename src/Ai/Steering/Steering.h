@@ -24,6 +24,7 @@
 #include "SteeringRules.h"
 #include "WayRoundTypes.h"
 
+class Action;
 class ChatHandler;
 class Multiplier;
 class Player;
@@ -423,9 +424,9 @@ void FightRowVetoed(PlayerbotAI* botAI, FightRow row, Multiplier* by);
 // (FightPlaceRules::StepGoesFirst)
 // VP21: round an obstacle it leaves no hold either; the bot stops for `info` once the chaser is far enough
 void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info);
-// pvp-2 VZ4a: the engine had this spell next, and its cast check refused it. While the bot walks on free feet, and only
-// its moving is in the way, the walk ends for it; else nothing
-void CastWishRefused(PlayerbotAI* botAI, std::uint32_t spellId, Unit* target);
+// pvp-2 VZ4a: the engine had this action next, no multiplier against it, and it was not possible. While the bot walks
+// on free feet, and only its moving is in the way of a cast, the walk ends for it; else nothing
+void CastWishRefused(PlayerbotAI* botAI, Action* action);
 // ... its cast check leaves the bot's moving out now
 bool AsksAsStanding(PlayerbotAI const* botAI);
 // ... and until the bot has stopped for it nothing ranked below it goes out: that one's global cooldown would hold the

@@ -43,6 +43,7 @@
 #include "CombatManager.h"
 #include "CombatRecord.h"
 #include "CombatTarget.h"
+#include "CombatTrace.h"
 #include "ControlStrategy.h"
 #include "Creature.h"
 #include "CreatureFacts.h"
@@ -172,6 +173,7 @@ struct StandStore
     std::uint32_t circleCastMs = 0;
     std::uint32_t castWantedMs = 0;  // 0: none
     std::uint32_t castLengthMs = 0;  // ... and how long that one takes
+    std::uint32_t castWantedId = 0;
     // The step out for a control (VP18b): the wish as last asked, when its enemy was last seen, the bot's controls when
     // the stance began, the points its search refused
     CcWished wish;
@@ -1746,14 +1748,16 @@ void ForgetShift(Player* bot, Store& store, FightShiftRules::End why)
     store.shift->lostTold = false;
 }
 
-// The walk on free feet begins, or has ended for `end` (the decision `fight_feet`): why, and how long it lasted
+// The walk on free feet begins, or has ended for `end` (the decision `fight_feet`): why, how long it lasted, and the
+// spell it ended for
 void FeetRow(Player* bot, FightStandRules::Why why)
 {
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::FightFeet, "walk",
                        why == FightStandRules::Why::Shot ? "shooter" : "melee", 0.0f);
 }
 
-void FeetRow(Player* bot, FightStandRules::State const& was, FightStandRules::End end, std::uint32_t now)
+void FeetRow(Player* bot, StandStore const& stand, FightStandRules::State const& was, FightStandRules::End end,
+             std::uint32_t now)
 {
     using FightStandRules::End;
     char const* const reason = end == End::Hides    ? "cover"
@@ -1761,7 +1765,8 @@ void FeetRow(Player* bot, FightStandRules::State const& was, FightStandRules::En
                                : end == End::Needed ? "patient"
                                                     : FightStandRules::WordOf(end);
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::FightFeet, "end", reason,
-                       static_cast<float>(getMSTimeDiff(was.sinceMs, now)) / 1000.0f);
+                       static_cast<float>(getMSTimeDiff(was.sinceMs, now)) / 1000.0f, {},
+                       end == End::Bar && stand.castWantedMs ? stand.castWantedId : 0);
 }
 
 // The end of a stance or its place (positioning VP14a, `Stand` rows): an order with the action's name; id the anchor's
@@ -1832,7 +1837,7 @@ void ForgetStand(Player* bot, Store& store, FightStandRules::End why)
     if (store.stand->state.stance != FightStandRules::Stance::Open)
         StandEndRow(bot, *store.stand, store.stand->state, why, getMSTime());
     if (store.stand->state.stance == FightStandRules::Stance::Feet)
-        FeetRow(bot, store.stand->state, why, getMSTime());
+        FeetRow(bot, *store.stand, store.stand->state, why, getMSTime());
     StandSumRows(bot, store.stand->tally);
     store.stand.reset();
 }
@@ -5507,7 +5512,7 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
     StandRows(bot, stand, was, f, r, now);
     bool const onFeet = r.state.stance == Stance::Feet;
     if (was.stance == Stance::Feet && !onFeet)
-        FeetRow(bot, was, r.ended, now);
+        FeetRow(bot, stand, was, r.ended, now);
     if (onFeet && was.stance != Stance::Feet)
         FeetRow(bot, r.state.why);
     if (onFeet && r.changed)
@@ -7230,6 +7235,7 @@ void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info)
     {
         store->stand->castWantedMs = FightStandRules::Stamp(now);
         store->stand->castLengthMs = CastLength(botAI->GetBot(), info);
+        store->stand->castWantedId = info->Id;
     }
     if ((store->stand && (store->stand->holds || store->stand->castsUntilMs)) || LeadDue(botAI, info))
         return;
@@ -7243,7 +7249,7 @@ void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info)
     botAI->AddWork(BotWork::Steer);
 }
 
-void CastWishRefused(PlayerbotAI* botAI, std::uint32_t spellId, Unit* target)
+void CastWishRefused(PlayerbotAI* botAI, Action* action)
 {
     constexpr float STOP_SECONDS = 0.15f;  // the bot runs on through the global cooldown and stops just before its end
     Store* const store = botAI->steering.get();
@@ -7251,7 +7257,9 @@ void CastWishRefused(PlayerbotAI* botAI, std::uint32_t spellId, Unit* target)
         store->stand->state.stance != FightStandRules::Stance::Feet || CastWanted(*store->stand, getMSTime()))
         return;
     Player* const bot = botAI->GetBot();
-    SpellInfo const* const info = spellId && target ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    std::uint32_t const spellId = bot->isMoving() ? CombatTrace::SpellOf(botAI, action) : 0;
+    Unit* const target = spellId ? action->GetTarget() : nullptr;
+    SpellInfo const* const info = target ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
     if (!info || GlobalLeft(bot) > STOP_SECONDS || !MoveBreaks(info, info->CalcCastTime(bot)))
         return;
     // The cast check lets one out of range through, for a walk into it
