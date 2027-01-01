@@ -131,8 +131,7 @@ void CheckLookup(PlayerbotAI* botAI, AwarenessRetreatMultiplier::Lookup& lookup)
     for (size_t i = 0; i < view->count; ++i)
     {
         spec::Row const& row = view->rows[i];
-        // A tool cast first before a fight is due before it alone: its row makes the tool no attack in a flight
-        if (spec::IsHoldFirst(row))
+        if (!AwarenessRules::FlightGateReads(row))
             continue;
         // keyed by the action's own name, which the gate is asked with: a snare action is named after its target
         // ("hamstring on snare target" for the row "hamstring"), AS12b

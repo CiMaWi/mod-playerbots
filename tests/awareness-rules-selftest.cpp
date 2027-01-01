@@ -16423,6 +16423,11 @@ void TestAs12bNames()
     for (Kind const other : {Kind::Defensive, Kind::Dispel, Kind::MoveTool, Kind::Heal, Kind::Form, Kind::Renewal,
                              Kind::Recover, Kind::Control})
         Check(!FlightAttackKind(other), "flight gate: the survive, move, hinder and upkeep kinds are no attack");
+
+    spec::Row const plain = spec::Defensive("any", spec::HealthTier::Medium);
+    spec::Row const small = spec::Defensive("any", spec::HealthTier::Medium).When(spec::Trigger(spec::SMALL_DEFENCE));
+    Check(FlightGateReads(plain) && !FlightGateReads(small) && !FlightGateReads(spec::HoldFirst("any")),
+          "flight gate: a row that stands in arenas only or before a fight only is not read");
 }
 
 // AS12b (AS.27, AS.36 tentative): the forecast counts a ready tool as used now. Any hostile spell on a chaser restarts

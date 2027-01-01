@@ -27,6 +27,11 @@ struct FlightGateRow
     bool castTime = false;
 };
 
+// Whether the gate reads the row. A tool cast first before a fight is due before it alone: its row makes the tool no
+// attack in a flight. A small defence's row stands in arenas only, where the enemies are players and nobody flees: it
+// opens no flight to its tool
+constexpr bool FlightGateReads(spec::Row const& row) { return !spec::IsHoldFirst(row) && !spec::IsSmallDefence(row); }
+
 // Whether a row's action may run: always outside a flight; during one only an instant tool of AS.28's four purposes:
 // survive (a defensive; a heal of the bot: scope Self, or of one whose target is the bot itself), get away (a move
 // tool of purpose Escape), hinder (a control row), get free (a move tool of purpose Free: its own mask and rule decide

@@ -37,6 +37,7 @@ uint32 PlayersOn(Player const* bot);
 
 // Whether the small defences' arena rows stand (spec::IsSmallDefence; pvp-2 VZ10, Tune.h def.sees)
 bool SmallDefences(PlayerbotAI* botAI);
+
 // Against players a mage's last mana is Ice Block's while that is ready and Hypothermia does not bar it: Mana Shield
 // burns the mana to its end (VR18)
 bool KeepsManaForIceBlock(Player* bot);
