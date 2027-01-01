@@ -17,6 +17,8 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "BlockedWayRules.h"
@@ -1661,10 +1663,11 @@ struct PlaceNode
     float x{0.0f};
     float y{0.0f};
     float z{0.0f};
-    bool needed{false};  // a present member has an open need there
+    bool needed{false};      // a present member has an open need there
+    std::uint32_t quest{0};  // that need's quest; a node that several quests need is listed once for each
 };
 
-// WS19e: a node of the place the group saw empty, until its respawn (getMSTime's clock)
+// A node of the place the group saw empty, until its respawn (getMSTime's clock)
 struct EmptyNote
 {
     std::uint32_t node{0};
@@ -1682,7 +1685,7 @@ struct Spot
     std::uint32_t node{0};  // the held stop's: a move on to another node of its place keeps it
     std::array<SpotMark, SPOT_MARKS> busy{};
     std::uint32_t at{0};           // WS19e: the node of the place the spot stands at (the stop's until it moves on)
-    std::vector<EmptyNote> empty;  // WS19e: the nodes of the place the group left empty, each until its respawn
+    std::vector<EmptyNote> empty;  // the nodes of the place the group saw empty, each until its respawn
 
     // A member arrived at the stop at `stopNode`, standing at x, y: the first sets the spot there. A spot of another
     // stop gives way (the board clears it with its stop; this keeps a stale one from leading)
@@ -1699,22 +1702,25 @@ struct Spot
         z = atZ;
     }
 
-    // WS19e: the group left `place` empty and its respawn is still ahead
+    // The group saw `place` empty and its respawn is still ahead
     bool SeenEmpty(std::uint32_t place, std::uint32_t nowMs) const
     {
         return std::any_of(empty.begin(), empty.end(),
                            [place, nowMs](EmptyNote const& note) { return note.node == place && note.Live(nowMs); });
     }
 
-    // WS19e: the spot moves on to the next node of the place (SpotWord::Next); the node it leaves is noted empty
-    // until `leftUntilMs`, its respawn. Notes past their respawn give way; the marks stay (the spot was idle)
-    void MoveOn(PlaceNode const& next, std::uint32_t leftUntilMs, std::uint32_t nowMs)
+    // A look saw these nodes empty. A note still running keeps its time; notes past their respawn give way
+    void NoteEmpty(std::span<EmptyNote const> seen, std::uint32_t nowMs)
     {
-        std::uint32_t const left = at;
-        std::erase_if(empty, [nowMs, left](EmptyNote const& note) { return !note.Live(nowMs) || note.node == left; });
-        EmptyNote const note{left, leftUntilMs};
-        if (left && note.Live(nowMs))
-            empty.push_back(note);
+        std::erase_if(empty, [nowMs](EmptyNote const& note) { return !note.Live(nowMs); });
+        for (EmptyNote const& note : seen)
+            if (note.node && note.Live(nowMs) && !SeenEmpty(note.node, nowMs))
+                empty.push_back(note);
+    }
+
+    // WS19e: the spot moves on to the next node of the place (SpotWord::Next); the marks stay (the spot was idle)
+    void MoveOn(PlaceNode const& next)
+    {
         set = true;
         at = next.node;
         x = next.x;
@@ -1787,7 +1793,7 @@ struct SpotChoice
 };
 
 // WS19e (WS.71): the place's next node for a spot whose look found nothing: the nearest to the spot (ties by the lower
-// id) that a present member needs, other than the one it stands at, and that the group has not left empty since its
+// id) that a present member needs, other than the one it stands at, and that the group has not seen empty since its
 // respawn. None: every such node is noted
 inline std::optional<PlaceNode> NextNode(Spot const& spot, std::span<PlaceNode const> place, std::uint32_t nowMs)
 {
@@ -1834,6 +1840,48 @@ inline SpotChoice SpotAnswer(std::vector<Candidate>& candidates, Spot const& spo
     if (!next)
         return {SpotWord::Wait, spot.x, spot.y, spot.z};
     return {SpotWord::Next, next->x, next->y, next->z, next->node};
+}
+
+// Planner-10 PK1 (PK.1): the nodes of `place` that a look from (x, y) which found nothing saw empty: those in the look
+// (NodeRoute::InLook), nearest first, the lower id at a tie. The spot's own node `at` needs no sight line: the member
+// stands beside it
+template <typename Visible>
+inline std::vector<PlaceNode> EmptiedByLook(std::span<PlaceNode const> place, std::uint32_t at, float x, float y,
+                                            float reachYards, Visible const& visible)
+{
+    std::vector<std::pair<float, PlaceNode>> seen;
+    for (PlaceNode const& one : place)
+    {
+        auto const sees = [&](float atX, float atY, float atZ) { return one.node == at || visible(atX, atY, atZ); };
+        if (std::optional<float> const squared = NodeRoute::InLook(one.x, one.y, one.z, x, y, reachYards, sees))
+            seen.emplace_back(*squared, one);
+    }
+    std::sort(seen.begin(), seen.end(),
+              [](auto const& a, auto const& b)
+              {
+                  return std::tie(a.first, a.second.node, a.second.quest) <
+                         std::tie(b.first, b.second.node, b.second.quest);
+              });
+    std::vector<PlaceNode> nearest;
+    for (auto const& [squared, one] : seen)
+        nearest.push_back(one);
+    return nearest;
+}
+
+// PK1: a member's look at the idle spot that found nothing and saw `seen` empty: the answer over the place with those
+// nodes noted. Next moves the spot on; Next and Wait keep the notes, any other answer leaves the spot as it was
+inline SpotChoice EmptyLookAt(Spot& spot, std::span<EmptyNote const> seen, std::span<PlaceNode const> place, float x,
+                              float y, float helpYards, std::uint32_t nowMs)
+{
+    Spot after = spot;
+    after.NoteEmpty(seen, nowMs);
+    std::vector<Candidate> none;
+    SpotChoice const choice = SpotAnswer(none, after, x, y, after.Idle(nowMs), helpYards, place, nowMs);
+    if (choice.word == SpotWord::Next)
+        after.MoveOn({choice.node, choice.x, choice.y, choice.z, true});
+    if (choice.word == SpotWord::Next || choice.word == SpotWord::Wait)
+        spot = std::move(after);
+    return choice;
 }
 
 // Groups GR26a (GR.27): whether a walk towards the group's spot still serves. Its end lies `endToSpot` yards from the

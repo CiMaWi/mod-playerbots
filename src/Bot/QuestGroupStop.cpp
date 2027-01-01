@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <cmath>
 #include <mutex>
+#include <span>
+#include <utility>
+#include <vector>
 
 #include "AwarenessRules.h"
 #include "GroupRoute.h"
@@ -114,11 +117,36 @@ bool QuestGroupBoard::MoveSpot(uint64 member, uint32 node, float x, float y, flo
     return true;
 }
 
-Planner::QuestFieldExec::SpotChoice QuestGroupBoard::MoveSpotOn(
-    uint64 member, uint32 node, uint32 at, std::vector<Planner::QuestFieldExec::PlaceNode> const& place,
-    uint32 leftUntilMs, float atX, float atY)
+std::vector<Planner::QuestFieldExec::PlaceNode> QuestGroupBoard::PublishPlace(
+    uint64 member, uint32 node, uint32 at, std::vector<Planner::QuestFieldExec::PlaceNode> place)
 {
     using Planner::QuestFieldExec::PlaceNode;
+    if (!_members.load(std::memory_order_relaxed) || !node)
+        return {};
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Member* own = nullptr;
+    State::Entry* const entry = _state->EntryOf(member, &own);
+    if (!entry || own->away || entry->stop.hold.Held().node != node)
+        return {};
+    Planner::QuestFieldExec::Spot const& spot = entry->stop.spot;
+    if (!spot.set || spot.node != node || spot.at != at)
+        return {};
+    State::MemberAtStop& mine = entry->stop.members[member];
+    mine.place = std::move(place);
+    mine.placeNode = node;
+    uint32 const now = getMSTime();
+    std::vector<PlaceNode> open = entry->PlaceAt(node);
+    std::erase_if(open, [&spot, now](PlaceNode const& one) { return spot.SeenEmpty(one.node, now); });
+    if (at && !spot.SeenEmpty(at, now) &&
+        std::none_of(open.begin(), open.end(), [at](PlaceNode const& one) { return one.node == at; }))
+        open.push_back({at, spot.x, spot.y, spot.z, false});
+    return open;
+}
+
+Planner::QuestFieldExec::SpotChoice QuestGroupBoard::MoveSpotOn(
+    uint64 member, uint32 node, uint32 at, std::span<Planner::QuestFieldExec::EmptyNote const> seen, float atX,
+    float atY)
+{
     Planner::QuestFieldExec::SpotChoice choice;  // Stay
     if (!_members.load(std::memory_order_relaxed) || !node)
         return choice;
@@ -130,29 +158,10 @@ Planner::QuestFieldExec::SpotChoice QuestGroupBoard::MoveSpotOn(
     Planner::QuestFieldExec::Spot& spot = entry->stop.spot;
     if (!spot.set || spot.node != node || spot.at != at)
         return choice;
-    State::MemberAtStop& mine = entry->stop.members[member];
-    mine.place = place;
-    mine.placeNode = node;
-    // The place: the nodes the present members published for this stop, each once
-    std::vector<PlaceNode> nodes;
-    for (auto const& [guid, mate] : entry->members)
-    {
-        State::MemberAtStop const& there = entry->stop.members[guid];
-        if (!mate.away && !there.partyAway && there.placeNode == node)
-            for (PlaceNode const& one : there.place)
-                if (std::none_of(nodes.begin(), nodes.end(),
-                                 [&one](PlaceNode const& known) { return known.node == one.node; }))
-                    nodes.push_back(one);
-    }
-    uint32 const now = getMSTime();
-    std::vector<Planner::QuestFieldExec::Candidate> none;
-    choice = Planner::QuestFieldExec::SpotAnswer(none, spot, atX, atY, spot.Idle(now),
-                                                 AwarenessRules::STRENGTH.helpYards, nodes, now);
+    choice = Planner::QuestFieldExec::EmptyLookAt(spot, seen, entry->PlaceAt(node), atX, atY,
+                                                  AwarenessRules::STRENGTH.helpYards, getMSTime());
     if (choice.word == Planner::QuestFieldExec::SpotWord::Next)
-    {
-        spot.MoveOn({choice.node, choice.x, choice.y, choice.z, true}, leftUntilMs, now);
         _state->MarkWork(*entry, member);  // LG17
-    }
     return choice;
 }
 

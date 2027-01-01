@@ -766,7 +766,9 @@ struct EmptySeen
     std::uint32_t sinceMs{0};
 };
 
-constexpr std::size_t MAX_EMPTIED = 8;
+// Planner-10 PK1: above the nodes of the largest place, 37 of one quest within 200 yards (the next has 25), so one
+// place does not push out its own first nodes. 8 bytes a node: at most 512 a bot, and as much in each of its snapshots
+constexpr std::size_t MAX_EMPTIED = 64;
 
 // The goals whose product is experience or money: a grind or a gather gains XP without a log change
 inline bool XpIsProgress(Goals::GoalKind kind)

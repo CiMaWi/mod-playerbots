@@ -14,6 +14,8 @@
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include "AwarenessRules.h"
 #include "DungeonAsk.h"
@@ -213,7 +215,7 @@ struct QuestGroupBoard::State
         // Kept: the key of `restWait`
         uint32 restNode = 0;
         // Dropped, WS19a (WS.71): its place of the stop at `placeNode` as its last empty look at the spot read it
-        // (MoveSpotOn)
+        // (PublishPlace)
         std::vector<Planner::QuestFieldExec::PlaceNode> place;
         // Dropped: the key of `place`
         uint32 placeNode = 0;
@@ -306,6 +308,27 @@ struct QuestGroupBoard::State
                                    auto const it = members.find(guid);
                                    return it != members.end() && (it->second.inputs.snapshot || it->second.away);
                                });
+        }
+
+        // The place of the stop at `node`: the nodes its present members published for it, once for each quest
+        std::vector<Planner::QuestFieldExec::PlaceNode> PlaceAt(uint32 node) const
+        {
+            using Planner::QuestFieldExec::PlaceNode;
+            std::vector<PlaceNode> nodes;
+            for (auto const& [guid, mate] : members)
+            {
+                auto const there = stop.members.find(guid);
+                if (!mate.away && there != stop.members.end() && !there->second.partyAway &&
+                    there->second.placeNode == node)
+                    nodes.insert(nodes.end(), there->second.place.begin(), there->second.place.end());
+            }
+            auto const key = [](PlaceNode const& one) { return std::pair(one.node, one.quest); };
+            std::sort(nodes.begin(), nodes.end(),
+                      [&key](PlaceNode const& a, PlaceNode const& b) { return key(a) < key(b); });
+            nodes.erase(std::unique(nodes.begin(), nodes.end(),
+                                    [&key](PlaceNode const& a, PlaceNode const& b) { return key(a) == key(b); }),
+                        nodes.end());
+            return nodes;
         }
 
         // Groups-2 GR26b: the map of the group's stop; none before its first plan

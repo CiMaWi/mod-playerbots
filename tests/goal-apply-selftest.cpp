@@ -746,25 +746,47 @@ void SeenEmpty()
               "empty: a dry end at the node closes its field work beside it, and a node "
               "seen empty again counts from the newer look");
         for (std::uint32_t i = 0; i < MAX_EMPTIED + 2; ++i)
-            NoteEmpty(goals, 100 - i, start + 10000 + i);
+            NoteEmpty(goals, 1000 - i, start + 10000 + i);
         NodeMemory const many = NodesAt(goals, start + 20000);
         bool const sorted = std::is_sorted(many.emptied.begin(), many.emptied.end(),
                                            [](EmptiedNode const& x, EmptiedNode const& y) { return x.node < y.node; });
         bool const newest = many.emptied.size() == MAX_EMPTIED &&
-                            many.emptied.front().node == 100 - (MAX_EMPTIED + 1) && many.emptied.back().node == 100 - 2;
+                            many.emptied.front().node == 1000 - (MAX_EMPTIED + 1) &&
+                            many.emptied.back().node == 1000 - 2;
         Release(goals);
         Check(sorted && newest && NodesAt(goals, start + 20000) == NodeMemory{},
               "empty: at most MAX_EMPTIED nodes, the newest, listed by node; a test's release forgets them");
         // PN34: the look's neighbours, nearest first, more than the cap
-        std::vector<std::uint32_t> const inSight{7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+        std::vector<std::uint32_t> inSight;
+        for (std::uint32_t i = 0; i < MAX_EMPTIED + 2; ++i)
+            inSight.push_back(7 + i);
         NoteEmpty(goals, 3, start);
         NoteSeenEmpty(goals, 9, inSight, start + 1000);
         std::vector<std::uint32_t> kept;
         for (EmptySeen const& seen : goals.emptied)
             kept.push_back(seen.node);
-        Check(kept == std::vector<std::uint32_t>{14, 13, 12, 11, 10, 8, 7, 9},
+        std::vector<std::uint32_t> wanted;
+        for (std::uint32_t node = 7 + MAX_EMPTIED - 1; node >= 7; --node)
+            if (node != 9)
+                wanted.push_back(node);
+        wanted.push_back(9);
+        Check(kept.size() == MAX_EMPTIED && kept == wanted,
               "empty: a look stamps the held node and its nearest, the held node newest, the oldest and the farthest "
               "gone (mutant: the held node first, so the cap drops it)");
+        // PK1: the largest place of one quest (37 nodes within 200 yards), seen in looks of up to 13, each after the
+        // last: its first node is still known at the end (mutant: a memory of 8 forgets it, and the plan leads back to
+        // it)
+        Release(goals);
+        for (std::uint32_t first = 1; first <= 37; first += 13)
+        {
+            std::vector<std::uint32_t> look;
+            for (std::uint32_t node = first; node < std::min(first + 13, 38u); ++node)
+                look.push_back(node);
+            NoteSeenEmpty(goals, first, look, start + first * 1000);
+        }
+        NodeMemory const place = NodesAt(goals, start + 60000);
+        Check(place.emptied.size() == 37 && place.emptied.front().node == 1 && place.emptied.back().node == 37,
+              "empty: the memory holds the largest place whole");
     }
 
     {

@@ -178,17 +178,21 @@ bool SpawnedObject(Map* map, uint32 spawn)
     return std::any_of(objects.begin(), objects.end(), [](GameObject const* object) { return object->isSpawned(); });
 }
 
-// Planner-3 PV6 (PV.2): the soonest return of the spawns that give the open objectives of the quest at its listed
-// nodes; none when no such spawn has a respawn time. Read once a look saw every listed node empty
-std::optional<QuestAside::Respawn> ListedRespawn(Player* bot, uint32 questId, std::vector<uint32> const& listed)
+// The sources of the quest's open objectives for this bot. `asTaken`: every objective counts as open, whatever its log
+// says (a quest another member holds); none while the index builds
+std::vector<QuestFields::NeedSource> OpenSources(Player* bot, uint32 questId, bool asTaken = false)
 {
     std::shared_ptr<QuestIndex const> const index = Quests();
-    std::shared_ptr<NodeTargets const> const targets = Nodes();
-    if (!index || !targets)
-        return std::nullopt;
+    if (!index)
+        return {};
     std::vector<QuestSlot> slots;
-    FillSlots(bot, slots);
-    std::erase_if(slots, [questId](QuestSlot const& slot) { return slot.quest != questId; });
+    if (asTaken)
+        slots.emplace_back().quest = questId;
+    else
+    {
+        FillSlots(bot, slots);
+        std::erase_if(slots, [questId](QuestSlot const& slot) { return slot.quest != questId; });
+    }
     Group const* const group = bot->GetGroup();
     uint32 const groupSize = group ? group->GetMembersCount() : 1;
     uint8 const team = bot->GetTeamId() == TEAM_HORDE ? 1 : 0;
@@ -199,9 +203,20 @@ std::optional<QuestAside::Respawn> ListedRespawn(Player* bot, uint32 questId, st
     for (QuestFields::Need const& need : QuestFields::Needs(*index, slots, team, pricing, groupSize))
         if (need.objective != QuestFields::HAND_IN && need.objective != QuestFields::TAKE)
             sources.insert(sources.end(), need.sources.begin(), need.sources.end());
+    return sources;
+}
+
+// Planner-3 PV6 (PV.2): the soonest return of the spawns of these sources at the nodes; none when no such spawn has a
+// respawn time. Read once a look saw the nodes empty
+std::optional<QuestAside::Respawn> SpawnsReturn(Player* bot, std::vector<QuestFields::NeedSource> const& sources,
+                                                std::vector<uint32> const& nodes)
+{
+    std::shared_ptr<NodeTargets const> const targets = Nodes();
+    if (!targets || sources.empty())
+        return std::nullopt;
     time_t const now = GameTime::GetGameTime().count();
     std::optional<QuestAside::Respawn> best;
-    for (uint32 const node : listed)
+    for (uint32 const node : nodes)
         for (NodeMember const& member : targets->MembersOf(node))
         {
             if (std::none_of(sources.begin(), sources.end(), [&member](QuestFields::NeedSource const& source)
@@ -240,6 +255,12 @@ std::optional<QuestAside::Respawn> ListedRespawn(Player* bot, uint32 questId, st
                 best = one;
         }
     return best;
+}
+
+// The same for the quest's open objectives at its listed nodes
+std::optional<QuestAside::Respawn> ListedRespawn(Player* bot, uint32 questId, std::vector<uint32> const& listed)
+{
+    return SpawnsReturn(bot, OpenSources(bot, questId), listed);
 }
 
 // Planner PN34 (PN.50): the nodes of the order's field needs a look from where the bot stands covers, nearest first;
@@ -360,37 +381,82 @@ void EndAtSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Ques
 }
 }  // namespace
 
-uint32 StopPlace(Player* bot, QuestOrderRun const& run, uint32 left, std::vector<QuestFieldExec::PlaceNode>& place)
+std::vector<QuestFieldExec::PlaceNode> StopPlace(Player* bot, QuestOrderRun const& run)
 {
     // A node of the place is one the group could reach within the stop; a farther one is the planner's to choose
     constexpr float PLACE_YARDS = 200.0f;
-    constexpr std::uint64_t MAX_NOTE_MS = 60 * 60 * 1000;  // a note outlives no stop (getMSTime's clock wraps)
-    place.clear();
-    std::optional<std::uint64_t> backMs;
+    std::vector<QuestFieldExec::PlaceNode> place;
     TravelGraph const& graph = TravelGraph::Instance();
-    if (graph.IsReady())
-        for (uint32 const quest : FieldQuests(run.order))
+    if (!graph.IsReady())
+        return place;
+    for (uint32 const quest : FieldQuests(run.order))
+    {
+        std::vector<uint32> listed = ListedNodes(bot, quest);
+        std::sort(listed.begin(), listed.end());
+        listed.erase(std::unique(listed.begin(), listed.end()), listed.end());
+        for (uint32 const id : listed)
         {
-            std::vector<uint32> const listed = ListedNodes(bot, quest);
-            for (uint32 const id : listed)
-            {
-                auto const known = [id](QuestFieldExec::PlaceNode const& one) { return one.node == id; };
-                uint32 const index = graph.IndexOfId(id);
-                if (index == TravelGraph::NO_NODE || std::any_of(place.begin(), place.end(), known))
-                    continue;
-                TravelGraphNode const& at = graph.GetNode(index);
-                if (at.mapId == bot->GetMapId() && std::hypot(at.x - run.order.x, at.y - run.order.y) <= PLACE_YARDS)
-                    place.push_back({id, at.x, at.y, at.z, true});
-            }
-            if (!left || std::find(listed.begin(), listed.end(), left) == listed.end())
+            uint32 const index = graph.IndexOfId(id);
+            if (index == TravelGraph::NO_NODE)
                 continue;
-            if (std::optional<QuestAside::Respawn> const back = ListedRespawn(bot, quest, {left});
-                back && (!backMs || back->pendingMs < *backMs))
+            TravelGraphNode const& at = graph.GetNode(index);
+            if (at.mapId == bot->GetMapId() && std::hypot(at.x - run.order.x, at.y - run.order.y) <= PLACE_YARDS)
+                place.push_back({id, at.x, at.y, at.z, true, quest});
+        }
+    }
+    return place;
+}
+
+std::vector<QuestFieldExec::EmptyNote> EmptyInSight(Player* bot, QuestOrderRun const& run, uint32 at,
+                                                    std::vector<QuestFieldExec::PlaceNode> const& open)
+{
+    constexpr std::uint64_t MAX_NOTE_MS = 60 * 60 * 1000;  // a note outlives no stop (getMSTime's clock wraps)
+    std::vector<QuestFieldExec::PlaceNode> const seen =
+        QuestFieldExec::EmptiedByLook(open, at, bot->GetPositionX(), bot->GetPositionY(), QuestFieldExec::REACH_YARDS,
+                                      [bot](float x, float y, float z) { return bot->IsWithinLOS(x, y, z); });
+    std::vector<std::pair<uint32, std::vector<QuestFields::NeedSource>>> known;  // by quest
+    auto const sourcesOf = [bot, &known](uint32 quest) -> std::vector<QuestFields::NeedSource> const&
+    {
+        for (auto const& [held, sources] : known)
+            if (held == quest)
+                return sources;
+        std::vector<QuestFields::NeedSource> sources = OpenSources(bot, quest);
+        if (sources.empty())
+            sources = OpenSources(bot, quest, true);
+        return known.emplace_back(quest, std::move(sources)).second;
+    };
+    std::vector<QuestFieldExec::EmptyNote> notes;
+    uint32 const now = getMSTime();
+    for (std::size_t first = 0; first < seen.size();)
+    {
+        uint32 const node = seen[first].node;
+        std::optional<std::uint64_t> backMs;
+        for (; first < seen.size() && seen[first].node == node; ++first)
+        {
+            if (!seen[first].quest)
+                continue;
+            std::optional<QuestAside::Respawn> const back = SpawnsReturn(bot, sourcesOf(seen[first].quest), {node});
+            if (back && (!backMs || back->pendingMs < *backMs))
                 backMs = back->pendingMs;
         }
-    std::uint64_t const noteMs =
-        backMs ? *backMs + QuestAside::RESPAWN_MARGIN_MS : QuestFieldExec::QuickMs(run, QuestFieldExec::LOOK_MS);
-    return getMSTime() + static_cast<uint32>(std::min(noteMs, MAX_NOTE_MS));
+        std::uint64_t const noteMs =
+            backMs ? *backMs + QuestAside::RESPAWN_MARGIN_MS : QuestFieldExec::QuickMs(run, QuestFieldExec::LOOK_MS);
+        notes.push_back({node, now + static_cast<uint32>(std::min(noteMs, MAX_NOTE_MS))});
+    }
+    return notes;
+}
+
+void RememberEmpty(PlayerbotAI* botAI, QuestOrder const& order, uint32 at,
+                   std::vector<QuestFieldExec::EmptyNote> const& seen)
+{
+    if (!botAI || seen.empty() || !botAI->planner.goals || !GoalApply::IsRouteOrder(*botAI->planner.goals, order))
+        return;
+    std::vector<uint32> nodes;
+    for (QuestFieldExec::EmptyNote const& note : seen)
+        nodes.push_back(note.node);
+    // The spot's own node is not among them when its note still runs
+    uint32 const held = std::find(nodes.begin(), nodes.end(), at) != nodes.end() ? at : 0;
+    GoalApply::NoteSeenEmpty(*botAI->planner.goals, held, nodes, getMSTime());
 }
 
 namespace
