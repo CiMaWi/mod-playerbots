@@ -36,6 +36,7 @@
 #include "ScriptMgr.h"
 #include "SkillStrategy.h"
 #include "Spell.h"
+#include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "StringFormat.h"
@@ -383,6 +384,14 @@ void Queue(std::shared_ptr<MatchTrace> trace)
         pmo->finish();
 }
 
+// A snare, daze or chill: a slower run that another unit put on it (stealth and other own auras are not one)
+bool SlowedByAnother(Player const* player)
+{
+    Unit::AuraEffectList const& slows = player->GetAuraEffectsByType(SPELL_AURA_MOD_DECREASE_SPEED);
+    return std::any_of(slows.begin(), slows.end(),
+                       [player](AuraEffect const* slow) { return slow->GetCasterGUID() != player->GetGUID(); });
+}
+
 // Map thread, once per map update of a traced arena: queues a closed trace, and once a second the positions of the
 // participants (or drops the trace when its match has run past MaxAge without an end)
 void OnArenaMapUpdate(Map* map)
@@ -445,7 +454,7 @@ void OnArenaMapUpdate(Map* map)
         row.Extra2 = static_cast<uint8>(std::min(100L, std::lround(player->GetPowerPct(POWER_MANA))));
         row.Other = player->GetTarget().IsPlayer() ? player->GetTarget().GetCounter() : 0;
         row.Spell = player->GetUnitMovementFlags();
-        row.With = (player->isMoving() ? 1 : 0) | (player->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) ? 2 : 0);
+        row.With = (player->isMoving() ? 1 : 0) | (SlowedByAnother(player) ? 2 : 0);
         row.Speed = static_cast<uint8>(std::min(255L, std::lround(player->GetSpeed(MOVE_RUN) * 10.0f)));
         row.X = player->GetPositionX();
         row.Y = player->GetPositionY();

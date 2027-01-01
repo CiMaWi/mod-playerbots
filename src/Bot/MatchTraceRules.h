@@ -159,7 +159,7 @@ struct Place
     std::uint32_t moveFlags;
     bool moving;
     std::uint8_t speed;  // what the unit could run, in tenths of a yard a second
-    bool slowed;         // under a snare, daze or chill (a root is a cc_on row)
+    bool slowed;         // under another's snare, daze or chill (a root is a cc_on row)
 };
 
 inline std::string PlaceJson(std::uint32_t ms, std::uint64_t unit, Place const& place)
