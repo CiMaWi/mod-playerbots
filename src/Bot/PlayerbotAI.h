@@ -844,6 +844,10 @@ public:
     void LookAgainIn(uint32 ms) { lookAgainMs = std::min(lookAgainMs, ms); }
     // Logic cost LI27h: a wait outside a fight names its end (KnownTimes.h): the bot looks then, whatever looks before
     void LookAt(BotEvents::Due due, uint32 inMs) { knownTimes.Name(due, getMSTime(), inMs); }
+    // Whether a time of this kind was named and lies ahead
+    bool TimeAhead(BotEvents::Due due) const { return knownTimes.Ahead(due, getMSTime()); }
+    // Logic cost LI27k: what the bot waits for hangs on its own walk (BotEvents::WAY_LOOK_MS); nothing while it stands
+    void LookOnWay(BotEvents::Due due, uint32 inMs = BotEvents::WAY_LOOK_MS);
     // Whether a wait of `ms` since `sinceMs` goes on; it names its end
     bool Waits(uint32 sinceMs, uint32 ms, BotEvents::Due due)
     {
@@ -1105,6 +1109,7 @@ protected:
     // action the engine ran in this pass and the one that ran last before it
     std::atomic<uint32> events{0};
     bool wasMoving = false;
+    bool wasOutdoors = false;
     bool wasCasting = false;
     uint32 lastEngineMs = 0;  // the check the engine ran in last
     ObjectGuid lastVictim;

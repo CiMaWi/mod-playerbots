@@ -112,6 +112,12 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         seen |= BotEvents::MoveEnd;
     wasMoving = moving;
 
+    // LI27k: on foot out of a building, where no mount goes
+    bool const outdoors = bot->IsOutdoors();
+    if (outdoors && !wasOutdoors && !inCombat && !bot->IsMounted())
+        seen |= BotEvents::Work;
+    wasOutdoors = outdoors;
+
     bool const casting = bot->IsNonMeleeSpellCast(false, false, true);
     if (wasCasting && !casting)
         seen |= BotEvents::CastEnd;
@@ -273,9 +279,18 @@ bool PlayerbotAI::SleepsOutGap(uint32 nowMs)
     return true;
 }
 
+// The looks that stay as they were: a fight's, a battleground's, a real player's bot's; and a dungeon party's, whose
+// members go by where the others walk and what they need, which no event tells (LI27k)
 bool PlayerbotAI::KeepsClock()
 {
-    return bot->IsInCombat() || currentState == BOT_STATE_COMBAT || bot->InBattleground() || HasGameClientMaster();
+    return bot->IsInCombat() || currentState == BOT_STATE_COMBAT || bot->InBattleground() || HasGameClientMaster() ||
+           (bot->GetGroup() && bot->GetMap()->IsDungeon());
+}
+
+void PlayerbotAI::LookOnWay(BotEvents::Due due, uint32 inMs)
+{
+    if (bot->isMoving() && !bot->IsInFlight())
+        LookAt(due, std::max(inMs, BotEvents::WAY_LEAST_MS));
 }
 
 uint32 PlayerbotAI::NamedMs()
@@ -466,7 +481,7 @@ void PlayerbotAI::SleepUntil(uint32 otherMs)
     // waits for events and known times, and looks by itself only after about 30 s
     bool const stands = reactMs == BotEvents::STEP_CHECK_MS;
     bool const goesOn = ClockFinds::ClockGoesOn({acted, asked, stands && rpgInfo.GetStatus() == RPG_DO_QUEST,
-                                                 bot->isDead() && !bot->HasPlayerFlag(PLAYER_FLAGS_GHOST)});
+                                                 bot->isDead(), rpgInfo.GetStatus() == RPG_DO_JOIN});
     sleepFollows = goesOn && !orderAsks && !sleepPaced;
     if (sleepFollows && !acted && PerfMonitor::IsEnabled())
         PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, "Scheduler clock kept"));

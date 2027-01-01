@@ -58,6 +58,9 @@ bool SitsInOrderWait(PlayerbotAI* botAI);
 // bot up in its sit. Both O(1) (the book of failures is bounded), the bot's map thread (NewRpgQuestSit.cpp)
 uint32 OrderWaitMs(PlayerbotAI* botAI, uint32 now, uint32 mostMs);
 bool StoodInOrderWait(PlayerbotAI* botAI);
+// Logic cost LI27k: whether a look of the order on its own trip can find what no event tells: it holds a target, or
+// what makes a waiting order's search due (OrderWaitMs). O(1)
+bool OrderLooksOnWay(PlayerbotAI* botAI);
 // Questing-coverage WQC9, WQC17: a quest step keeps the bot off its mount: a giver follows it, or it waits at its
 // order's place (QuestFieldExec::KeepsOnFoot). O(1)
 bool QuestKeepsOnFoot(PlayerbotAI* botAI);

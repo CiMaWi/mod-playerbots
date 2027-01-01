@@ -411,7 +411,7 @@ private:
     static Trigger* often(PlayerbotAI* botAI) { return new OftenTrigger(botAI); }
     static Trigger* loot_scan(PlayerbotAI* botAI) { return new LootScanTrigger(botAI); }
     static Trigger* wanted_in_sight(PlayerbotAI* botAI) { return new WantedInSightTrigger(botAI); }
-    static Trigger* very_often(PlayerbotAI* botAI) { return new HabitTrigger(botAI, "often", 3, false); }
+    static Trigger* very_often(PlayerbotAI* botAI) { return new HabitTrigger(botAI, "often", 3); }
     // every Playerbots.RepeatDelay (probability 1)
     static Trigger* bg_join_check(PlayerbotAI* botAI) { return new RandomTrigger(botAI, "bg join check", 1); }
     static Trigger* EnemyOutOfMelee(PlayerbotAI* botAI) { return new EnemyOutOfMeleeTrigger(botAI); }

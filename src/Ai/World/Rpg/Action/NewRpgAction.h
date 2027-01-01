@@ -380,6 +380,8 @@ public:
     static std::size_t WayOn(PlayerbotAI* botAI, float endX, float endY, std::span<TravelRoute::Point> points);
     // Names the time at which the trip's next piece of way is ordered
     void NameNextPiece();
+    // Whether the bot walks the last yards of a piece of way: its end is an event
+    bool InLastYards() const;
     static bool AtTransport(PlayerbotAI* botAI);
 
 private:

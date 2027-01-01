@@ -45,7 +45,8 @@ enum Kind : std::uint32_t
     Died = 1u << 15,        // it died
     Steer = 1u << 16,       // the steering layer's state changed, an entry of a high rank broke, or it handed back
     Work = 1u << 17,        // its work changed outside its check: its plan's job finished, its group's spot moved, a
-                            // flight's end raised a danger for its order (logic cost LG17)
+                            // flight's end raised a danger for its order (logic cost LG17), or it came out of a
+                            // building on foot (LI27k: it may mount)
     AllyAura = 1u << 18,    // another unit's aura the bot can remove came onto a group member
     Reach = 1u << 19,       // the unit it attacks came into its melee reach, went out of its front there, or came or
                             // went a step of range (PlaceChanged)

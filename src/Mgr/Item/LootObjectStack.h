@@ -97,6 +97,8 @@ public:
     LootTarget& operator=(LootTarget const& other) = default;
     bool operator<(LootTarget const& other) const;
     bool IsReady() const;
+    // The ms to its next try, 0 when it is ready
+    uint32 RetryLeftMs() const;
     void Defer();
 
 public:

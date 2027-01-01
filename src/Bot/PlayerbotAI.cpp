@@ -1116,8 +1116,9 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
     acted = false;
     NewRpgStatus const statusBefore = rpgInfo.GetStatus();
     uint32 const statusSince = rpgInfo.startT;
+    // An event noted in this update, after the scheduler took the others, would have brought the next one's look
     ClockFinds::Look const look{lastCause,
-                                lastWokenBy,
+                                lastWokenBy | events.load(std::memory_order_relaxed),
                                 lastOrderDue,
                                 lastPaced,
                                 lastFollows,
@@ -1129,6 +1130,8 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
     // A bot whose short looks stay has no finds
     bool const finding = ClockFinds::Counts(look) && !KeepsClock();
     uint32 const sinceLookMs = lastEngineMs ? nowMs - lastEngineMs : 0;
+    bool const walking = bot->isMoving();
+    uint32 const timesCome = knownTimes.Come(nowMs);
     if (stepRows || finding)
         stepBefore = SnapStep(bot, rpgInfo);
     if (stepRows)
@@ -1175,6 +1178,25 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         uint32 const status = BotStepRows::StatusIndex(stepBefore.status, stepCombat, stepAlive);
         if (PerformanceData* row = StepRow(BotStepRows::StepIndex(lastCause, status, outcome)))
             row->RecordNs(BotStepRows::tally.engineNs - stepEngineNs);
+        // What the look's own times were (KnownTimes.h)
+        if (lastCause == BotEvents::Cause::Timer)
+            for (std::size_t due = 0; timesCome >> due; ++due)
+                if (timesCome >> due & 1u)
+                    PerfMonitor::CountCall(sPerfMonitor.acquire(
+                        PERF_MON_TOTAL, std::string(stepCombat ? "Scheduler due: combat " : "Scheduler due: ") +
+                                            std::string(BotEvents::DUE_WORDS[due])));
+        // LI27k: the looks of each test arm by what brought them: what the clock costs beside the 30 s look; out with
+        // `oldclock`
+        bool const regular = lastCause == BotEvents::Cause::Fallback && !look.paced && !look.net;
+        std::string const armRow = std::string("Scheduler arm: ") + (look.arm ? look.arm : "net") + ", " +
+                                   (stepCombat                  ? "combat"
+                                    : ClockFinds::ByHabit(look) ? "scan"
+                                    : look.paced                ? "pace"
+                                    : look.net                  ? "net"
+                                    : regular && look.follows   ? "follows"
+                                                                : BotEvents::CauseName(lastCause));
+        if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, armRow))
+            row->RecordNs(BotStepRows::tally.engineNs - stepEngineNs);
         // A standing poll (a short check of a bot at its order): the order's part the check ended in
         if (lastCause == BotEvents::Cause::Step && (status == RPG_DO_QUEST || status == RPG_ERRANDS))
         {
@@ -1207,6 +1229,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
             done.how = BotStepRows::OutcomeWord(BotStepRows::StepOutcome(BotStepRows::tally.moves != stepMoves,
                                                                          BotStepRows::tally.casts != stepCasts,
                                                                          !(SnapStep(bot, rpgInfo) == stepBefore)));
+            done.how += walking ? ", walking" : ", standing";
             if (BotStepRows::tally.part != BotStepRows::PartOther)
                 done.how = std::string(BotStepRows::PartWord(BotStepRows::tally.part)) + " " + done.how;
             PerfMonitor::CountCall(sPerfMonitor.acquire(

@@ -662,7 +662,12 @@ bool NewRpgTravelAction::ConsumeScheduledWork(PlayerbotAI* botAI)
     Work const work =
         TravelProgress::ScheduledWork(canMove, reason, botAI->GetTravel().HasLootInteraction(), lootExpired);
     if (work == Work::Recover)
-        return NewRpgTravelAction(botAI).StepTravel(data, data->progress.TakeReason());
+    {
+        NewRpgTravelAction action(botAI);
+        bool const stepped = action.StepTravel(data, data->progress.TakeReason());
+        action.NameNextPiece();
+        return stepped;
+    }
     return work == Work::DeferLoot && botAI->GetTravel().ConsumeLootExpiry();
 }
 
@@ -720,19 +725,26 @@ bool NewRpgTravelAction::Execute(Event /*event*/)
     // Planner PN48 (PN.56): an order's look due or its target held yields the tick to its executor (3.0)
     if (YieldToOrder(botAI, onFoot, !leg || leg->type == TravelRoute::LegType::Walk, data->aside))
         return false;
+    if (botAI->GetTravel().TripHolder() == RPG_DO_QUEST && NewRpgHelpers::OrderLooksOnWay(botAI))
+        botAI->LookOnWay(BotEvents::Due::Order);
     uint32 const tripId = data->tripId;
     uint32 const legIdx = data->trip.legIdx;
     uint32 const next = data->trip.next;
     uint32 const casts = BotStepRows::tally.casts;
     uint32 const moves = BotStepRows::tally.moves;
+    // LI27k: a piece of way has a look where its last yards begin (NameNextPiece), and its end an event: a look before
+    // them only goes on sooner
+    bool const sooner = botAI->TimeAhead(BotEvents::Due::Walk) || InLastYards();
     bool const stepped = StepTravel(data, TravelProgress::Overdue::None);
     // LI27h: a step that leaves the trip where it was and orders nothing only waited for the walk or the vessel
     HeldTrip const* const still = botAI->GetTravel().Trip();
+    bool const sameLeg = still && still->tripId == tripId && still->trip.legIdx == legIdx;
+    BotStepRows::tally.sooner = sooner;
     BotStepRows::tally.onlyWaited =
-        stepped && still && still->tripId == tripId && still->trip.legIdx == legIdx && still->trip.next == next &&
-        BotStepRows::tally.casts == casts && BotStepRows::tally.moves == moves &&
+        stepped && sameLeg && still->trip.next == next && BotStepRows::tally.casts == casts &&
+        BotStepRows::tally.moves == moves &&
         (still->trip.lastAct == TravelLegs::Act::Walk || still->trip.lastAct == TravelLegs::Act::Wait);
-    if (stepped && still && still->tripId == tripId)
+    if (still && still->tripId == tripId)
         NameNextPiece();
     return stepped;
 }

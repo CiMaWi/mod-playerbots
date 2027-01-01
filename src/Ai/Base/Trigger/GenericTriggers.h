@@ -270,6 +270,7 @@ public:
     NoFoodTrigger(PlayerbotAI* botAI) : Trigger(botAI, "no food trigger", 10) {}
 
     bool IsActive() override;
+    bool ComesAgain() override { return true; }  // another stack
 };
 
 class NoDrinkTrigger : public Trigger
@@ -278,6 +279,7 @@ public:
     NoDrinkTrigger(PlayerbotAI* botAI) : Trigger(botAI, "no drink trigger", 10) {}
 
     bool IsActive() override;
+    bool ComesAgain() override { return true; }  // another stack
 };
 
 class LightAoeTrigger : public AoeTrigger
@@ -455,16 +457,15 @@ protected:
 class HabitTrigger : public RandomTrigger
 {
 public:
-    // `wakes`: the bot looks at the turn's time. `very often` does not: its loot roll has its own event (LI27c), and
-    // master fishing is a real player's bot, which keeps its looks
-    HabitTrigger(PlayerbotAI* botAI, std::string const name, int32 probability, bool wakes = true)
-        : RandomTrigger(botAI, name, probability), wakes(wakes) {}
+    HabitTrigger(PlayerbotAI* botAI, std::string const name, int32 probability)
+        : RandomTrigger(botAI, name, probability)
+    {
+    }
 
     bool IsActive() override;
 
 private:
     BotEvents::HabitTurn turn;
-    bool wakes;
 };
 
 // `often`: a habit; a test's `often` constraint makes it fire at every check

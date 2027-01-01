@@ -521,6 +521,8 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach, LootObject const* 
         }
         Gather::PassEntry const& entry =
             JudgeSeen(botAI, *goals, guid, verdict, seen.detourYards, seen.node.skill, 0, hostiles);
+        if (verdict.cause == Gather::PassCause::DetourTooLong)
+            botAI->LookOnWay(BotEvents::Due::Near, Gather::DetourFitsMs(verdict, seen, gatherer));
         if (!verdict.take || !entry.admitted)  // a take of a node refused for height earlier in the status is none
             return false;
         reach = sPlayerbotAIConfig.SightDistance;

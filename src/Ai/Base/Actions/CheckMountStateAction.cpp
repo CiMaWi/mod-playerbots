@@ -184,6 +184,7 @@ bool CheckMountStateAction::Execute(Event event)
         MountRules::Verdict const verdict = AskMountPolicy(bot, botAI, MountRules::Kind::Ground);
         if (!verdict.allowed)
         {
+            AskOnWay();
             botAI->GetTravel().TraceTravelMount(path, verdict.why);
             return false;
         }
@@ -339,12 +340,20 @@ static bool OutdoorsAt(Player* bot, float z)
     return status.outdoors;
 }
 
+void CheckMountStateAction::AskOnWay() const
+{
+    if (!bot->IsMounted() && (bot->GetLevel() >= sPlayerbotAIConfig.UseGroundMountAtMinLevel || RidesTravelForm(bot)) &&
+        botAI->HasStrategy("mount", BOT_STATE_NON_COMBAT) && TestConstraints::MountsOnItsOwn(botAI->testConstraints))
+        botAI->LookOnWay(BotEvents::Due::Ride);
+}
+
 bool CheckMountStateAction::isUseful()
 {
     // Not useful when:
-    if (botAI->IsInVehicle() || bot->isDead() || bot->HasUnitState(UNIT_STATE_IN_FLIGHT) ||
-        !bot->IsOutdoors() || bot->InArena())
+    if (botAI->IsInVehicle() || bot->isDead() || bot->HasUnitState(UNIT_STATE_IN_FLIGHT) || bot->InArena())
         return false;
+    if (!bot->IsOutdoors())
+        return false;  // coming out wakes the bot (PlayerbotAI::TakeEvents)
 
     // A mount's cast takes the place of the bot's running cast or channel (a hearthstone, a craft): no mount until it
     // ends (needs-and-errands-3 NR3c: a sick bot's stone ended interrupted:other in the update it began, when this
@@ -380,7 +389,10 @@ bool CheckMountStateAction::isUseful()
     float floorZ = posZ;
     float const level = bot->GetMapWaterOrGroundLevel(bot->GetPositionX(), bot->GetPositionY(), posZ, &floorZ);
     if (!bot->IsMounted() && !bot->HasWaterWalkAura() && posZ < level && (floorZ < level || !OutdoorsAt(bot, floorZ)))
+    {
+        AskOnWay();
         return false;
+    }
 
     // Not useful when bot does not have mount strat and is not currently mounted
     if (!GET_PLAYERBOT_AI(bot)->HasStrategy("mount", BOT_STATE_NON_COMBAT) && !bot->IsMounted())

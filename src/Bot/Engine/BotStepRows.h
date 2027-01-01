@@ -193,6 +193,9 @@ struct Tally
     bool findOfHabit = false;  // a habit's trigger started it (ClockFinds::IsHabit)
     // LI27h: the action only waited (its Execute says true to keep the turn): no find. Read after each action
     bool onlyWaited = false;
+    // LI27k: the action did something whose own time was still ahead (a trip's next piece of way, ordered while this
+    // one runs): the look was only sooner, so it is no find. Read after each action
+    bool sooner = false;
 };
 
 inline thread_local Tally tally;

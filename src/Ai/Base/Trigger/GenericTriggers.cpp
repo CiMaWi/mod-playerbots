@@ -363,8 +363,6 @@ bool HabitTrigger::IsActive()
         double const u = (rand() + 1.0) / (RAND_MAX + 1.0);
         turn.Draw(now, BotEvents::HabitGapMs(Sides(), BotEvents::HabitRollMs(sPlayerbotAIConfig.RepeatDelay), u));
     }
-    if (wakes)
-        botAI->LookAt(BotEvents::Due::Habit, turn.LeftMs(now));
     if (comes)
         CountFired();
     return comes;

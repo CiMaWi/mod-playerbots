@@ -113,6 +113,12 @@ uint32 LookLeftMs(PlayerbotAI* botAI, NewRpgInfo::DoQuest const& data, uint32 no
 }
 }  // namespace
 
+bool NewRpgHelpers::OrderLooksOnWay(PlayerbotAI* botAI)
+{
+    auto const* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    return doing && (!doing->held.targetGuid.IsEmpty() || !LookLeftMs(botAI, *doing, getMSTime()));
+}
+
 uint32 NewRpgHelpers::OrderWaitMs(PlayerbotAI* botAI, uint32 now, uint32 mostMs)
 {
     namespace Exec = Planner::QuestFieldExec;

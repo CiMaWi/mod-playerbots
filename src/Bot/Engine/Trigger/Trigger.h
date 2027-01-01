@@ -29,6 +29,8 @@ public:
     virtual bool IsActive() { return false; }
     virtual bool IsBuffTrigger() { return false; }
     virtual bool IsDebuffTrigger() { return false; }
+    // Once it fired there may be more to do at its next check, which no event tells: the bot looks then (LI27h, LI27k)
+    virtual bool ComesAgain() { return IsBuffTrigger() && !IsDebuffTrigger(); }
     // Answers an event the natural reaction times (cure, dispel): asked at once while the answer to an
     // aura is due or a friend has a new one
     virtual bool IsReactionTrigger() { return false; }

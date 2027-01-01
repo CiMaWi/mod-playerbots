@@ -225,6 +225,12 @@ WorldPosition NewRpgTravelAction::WalkOwnEnd(HeldTrip& data, TravelRoute::Point 
     return WorldPosition(own.mapId, own.x, own.y, own.z);
 }
 
+bool NewRpgTravelAction::InLastYards() const
+{
+    return bot->isMoving() && !bot->IsInFlight() && !bot->movespline->Finalized() &&
+           SplineYardsLeft(*bot) <= PIECE_END_YARDS;
+}
+
 // Logic cost LI27j: the trip's next piece of way is ordered when the last yards of this one begin. The bot looks then,
 // and not first where it has stopped
 void NewRpgTravelAction::NameNextPiece()

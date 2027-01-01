@@ -291,7 +291,7 @@ int main()
         // LI27j: after which checks the clock goes on
         using ClockFinds::ClockGoesOn;
         Check(!ClockGoesOn({}) && ClockGoesOn({.acted = true}) && ClockGoesOn({.asked = true}) &&
-                  ClockGoesOn({.questing = true}) && ClockGoesOn({.bodyLies = true}),
+                  ClockGoesOn({.questing = true}) && ClockGoesOn({.dead = true}) && ClockGoesOn({.joining = true}),
               "clock: it goes on after a check that did something or left work without a known time");
         // LI27j: a look after one that did something comes in any case
         Check(ClockFinds::FindName({.follows = true}, "idle", act).empty(),
@@ -311,9 +311,9 @@ int main()
                   !ClockFinds::IsLogged({.cause = Cause::Timer, .net = true}),
               "find: the world log takes the 30 s look's and the habits'");
         // LI27k: a look only a habit brought, and what of it is the habits' own work
-        for (Due const habit : {Due::Scan, Due::Habit})
         {
-            std::string const word = habit == Due::Scan ? "scan" : "habit";
+            Due const habit = Due::Scan;
+            std::string const word = "scan";
             for (Cause const cause : {Cause::Timer, Cause::Step})
                 Check(ClockFinds::FindName({.cause = cause, .habit = habit}, "idle", act) ==
                           "Clock find: " + word + ", idle, loot",
@@ -410,8 +410,13 @@ int main()
         KnownTimes mixed;
         HabitTime habit;
         mixed.Name(Due::Errand, 1000, 250);
-        mixed.Name(Due::Habit, 1000, 900);
         mixed.Name(Due::Scan, 1000, 100);
+        Check(mixed.Ahead(Due::Errand, 1249) && !mixed.Ahead(Due::Errand, 1250) && !mixed.Ahead(Due::Walk, 1000),
+              "known times: one named lies ahead until it has come");
+        std::uint32_t const errand = 1u << static_cast<unsigned>(Due::Errand);
+        Check(mixed.Come(1000) == 1u << static_cast<unsigned>(Due::Scan) && (mixed.Come(1300) & errand) &&
+                  !KnownTimes{}.Come(1000),
+              "known times: what a look was wanted for");
         Check(mixed.NextMs(1000, habit) == 250 && habit.ms == 100 && habit.due == Due::Scan,
               "known times: the habits' first stands apart");
         Check(Sooner(NO_TIME, 0) == NO_TIME && Sooner(700, 0) == 700 && Sooner(700, 300) == 300,

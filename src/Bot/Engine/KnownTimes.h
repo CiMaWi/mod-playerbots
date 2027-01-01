@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <string_view>
 
 // Logic cost LI27h: the times a bot outside a fight waits for. The rule that waits names the end of its wait
 // (PlayerbotAI::LookAt, Waits), and the sleep after each check ends at the first of them. A named time stays until it
@@ -35,16 +36,31 @@ enum class Due : std::uint8_t
     Rest,      // the next step of a recovery
     Promise,   // the promise to hold a neighbour first (HoldFirst.cpp)
     Move,      // the end of the time in which a move to the same place is refused as a repeat
-    Habit,     // the next turn of a small habit (HabitTurn)
+    Loot,      // the next try at a loot it put off
     Scan,      // the next scan for loot around the bot
     Walk,      // the last yards of a trip's piece of way: the next piece is ordered before the bot stops
     Lead,      // the next look of the leader of a dungeon run
+    // What the bot's own walk changes and no event tells (WAY_LOOK_MS)
+    Ride,   // whether it can mount now
+    Near,   // a node too far off its way
+    Order,  // what its quest order judges anew in sight
     Count
 };
 
-// LI27k: the times of small habits. They come whatever happens, so a look that only one of them brought must not find
-// what a wake should have told (ClockFinds.h)
-constexpr bool IsHabitDue(Due due) { return due == Due::Habit || due == Due::Scan; }
+constexpr std::array<std::string_view, static_cast<std::size_t>(Due::Count)> DUE_WORDS = {
+    "status",  "act",  "errand", "gather", "join", "cooldown", "buff", "mount", "rest",
+    "promise", "move", "loot",   "scan",   "walk", "lead",     "ride", "near",  "order"};
+
+// LI27k: on its way a bot comes where it may mount and nearer to a node that was too far off; its quest order judges
+// what is in sight anew. Who waits for such a thing names this look: the mean of the regular looks (1.5 to 4.5 s)
+constexpr std::uint32_t WAY_LOOK_MS = 3000;
+// What is a known way off is looked at when the bot can have gone it, and no sooner than this
+constexpr std::uint32_t WAY_LEAST_MS = 1000;
+
+// LI27k: the time of a small habit that brings looks. It comes whatever happens, so a look that only it brought must
+// not find what a wake should have told (ClockFinds.h). The chance habits (HabitTurn) bring none: they ride on the
+// looks that come anyway
+constexpr bool IsHabitDue(Due due) { return due == Due::Scan; }
 
 struct HabitTime
 {
@@ -104,6 +120,19 @@ public:
                 habit = {static_cast<Due>(kind), left};
         }
         return next;
+    }
+
+    // Whether a time of this kind was named and lies ahead
+    bool Ahead(Due due, std::uint32_t nowMs) const { return Left(static_cast<std::size_t>(due), nowMs) != NO_TIME; }
+
+    // The kinds named and come since the last NextMs, a part of an update early too: what this look was wanted for
+    std::uint32_t Come(std::uint32_t nowMs) const
+    {
+        std::uint32_t come = 0;
+        for (std::size_t kind = 0; named >> kind; ++kind)
+            if (std::uint32_t const left = Left(kind, nowMs); left == NO_TIME || left <= HabitWait::EARLY_MS)
+                come |= named & (1u << kind);
+        return come;
     }
 
 private:
@@ -177,7 +206,7 @@ public:
     }
 
 private:
-    static constexpr std::uint32_t LATE_MS = 10000;  // longer than any regular look
+    static constexpr std::uint32_t LATE_MS = 40000;  // longer than any sleep (NET_MOST_MS)
 
     std::uint32_t atMs = 0;
     bool drawn = false;

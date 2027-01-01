@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "Awareness.h"
+#include "BotStepRows.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
@@ -543,7 +544,16 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
     }
 
     auto* data = std::get_if<NewRpgInfo::DoQuest>(&info.data);
-    return data && DoOrder(*data);
+    if (!data)
+        return false;
+    // LI27k: on the order's own trip each piece of way has its look (NewRpgTravelAction::NameNextPiece), so what the
+    // order notes before it, but for a target found, it notes only sooner
+    bool const onWay = botAI->GetTravel().TripHolder() == RPG_DO_QUEST &&
+                       (botAI->TimeAhead(BotEvents::Due::Walk) || NewRpgTravelAction(botAI).InLastYards());
+    bool const did = DoOrder(*data);
+    auto const* const after = std::get_if<NewRpgInfo::DoQuest>(&info.data);
+    BotStepRows::tally.sooner = onWay && (!after || after->held.targetGuid.IsEmpty());
+    return did;
 }
 
 namespace

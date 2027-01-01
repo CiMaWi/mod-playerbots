@@ -1215,14 +1215,12 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
                 return false;
 
             if (trigger->IsBuffTrigger() && !trigger->IsDebuffTrigger())
-            {
                 engine.botAI->forceRebuff.NoteBuffProposed();
-                // LI27h: another mate may need it too: the trigger's next check
-                if (uint32 const left = trigger->CheckLeftMs(now))
-                {
-                    trigger->nextCheckWanted = true;
-                    engine.botAI->LookAt(BotEvents::Due::Buff, left);
-                }
+            // LI27h: another mate may need it too: the trigger's next check
+            if (uint32 const left = trigger->ComesAgain() ? trigger->CheckLeftMs(now) : 0)
+            {
+                trigger->nextCheckWanted = true;
+                engine.botAI->LookAt(BotEvents::Due::Buff, left);
             }
 
             engine.LogAction("T:%s", trigger->getName().c_str());
@@ -1416,10 +1414,13 @@ bool Engine::ListenAndExecute(Action* action, Event event)
         BotStepRows::tally.action = action->getName();
     // LI27a: the first that did something, for the check's find
     bool const onlyWaited = std::exchange(BotStepRows::tally.onlyWaited, false);
+    bool const sooner = std::exchange(BotStepRows::tally.sooner, false);
     if (actionExecuted && !onlyWaited && !ClockFinds::NoOpReason(action->getName()))
     {
         botAI->NoteActed();
-        if (BotStepRows::tally.finding && BotStepRows::tally.findAction.empty())
+        if (BotStepRows::tally.finding && sooner && PerfMonitor::IsEnabled())
+            PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, "Clock sooner: " + action->getName()));
+        else if (BotStepRows::tally.finding && BotStepRows::tally.findAction.empty() && !sooner)
         {
             BotStepRows::tally.findAction = action->getName();
             BotStepRows::tally.findOfHabit = ClockFinds::IsHabit(EventSourceAccess::Of(event));

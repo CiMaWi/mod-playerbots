@@ -46,7 +46,7 @@ struct Done
     bool habits = false;  // the action is a habit's own work (IsHabit)
 };
 
-// The triggers with a time of their own (Due::Habit, Due::Scan): what they start is their own work
+// The triggers of the small habits: what they start is their own work, whichever look takes it along
 inline bool IsHabit(std::string_view trigger)
 {
     return trigger == "often" || trigger == "random" || trigger == "seldom" || trigger == "loot scan";
@@ -109,12 +109,16 @@ struct Left
     bool acted = false;     // it did something: what the bot does in a row it does without a pause
     bool asked = false;     // the quest order asked for its wait, whether or not that wait could begin
     bool questing = false;  // the bot stands at its quest order
-    bool bodyLies = false;  // it is dead and its spirit not released yet
+    bool dead = false;      // the release and the corpse's timer: no event tells them
+    bool joining = false;   // its party meets: a mate who comes needs a buff, food or water, and no event tells it
 };
 
 // Whether the clock's next look comes after its usual delay. Else the bot waits for an event or a known time. An order
 // that could not begin its wait has named no time, and it ends before it looks: a late look would end it unseen
-constexpr bool ClockGoesOn(Left const& left) { return left.acted || left.asked || left.questing || left.bodyLies; }
+constexpr bool ClockGoesOn(Left const& left)
+{
+    return left.acted || left.asked || left.questing || left.dead || left.joining;
+}
 
 // What the look found, in the order a find is named by: command, reply, packet, plan, action; empty for nothing
 inline std::string What(Done const& done)
@@ -139,11 +143,11 @@ inline std::string Found(Look const& look, Done const& done)
     return ByHabit(look) && done.habits && what == done.action ? std::string{} : what;
 }
 
-// What brought the look: `scan` or `habit`, `pace` for a look the travel pace timed, `net`, else the cause's word; a
+// What brought the look: `scan`, `pace` for a look the travel pace timed, `net`, else the cause's word; a
 // test's arm before it
 inline std::string CauseWord(Look const& look)
 {
-    std::string const word = ByHabit(look) ? (look.habit == BotEvents::Due::Scan ? "scan" : "habit")
+    std::string const word = ByHabit(look) ? "scan"
                              : look.paced  ? "pace"
                              : look.net    ? "net"
                                            : BotEvents::CauseName(look.cause);
