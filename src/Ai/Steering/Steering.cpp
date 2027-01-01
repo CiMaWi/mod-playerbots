@@ -2883,6 +2883,23 @@ void SetWalk(PlayerbotAI* botAI, Player* bot, Store& store, WalkChoiceRules::Wal
         Set(botAI, Source::Walk, entries.data(), count, RENEW_LAPSE_MS);
 }
 
+// A party member's walk after its leader in an instance (awareness-9 BE1c). The layer's first step ends the follow
+// generator, so while the walk source holds the bot the follow is the one it took over
+void FillFollow(PlayerbotAI* botAI, Player* bot, WayStore& way, bool held, WalkChoiceRules::WalkIn& in)
+{
+    if (!held)
+        way.follows = bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE;
+    in.instance = bot->GetMap()->IsDungeon();
+    if (!in.instance || !in.unit || !way.follows || !TestConstraints::WalksOnAfter(botAI->testConstraints))
+        return;
+    Player* const leader = ObjectAccessor::GetPlayer(*bot, ObjectGuid(in.unit));
+    if (!leader || !bot->IsInSameRaidWith(leader))
+        return;
+    in.follows = true;
+    in.unitFights = leader->IsInCombat();
+    in.unitYards = bot->GetExactDist(leader);
+}
+
 // The walk's state while the bot fights or rests: the clocks stand and the creatures it knows stay known. A fight under
 // a run past strikes it
 void StepBusy(PlayerbotAI* botAI, Player* bot, Store& store, WalkChoiceRules::Busy busy, std::uint32_t now)
@@ -2897,6 +2914,7 @@ void StepBusy(PlayerbotAI* botAI, Player* bot, Store& store, WalkChoiceRules::Bu
     in.way.route = rest.points.data();
     in.way.routeCount = rest.count;
     in.unit = way.state.unit;
+    FillFollow(botAI, bot, way, true, in);
     ReadCircles(botAI, bot, store, WantedOf(store, TargetsOf(botAI, bot)), way, in.way, now);
     in.players = way.players;
     in.passes = store.threatStop.passes;
@@ -3005,12 +3023,21 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
     WayStore& way = *store.way;
     if (!held)
     {
-        way.told = Answer::Nothing;
+        // One row for the whole time it walks on
+        if (way.state.answer != Answer::WalkOn)
+            way.told = Answer::Nothing;
         store.walkOrder = LastOrder(botAI);
     }
-    WantedIds const wanted = WantedOf(store, targets);
     WalkChoiceRules::WalkIn in;
     in.nowMs = now;
+    in.unit = route.unit;
+    FillFollow(botAI, bot, way, held, in);
+    if (WalkChoiceRules::GoesOn(way.state, in))
+    {
+        way.calledMs = now;
+        return !held || Withdraw(botAI, bot, store, "on", now);
+    }
+    WantedIds const wanted = WantedOf(store, targets);
     in.way.bot = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
     in.way.speed = std::max(bot->GetSpeed(MOVE_RUN), 1.0f);
     in.way.goal = route.goal;
@@ -3042,7 +3069,6 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
     if (pullOpen && in.busy == WalkChoiceRules::Busy::No)
         in.busy = WalkChoiceRules::Busy::Eats;
     in.attacker = attacks;
-    in.unit = route.unit;
     if (in.busy == WalkChoiceRules::Busy::No && (way.state.on || WayMeets(in.way)))
         MarkCircles(botAI, bot, store, way, in, now);
     else
@@ -3117,6 +3143,17 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
         if (held && out.answer == Answer::Nothing && out.why == WalkChoiceRules::Why::Clear)
             cleared = ClearedOf(bot, store, way, in.way);
         FreeWay(way);
+    }
+    if (out.answer == Answer::WalkOn)
+    {
+        if (way.told != out.answer)
+        {
+            way.told = out.answer;
+            way.toldWhy = out.why;
+            way.toldCreature = out.creature;
+            AnswerRow(bot, store, out, in.way, WalkChoiceRules::RowCreature(out, in.way, way.state.found.shuts));
+        }
+        return !held || Withdraw(botAI, bot, store, "on", now);
     }
     bool const waits = out.answer == Answer::Wait || out.answer == Answer::GiveUp;
     if (!waits && out.answer != Answer::Round && out.answer != Answer::RunPast &&
@@ -3300,6 +3337,8 @@ void LeaveWay(Player* bot, Store& store)
 {
     if (!store.way)
         return;
+    if (bot->IsInCombat())
+        WalkChoiceRules::EndOn(store.way->state);
     WayRoundRules::Spot const here{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
     if (!bot->IsInCombat() && store.way->state.begun && WayRouteRules::At(here, store.way->state.goal))
         store.way.reset();
@@ -5996,7 +6035,10 @@ void Watch(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
             store.attention = SteeringRules::AttentionList{};
             store.chosen = SteeringRules::WalkChosen{};
             if (store.way)
+            {
+                WalkChoiceRules::EndOn(store.way->state);
                 FreeWay(*store.way);
+            }
         }
         return;
     }

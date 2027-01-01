@@ -569,6 +569,12 @@ bool RowWorks(Row const& row)
         return untouched && !AnswersShot(STANDSHOT) && !AnswersShot(HOLD | STANDSHOT) && AnswersShot(0) &&
                AnswersShot(STATES & ~STANDSHOT) && AnswersShot(HOLD) && (STANDSHOT & HOLD) == 0 &&
                !EndsStatus(0, STANDSHOT);
+    // Only followwait keeps a party member waiting behind its leader (awareness-9 BE1c); nothing on the bot changes,
+    // the hold never sets it, it ends no status
+    if (name == "followwait")
+        return untouched && !WalksOnAfter(FOLLOWWAIT) && !WalksOnAfter(HOLD | FOLLOWWAIT) && WalksOnAfter(0) &&
+               WalksOnAfter(STATES & ~FOLLOWWAIT) && WalksOnAfter(HOLD) && (FOLLOWWAIT & HOLD) == 0 &&
+               !EndsStatus(0, FOLLOWWAIT);
     // Only pullwait holds the pull's wait (combat-foundation CF19a): nothing on the bot changes, the hold never sets
     // it, it ends no status
     if (name == "pullwait")
@@ -758,7 +764,7 @@ void TestTable()
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
               "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly, nofar, straight, "
               "objectives, joinwait, knowsall, knowsnone, simbuffs, fullability, noway, "
-              "standshot",
+              "standshot, followwait",
           "names: every row for refusals");
     // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, an isolated bot its crew's
     Check(ReadsOffer(0, 0, 0) && ReadsOffer(HOLD, 0, 0), "offers: a free bot reads an offer with no crew");

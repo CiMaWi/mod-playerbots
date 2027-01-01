@@ -62,6 +62,7 @@ struct WayStore
     // What the way that is walked keeps to each circle of its question (WalkState::found)
     std::array<SteeringRules::WayEdge, WayRoundRules::CIRCLES_MAX> edges{};
     std::size_t edgeCount = 0;
+    bool follows = false;        // the bot was under a follow when the walk source last had no hold of it
     std::uint32_t calledMs = 0;  // the last StepWay
     float pastHealth = 0.0f;     // the share of its health the last forecast of a run past leaves the bot
     // The answer of the last row
