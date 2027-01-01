@@ -188,6 +188,8 @@ struct Tally
     bool planned = false;
     std::string packet;
     std::string findAction;
+    // LI27h: the action only waited (its Execute says true to keep the turn): no find. Read after each action
+    bool onlyWaited = false;
 };
 
 inline thread_local Tally tally;

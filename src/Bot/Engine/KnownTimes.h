@@ -1,0 +1,124 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_KNOWNTIMES_H
+#define _PLAYERBOT_KNOWNTIMES_H
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+
+// Logic cost LI27h: the times a bot outside a fight waits for. The rule that waits names the end of its wait
+// (PlayerbotAI::LookAt, Waits), and the sleep after each check ends at the first of them. A named time stays until it
+// has passed, so another look that comes before it does not lose it. Pure rules: tests/bot-events-selftest.cpp.
+namespace BotEvents
+{
+constexpr std::uint32_t NO_TIME = std::numeric_limits<std::uint32_t>::max();
+
+// What the bot waits for
+enum class Due : std::uint8_t
+{
+    Status,    // the end of its status's time
+    Act,       // the answer to an act at a quest's or an objective's target, the stay at an npc
+    Errand,    // the next step at a mailbox, a bank or a vendor
+    Gather,    // a node's respawn, the time at a stop, a catch
+    Join,      // a group's request, the finder's teleport
+    Cooldown,  // a cooldown of a spell it asked for
+    Buff,      // the next look for mates to strengthen
+    Mount,     // the next try to mount
+    Rest,      // the next step of a recovery
+    Promise,   // the promise to hold a neighbour first (HoldFirst.cpp)
+    Count
+};
+
+class KnownTimes
+{
+public:
+    // The bot wants a look in `inMs`. The earlier of two times of one kind stays: at that look the one who still
+    // waits names its time again
+    void Name(Due due, std::uint32_t nowMs, std::uint32_t inMs)
+    {
+        std::size_t const kind = static_cast<std::size_t>(due);
+        std::uint32_t const ms = std::clamp<std::uint32_t>(inMs, 1, MOST_MS);
+        if (Left(kind, nowMs) <= ms)
+            return;
+        at[kind] = nowMs + ms;
+        named |= 1u << kind;
+    }
+
+    // The ms to the first time still ahead, NO_TIME for none. The passed ones are forgotten: their look has been
+    std::uint32_t NextMs(std::uint32_t nowMs)
+    {
+        std::uint32_t next = NO_TIME;
+        for (std::size_t kind = 0; named >> kind; ++kind)
+        {
+            std::uint32_t const left = Left(kind, nowMs);
+            if (left == NO_TIME)
+                named &= ~(1u << kind);
+            next = std::min(next, left);
+        }
+        return next;
+    }
+
+private:
+    // The ms clock wraps: a time lies ahead within half its range
+    static constexpr std::uint32_t MOST_MS = 1u << 30;
+
+    std::uint32_t Left(std::size_t kind, std::uint32_t nowMs) const
+    {
+        std::uint32_t const left = at[kind] - nowMs;
+        return (named >> kind & 1u) && left && left <= MOST_MS ? left : NO_TIME;
+    }
+
+    std::array<std::uint32_t, static_cast<std::size_t>(Due::Count)> at{};
+    std::uint32_t named = 0;
+};
+
+static_assert(static_cast<std::size_t>(Due::Count) < 32);
+
+// The sooner of a time and a wait with `leftMs` to go; 0: the wait is over
+constexpr std::uint32_t Sooner(std::uint32_t next, std::uint32_t leftMs)
+{
+    return leftMs ? std::min(next, leftMs) : next;
+}
+
+// What is left of a wait of `ms` that runs since `sinceMs`, 0 once it is over
+constexpr std::uint32_t WaitLeftMs(std::uint32_t sinceMs, std::uint32_t ms, std::uint32_t nowMs)
+{
+    std::uint32_t const gone = nowMs - sinceMs;
+    return gone < ms ? ms - gone : 0;
+}
+
+// What the planner's job waits for (PlannerHook)
+struct PlanWait
+{
+    std::uint32_t lastJobMs = 0;   // when the last job went out; 0: none yet
+    bool jobOut = false;           // a job that answers the bot's situation is out
+    bool asked = false;            // a plan is asked for
+    bool askedNew = false;         // and was not at the last sleep
+    std::uint32_t spacingMs = 0;   // between two jobs
+    std::uint32_t keepMs = 0;      // a job out longer is lost
+    std::uint32_t fallbackMs = 0;  // a fallback status asks this often; 0: the bot is in none
+};
+
+// The ms to the look that sends the next job or finds the last one lost, NO_TIME for none. An ask whose spacing is
+// over already gets one look: the check that asked had passed the planner's step
+constexpr std::uint32_t PlanDueMs(PlanWait const& wait, std::uint32_t nowMs)
+{
+    auto const left = [&wait, nowMs](std::uint32_t ms)
+    { return Sooner(NO_TIME, WaitLeftMs(wait.lastJobMs, ms, nowMs)); };
+    if (wait.jobOut)
+        return left(wait.keepMs + 1);
+    if (wait.asked)
+        return wait.lastJobMs && nowMs - wait.lastJobMs < wait.spacingMs ? left(wait.spacingMs)
+                                                                         : (wait.askedNew ? 1 : NO_TIME);
+    return wait.lastJobMs && wait.fallbackMs ? left(wait.fallbackMs) : NO_TIME;
+}
+}  // namespace BotEvents
+
+#endif

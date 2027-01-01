@@ -15,6 +15,7 @@
 #include "BotEvents.h"
 #include "BotStepRows.h"
 #include "ClockFinds.h"
+#include "KnownTimes.h"
 
 namespace
 {
@@ -276,6 +277,49 @@ int main()
         Check(ClockFinds::What({false, false, false, "xpgain", "loot"}) == "loot" && ClockFinds::NoOpReason("xp gain"),
               "find: a packet left out hides no action");
         Check(ClockFinds::ChanceName("often", "do quest") == "Chance trigger: often, do quest", "chance: name");
+    }
+
+    // LI27h: the known times outside a fight
+    for (std::size_t kind = 0; kind < static_cast<std::size_t>(Due::Count); ++kind)
+    {
+        Due const due = static_cast<Due>(kind);
+        std::string const which = "known time " + std::to_string(kind) + ": ";
+        std::uint32_t const start = UINT32_MAX - 500;  // the clock wraps within the wait
+        KnownTimes times;
+        Check(times.NextMs(start) == NO_TIME, which + "none named");
+        times.Name(due, start, 2000);
+        Check(times.NextMs(start + 800) == 1200, which + "an earlier look does not lose it");
+        Check(SleepMs(4500, times.NextMs(start + 800), byTimer) == 1200 && byTimer, which + "it ends the sleep");
+        times.Name(due, start + 800, 5000);
+        Check(times.NextMs(start + 800) == 1200, which + "a later time does not put it off");
+        times.Name(due, start + 800, 300);
+        Check(times.NextMs(start + 800) == 300, which + "a sooner one takes its place");
+        Check(times.NextMs(start + 1100) == NO_TIME, which + "its look has been: forgotten");
+        times.Name(due, start + 1100, 0);
+        Check(times.NextMs(start + 1100) == 1, which + "due at once: the next look, no clock wrap");
+        times.Name(due, start + 5000, 700);
+        Check(times.NextMs(start + 5000) == 700, which + "named again after it passed between two sleeps");
+    }
+    {
+        KnownTimes times;
+        times.Name(Due::Buff, 1000, 8000);
+        times.Name(Due::Errand, 1000, 250);
+        Check(times.NextMs(1000) == 250 && times.NextMs(1250) == 7750, "known times: the first, then the other");
+        Check(Sooner(NO_TIME, 0) == NO_TIME && Sooner(700, 0) == 700 && Sooner(700, 300) == 300,
+              "known times: a pause or a hold that is over names nothing");
+        Check(WaitLeftMs(100, 500, 300) == 300 && !WaitLeftMs(100, 500, 600) && !WaitLeftMs(100, 0, 100),
+              "known times: what is left of a wait");
+        PlanWait wait{.lastJobMs = 1000, .asked = true, .spacingMs = 5000, .keepMs = 120000, .fallbackMs = 30000};
+        Check(PlanDueMs(wait, 2000) == 4000, "plan: an ask inside the jobs' spacing waits for its end");
+        Check(PlanDueMs(wait, 6000) == NO_TIME, "plan: an ask nobody takes up does not spin");
+        wait.askedNew = true;
+        Check(PlanDueMs(wait, 6000) == 1, "plan: a new ask past the spacing gets one look");
+        wait.jobOut = true;
+        Check(PlanDueMs(wait, 2000) == 119001, "plan: a job out is waited for until it is lost");
+        wait = {.lastJobMs = 1000, .spacingMs = 5000, .keepMs = 120000, .fallbackMs = 30000};
+        Check(PlanDueMs(wait, 2000) == 29000, "plan: a fallback status asks on its own clock");
+        wait.fallbackMs = 0;
+        Check(PlanDueMs(wait, 2000) == NO_TIME, "plan: nothing asked, nothing awaited");
     }
 
     std::cout << "bot-events selftest: " << (checks - failed) << "/" << checks << " checks passed\n";

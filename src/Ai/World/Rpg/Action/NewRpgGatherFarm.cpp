@@ -82,8 +82,10 @@ bool NewRpgDoGatherAction::FarmStop(NewRpgInfo::DoGather& data, bool periodic)
         bool const skinnable = target && target->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SKINNABLE);
         if (skinnable && !data.skinSeenMs)
             data.skinSeenMs = now;
-        bool const left = !lootable && skinnable && GetMSTimeDiffToNow(data.skinSeenMs) > FARM_SKIN_WAIT_MS;
-        if (target && (lootable || skinnable) && !left && GetMSTimeDiffToNow(data.killedMs) <= FARM_LOOT_MS)
+        bool const left =
+            !lootable && skinnable && !botAI->Waits(data.skinSeenMs, FARM_SKIN_WAIT_MS + 1, BotEvents::Due::Gather);
+        if (target && (lootable || skinnable) && !left &&
+            botAI->Waits(data.killedMs, FARM_LOOT_MS + 1, BotEvents::Due::Gather))
             return false;
         ResolveFarmStop(data, true, GatherStopWords::KILLED, data.harvestCast || (data.skinSeenMs && !skinnable),
                         false);

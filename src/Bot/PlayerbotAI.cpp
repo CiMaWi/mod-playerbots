@@ -620,6 +620,15 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (motion)
         BotMotion::Update(*motion, *bot);
 
+    // LT1b: the way the bot came, a flight's fallback point and a lead's way back (not while it flees). On its own
+    // clock (LI27h), first in the first update: however seldom the bot looks, its trail has the same steps
+    trailWaitMs = trailWaitMs < Awareness::TRAIL_LOOK_MS ? trailWaitMs + elapsed : trailWaitMs;
+    if (trailWaitMs >= Awareness::TRAIL_LOOK_MS)
+    {
+        trailWaitMs = 0;
+        Awareness::KeepTrail(this);
+    }
+
     // A slow update names its longest timed part (StallLog.h): the parts before the engine have rows of their own
     StallScope const updateScope("PlayerbotAI::UpdateAI", nullptr, bot);
 
@@ -1431,8 +1440,6 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
         Awareness::OnFightTick(this);
     // awareness-5 AX7d1: the promise to hold a neighbour first, before the engine reads it
     Awareness::StepPromise(this);
-    // LT1b: the way the bot came, a flight's fallback point and a lead's way back (not while it flees)
-    Awareness::KeepTrail(this);
 
     DoNextAction(minimal);
 }

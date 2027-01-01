@@ -113,10 +113,9 @@ void AcceptInvitationAction::NotePersonInvite(Player* inviter, bool grouped)
                     });
     PersonInvites::Instance().Put(bot->GetGUID().GetCounter(), std::move(note));
     botAI->planner.AskPlan(Planner::ASK_OTHER, Planner::Asker::Invite);
-    // LI27c: no event brings the look that submits the job: one at the next update, and one once the jobs' spacing
-    // is over
+    // LI27c: no event brings the look that submits the job. The end of the jobs' spacing is a known time
+    // (PlayerbotAI::KnownMs)
     botAI->Notify(BotEvents::Packet);
-    botAI->LookAgainIn(Planner::GoalApply::MIN_SNAPSHOT_MS);
 }
 
 bool AcceptInvitationAction::NoteGroupedInvite(std::string const& inviterName)

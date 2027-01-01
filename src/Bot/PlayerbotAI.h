@@ -26,6 +26,7 @@
 #include "Event.h"
 #include "ForceRebuff.h"
 #include "Item.h"
+#include "KnownTimes.h"
 #include "LFG.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
@@ -844,6 +845,16 @@ public:
     uint32 HoldDelayMs() const { return holdDelay; }
     // For a rule whose next moment only it knows: the bot looks again this soon, once. Said anew in each check
     void LookAgainIn(uint32 ms) { lookAgainMs = std::min(lookAgainMs, ms); }
+    // Logic cost LI27h: a wait outside a fight names its end (KnownTimes.h): the bot looks then, whatever looks before
+    void LookAt(BotEvents::Due due, uint32 inMs) { knownTimes.Name(due, getMSTime(), inMs); }
+    // Whether a wait of `ms` since `sinceMs` goes on; it names its end
+    bool Waits(uint32 sinceMs, uint32 ms, BotEvents::Due due)
+    {
+        uint32 const left = BotEvents::WaitLeftMs(sinceMs, ms, getMSTime());
+        if (left)
+            LookAt(due, left);
+        return left != 0;
+    }
     Action* LastRan() const { return chainLast; }
     uint32 LastRanMs() const { return chainLastMs; }
     BotEvents::Cause LastCause() const { return lastCause; }
@@ -1142,6 +1153,11 @@ protected:
     void Sleep();
     void SleepUntil(uint32 timerMs);
     uint32 NextTimerMs();
+    // LI27h: the first time a bot outside a fight waits for; UINT32_MAX for none
+    uint32 KnownMs();
+    BotEvents::KnownTimes knownTimes;
+    bool planWasAsked = false;                                // at the last sleep (BotEvents::PlanWait::askedNew)
+    uint32 trailWaitMs = std::numeric_limits<uint32>::max();  // since the way the bot came was last kept
     uint32 lookAgainMs = std::numeric_limits<uint32>::max();  // LookAgainIn, until the next sleep
     // The bot's last action left it busy: a wait, a cast, a global cooldown with its mash gap, out of combat a move
     bool TookTime();

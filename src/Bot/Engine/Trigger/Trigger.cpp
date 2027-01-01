@@ -8,6 +8,7 @@
 
 #include "AiObjectContext.h"
 #include "Event.h"
+#include "KnownTimes.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "ReactionKeys.h"
@@ -50,6 +51,11 @@ uint32 Trigger::CheckIntervalMs()
         return ReactionKeys::LookAtAuras(botAI, getMSTime()) ? 0 : ReactionKeys::AuraIntervalMs(botAI, checkInterval);
 
     return uint32(checkInterval);
+}
+
+uint32 Trigger::CheckLeftMs(uint32 now)
+{
+    return lastCheckTime ? BotEvents::WaitLeftMs(lastCheckTime, CheckIntervalMs(), now) : 0;
 }
 
 bool Trigger::needCheck(uint32 now)

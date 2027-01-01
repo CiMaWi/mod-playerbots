@@ -15,16 +15,21 @@
 #include "AwarenessStore.h"
 #include "BotEvents.h"
 #include "BotMotion.h"
+#include "BotMotionRules.h"
 #include "BotTactics.h"
 #include "CombatTallyState.h"
 #include "GameTime.h"
+#include "GoalInterface.h"
 #include "GroupClaimsBot.h"
+#include "KnownTimes.h"
+#include "LastMovementValue.h"
 #include "LastSpellCastValue.h"
 #include "NewRpgHelpers.h"
 #include "PartyMemberToHeal.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
 #include "PlannerBotState.h"
+#include "PlannerInternal.h"
 #include "PlannerPool.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -265,9 +270,37 @@ bool PlayerbotAI::SleepsOutGap(uint32 nowMs)
     return true;
 }
 
+uint32 PlayerbotAI::KnownMs()
+{
+    // A battleground's rules and a real player's bot keep their own short looks
+    if (bot->InBattleground() || HasGameClientMaster())
+        return BotEvents::NO_TIME;
+
+    uint32 const now = getMSTime();
+    uint32 next = knownTimes.NextMs(now);
+    // The pause after an ability: the next one (another mate to strengthen) can go
+    if (uint32 left = 0; GcdRunning(&left))
+        next = BotEvents::Sooner(next, left);
+    // A hold of the bot's own moves (a mount's cast and its margin): a walk under way ends by its own event
+    if (!bot->isMoving())
+        next = BotEvents::Sooner(next, BotMotionRules::HoldLeftMs(
+                                           aiObjectContext->GetValue<LastMovement&>("last movement")->Get().hold, now));
+
+    BotEvents::PlanWait plan;
+    plan.lastJobMs = planner.lastSnapshotMs;
+    plan.jobOut = planner.pending && planner.jobVersion == planner.stateVersion;
+    plan.asked = planner.snapshotDue;
+    plan.askedNew = !std::exchange(planWasAsked, planner.snapshotDue);
+    plan.spacingMs = Planner::GoalApply::MIN_SNAPSHOT_MS;
+    plan.keepMs = Planner::RESULT_KEEP_MS;
+    if (planner.goals && (planner.goals->inFallback || Planner::GoalApply::StoneWaits(*planner.goals)))
+        plan.fallbackMs = Planner::FallbackAskMsOf(testConstraints);
+    return std::min(next, BotEvents::PlanDueMs(plan, now));
+}
+
 // The first thing the bot waits for and can foresee: its cast's end, and in combat the end of its global cooldown,
 // the next cooldown to end, the energy a trigger found missing, a short wait an action asked for (a turn before a
-// cast), its next chat reply. UINT32_MAX for none
+// cast), its next chat reply; outside a fight what KnownMs names. UINT32_MAX for none
 uint32 PlayerbotAI::NextTimerMs()
 {
     // LI27c: a reply or a command put off to its time and the look a rule asked for, for a dead bot too
@@ -297,7 +330,7 @@ uint32 PlayerbotAI::NextTimerMs()
     if (motion)
         next = std::min(next, motion->breath.lookMs);
     if (!bot->IsInCombat())
-        return next;
+        return std::min(next, KnownMs());
 
     // With the pace the wait goes on past the global cooldown, to the end of the mash gap (WakeForDue)
     if (uint32 left = 0; !PaceRuns() && GcdRunning(&left))
@@ -401,7 +434,10 @@ void PlayerbotAI::SleepUntil(uint32 timerMs)
     // LI27a: under the test constraint `noclock` neither the regular nor the standing look comes; the travel pace's
     // looks, events, timers and the order's wait stay
     bool const noClock = TestConstraints::ClockStopped(testConstraints) && !sleepPaced;
-    uint32 const fallbackMs = noClock ? TestConstraints::NO_CLOCK_MS : reactMs;
+    // Without the clock the order's own time takes the poll's place, or a later known time would hide it
+    bool const orderAsks = asked && reactMs == BotEvents::STEP_CHECK_MS && !holdDelay && !thinkDelay;
+    uint32 const orderMs = noClock && orderAsks ? NewRpgHelpers::OrderWaitMs(this, getMSTime()) : 0;
+    uint32 const fallbackMs = !noClock ? reactMs : orderMs ? BotEvents::STEP_CHECK_MS : TestConstraints::NO_CLOCK_MS;
     bool byTimer = false;
     uint32 const sleepMs = BotEvents::SleepMs(fallbackMs, timerMs, byTimer);
     if (!byTimer)
@@ -414,11 +450,11 @@ void PlayerbotAI::SleepUntil(uint32 timerMs)
             sleepCause = fallbackMs <= BotEvents::STEP_CHECK_MS ? BotEvents::Cause::Step : BotEvents::Cause::Fallback;
             // Logic cost LH18: a check that ended in the order's wait names its next one, where the poll's step would
             // follow it. It stays a `step` check (the `Standing poll:` rows)
-            if (asked && reactMs == BotEvents::STEP_CHECK_MS && !holdDelay && !thinkDelay)
+            if (orderAsks)
             {
                 uint32 const now = getMSTime();
                 // No later than what else the bot can foresee (LI27c: its next chat reply)
-                uint32 const dueMs = std::min(NewRpgHelpers::OrderWaitMs(this, now), timerMs);
+                uint32 const dueMs = std::min(noClock ? orderMs : NewRpgHelpers::OrderWaitMs(this, now), timerMs);
                 uint32 const stepMs = noClock ? BotEvents::STEP_CHECK_MS : nextAICheckDelay;
                 if (dueMs > stepMs)
                     SetOrderWait(dueMs, stepMs, now);

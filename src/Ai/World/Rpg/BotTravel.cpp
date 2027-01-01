@@ -8,6 +8,7 @@
 
 #include "Awareness.h"
 #include "BattlegroundSA.h"
+#include "BotEvents.h"
 #include "BotTravelInternal.h"
 #include "CheckMountStateAction.h"
 #include "CombatTarget.h"
@@ -406,6 +407,13 @@ void BotTravel::PreGate(uint32 maintenanceMs, HeldTrip* travel, std::optional<Tr
     bool const loot = (botAI->GetWork() & BotWork::Loot) && activeLootInteraction;
     if (loot || travel)
     {
+        // LI27h: a deadline of the trip or of its loot passes here, between two checks: the follower takes it at once
+        auto const overdue = [&]
+        {
+            return (travel && travel->progress.Reason() != TravelProgress::Overdue::None) ||
+                   (loot && LootInteractionExpired());
+        };
+        bool const wasOverdue = overdue();
         PerfMonitorScope scope(
             travel && PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::Progress") : nullptr);
         bool const canMove = botAI->CanMove();
@@ -413,6 +421,8 @@ void BotTravel::PreGate(uint32 maintenanceMs, HeldTrip* travel, std::optional<Tr
             activeLootInteraction->Observe(maintenanceMs, canMove);
         if (travel)
             ObserveTravelProgress(*this, *bot, *travel, maintenanceMs, revalidateProgress, canMove);
+        if (!wasOverdue && overdue())
+            botAI->Notify(BotEvents::Work);
     }
     if (botAI->GetWork() & BotWork::MountTrace)
     {

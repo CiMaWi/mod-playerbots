@@ -354,7 +354,7 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
     //   node in time; without the write-off the bot would re-select it
     //   forever.
     LootObject lootObj(bot, go->GetGUID());
-    bool timedOut = GetMSTimeDiffToNow(data.lastReach) > nodeStayTime;
+    bool timedOut = !botAI->Waits(data.lastReach, nodeStayTime + 1, BotEvents::Due::Gather);
     if (lootObj.IsEmpty() || timedOut)
     {
         // The trace (WPC8): beside the stop row, what the bot read at the write-off. Value its height above the node
@@ -577,7 +577,13 @@ bool NewRpgDoGatherAction::TargetNextStop(NewRpgInfo::DoGather& data)
         if (earning && data.lap && !data.next &&
             std::none_of(data.circuit.begin(), data.circuit.end(),
                          [&](uint32 key) { return !data.visited.contains(key) && !info.gatherMemory.Away(key, now); }))
+        {
+            // LI27h: the first respawn
+            for (uint32 const key : data.circuit)
+                if (uint32 const left = data.visited.contains(key) ? 0 : info.gatherMemory.LeftMs(key, now))
+                    botAI->LookAt(BotEvents::Due::Gather, left);
             return false;
+        }
         if (WaitsForCovered(data, cover, leavesCovered))
             return false;
         bool earnAsked = false;

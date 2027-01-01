@@ -754,6 +754,10 @@ bool RecoverAction::Execute(Event event)
         return false;
     }
     bool const hold = !facts.sick;
+    // LI27h: health and mana come back with the core's own step, and no event tells of it
+    constexpr uint32 REGENERATION_STEP_MS = 2 * IN_MILLISECONDS;
+    if (facts.resting)
+        botAI->LookAt(BotEvents::Due::Rest, REGENERATION_STEP_MS);
     // A creature near: the layer's stay is active and steps the bot out of reach; the bot stands meanwhile
     if (Steering::Active(botAI))
     {

@@ -514,6 +514,8 @@ WalkChoiceRules::NoPast JudgeRunPast(PlayerbotAI* botAI, std::uint64_t creatureG
 bool TakeFlight(PlayerbotAI* botAI, FlightCause cause = FlightCause::Lost);
 // LT1b: the bot's place onto its trail (AwarenessRules::KeepOnTrail) at each AI update of a living bot that does not
 // flee, fly or ride a transport, from the first after its login (it makes the bot's store, AU12b). O(1)
+// Called once every TRAIL_LOOK_MS, the mean time between two regular looks
+constexpr std::uint32_t TRAIL_LOOK_MS = 3000;
 void KeepTrail(PlayerbotAI* botAI);
 // AW17, AS11b, the flight's step, at the update of a fleeing bot every FLIGHT_TICK_MS (AS27b; before the reaction, the
 // AI's delays and its engine), a dead one too: the chasers

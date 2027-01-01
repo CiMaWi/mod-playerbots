@@ -25,6 +25,7 @@
 #include "BankRulesInput.h"
 #include "BankVisit.h"
 #include "BotMotion.h"
+#include "BotStepRows.h"
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
@@ -719,7 +720,19 @@ bool NewRpgTravelAction::Execute(Event /*event*/)
     // Planner PN48 (PN.56): an order's look due or its target held yields the tick to its executor (3.0)
     if (YieldToOrder(botAI, onFoot, !leg || leg->type == TravelRoute::LegType::Walk, data->aside))
         return false;
-    return StepTravel(data, TravelProgress::Overdue::None);
+    uint32 const tripId = data->tripId;
+    uint32 const legIdx = data->trip.legIdx;
+    uint32 const next = data->trip.next;
+    uint32 const casts = BotStepRows::tally.casts;
+    uint32 const moves = BotStepRows::tally.moves;
+    bool const stepped = StepTravel(data, TravelProgress::Overdue::None);
+    // LI27h: a step that leaves the trip where it was and orders nothing only waited for the walk or the vessel
+    HeldTrip const* const still = botAI->GetTravel().Trip();
+    BotStepRows::tally.onlyWaited =
+        stepped && still && still->tripId == tripId && still->trip.legIdx == legIdx && still->trip.next == next &&
+        BotStepRows::tally.casts == casts && BotStepRows::tally.moves == moves &&
+        (still->trip.lastAct == TravelLegs::Act::Walk || still->trip.lastAct == TravelLegs::Act::Wait);
+    return stepped;
 }
 
 std::size_t NewRpgTravelAction::WayOn(PlayerbotAI* botAI, float endX, float endY, std::span<TravelRoute::Point> points)

@@ -1206,7 +1206,11 @@ bool StatusOver(PlayerbotAI* botAI, uint32 status, bool timerOver, bool sick)
         answer = GoalApply::PlannedEnd(goals->slot.Query(), facts);
     }
     if (answer.planned ? !answer.ends : !timerOver)
+    {
+        if (answer.leftMs)
+            botAI->LookAt(BotEvents::Due::Status, answer.leftMs);
         return false;
+    }
     if (TestProbe::On(botAI->testConstraints))  // a test bot's trace (WT63e): what ended the status
         LOG_INFO("playerbots", "[Probe] {} status {} end {} after {} ms", bot->GetName(), status,
                  answer.planned ? answer.word : "timer", GetMSTimeDiffToNow(botAI->rpgInfo.startT));

@@ -458,7 +458,10 @@ bool CheckMountStateAction::RunFormEnds() const
 bool CheckMountStateAction::Mount()
 {
     if (!MountRules::RetryDue(failedAt, getMSTime()))
+    {
+        botAI->Waits(failedAt, MountRules::RETRY_MS, BotEvents::Due::Mount);
         return false;
+    }
     failedAt = 0;
     if (uint32 const form = RunForm())
     {

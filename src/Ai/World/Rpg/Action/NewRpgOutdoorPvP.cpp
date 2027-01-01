@@ -333,7 +333,7 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
 std::optional<bool> NewRpgOutdoorPvpAction::Way(Visit& data, WorldPosition const& place, float reach)
 {
     uint32 const now = Now();
-    if (data.lostMs && getMSTimeDiff(data.lostMs, now) < LOST_WAIT_MS)
+    if (data.lostMs && botAI->Waits(data.lostMs, LOST_WAIT_MS, BotEvents::Due::Act))
         return true;
     data.lostMs = 0;
     ::GoTo::Answer answer = ::GoTo::Answer::Going;
@@ -682,7 +682,8 @@ bool NewRpgOutdoorPvpAction::Take(Visit& data, uint32 now)
     // The click's answer is the aura, seen by the next tick; the cast may be broken by a hit, so it tries again
     if (data.actedMs)
     {
-        if (bot->IsNonMeleeSpellCast(false, false, true) || getMSTimeDiff(data.actedMs, now) < ACT_AGAIN_MS)
+        if (bot->IsNonMeleeSpellCast(false, false, true) ||
+            botAI->Waits(data.actedMs, ACT_AGAIN_MS, BotEvents::Due::Act))
             return true;
         data.actedMs = 0;
         data.triedMs = now;

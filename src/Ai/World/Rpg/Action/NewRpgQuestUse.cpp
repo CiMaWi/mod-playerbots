@@ -576,7 +576,8 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
         bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);  // the framework refuses a use in one (form)
         return true;
     }
-    if (data.held.useAskedAt && GetMSTimeDiffToNow(data.held.useAskedAt) < std::max(QUEST_USE_RETRY_MS, data.useWaitMs))
+    if (data.held.useAskedAt &&
+        botAI->Waits(data.held.useAskedAt, std::max(QUEST_USE_RETRY_MS, data.useWaitMs), BotEvents::Due::Act))
     {
         // QT9: the pursuit's clock holds through a cooldown, which ends by itself
         if (data.useWaitMs > QUEST_USE_RETRY_MS)

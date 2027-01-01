@@ -17,6 +17,7 @@
 #include "Action.h"
 #include "AttackAction.h"
 #include "Awareness.h"
+#include "BotEvents.h"
 #include "BotSkill.h"
 #include "BotStepRows.h"
 #include "BotTravel.h"
@@ -1164,6 +1165,8 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
         std::vector<TriggerNode*>& nodes;
         bool const minimal;
         uint32 const now;
+        // LI27h: a buff the bot gave ended: a look for it that comes too early names its own time
+        bool const buffEnded;
 
         std::size_t Count() const { return nodes.size(); }
         bool HasNode(std::size_t index) const { return nodes[index] != nullptr; }
@@ -1183,7 +1186,11 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
         bool Check(std::size_t index, Trigger* trigger, Event& event) const
         {
             if (!engine.testMode && !trigger->needCheck(now))
+            {
+                if (buffEnded && trigger->IsBuffTrigger() && !trigger->IsDebuffTrigger())
+                    engine.botAI->LookAt(BotEvents::Due::Buff, trigger->CheckLeftMs(now));
                 return false;
+            }
 
             if (minimal && nodes[index]->getFirstRelevance() < 100)
                 return false;
@@ -1205,7 +1212,12 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
                 return false;
 
             if (trigger->IsBuffTrigger() && !trigger->IsDebuffTrigger())
+            {
                 engine.botAI->forceRebuff.NoteBuffProposed();
+                // LI27h: another mate may need it too: the trigger's next check
+                if (uint32 const left = trigger->CheckLeftMs(now))
+                    engine.botAI->LookAt(BotEvents::Due::Buff, left);
+            }
 
             engine.LogAction("T:%s", trigger->getName().c_str());
             return true;
@@ -1225,7 +1237,8 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
         }
     };
 
-    Ops ops{*this, nodes, minimal, getMSTime()};
+    Ops ops{*this, nodes, minimal, getMSTime(),
+            !botAI->GetBot()->IsInCombat() && (botAI->LastWokenBy() & (BotEvents::AuraOff | BotEvents::AuraGone)) != 0};
     // With no chat command pending every chat command trigger is unset: checking or resetting it is a no-op.
     TriggerPass::Run(ops, lists, firedTriggers, !aiObjectContext->HasPendingChatCommands());
 }
@@ -1396,7 +1409,8 @@ bool Engine::ListenAndExecute(Action* action, Event event)
     if (actionExecuted && BotStepRows::tally.action.empty() && PerfMonitor::IsEnabled())
         BotStepRows::tally.action = action->getName();
     // LI27a: the first that did something, for the `Clock find:` row
-    if (actionExecuted && PerfMonitor::IsEnabled() && BotStepRows::tally.findAction.empty() &&
+    bool const onlyWaited = std::exchange(BotStepRows::tally.onlyWaited, false);
+    if (actionExecuted && !onlyWaited && PerfMonitor::IsEnabled() && BotStepRows::tally.findAction.empty() &&
         !ClockFinds::NoOpReason(action->getName()))
         BotStepRows::tally.findAction = action->getName();
 

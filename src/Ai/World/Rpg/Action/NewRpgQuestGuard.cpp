@@ -266,7 +266,7 @@ void GuardQuestSceneAction::Rouse(Creature* giver)
 {
     QuestSceneMemo& scene = botAI->rpgMemos.scene;
     Item* const item = scene.item ? bot->GetItemByEntry(scene.item) : nullptr;
-    if (!item || GetMSTimeDiffToNow(scene.rousedAt) < ROUSE_MS)
+    if (!item || botAI->Waits(scene.rousedAt, ROUSE_MS, BotEvents::Due::Act))
         return;
     scene.rousedAt = getMSTime();
     BotMotion::ForceStop(botAI, *bot);

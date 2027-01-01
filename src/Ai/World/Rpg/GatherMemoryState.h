@@ -92,6 +92,18 @@ struct Memory
                 return static_cast<std::uint32_t>(nowMs - entry.atMs) < entry.respawnMs;
         return false;
     }
+
+    // The ms until the spawn is back, 0: it is no longer away
+    [[nodiscard]] std::uint32_t LeftMs(std::uint32_t spawn, std::uint32_t nowMs) const
+    {
+        for (Entry const& entry : ring)
+            if (spawn && entry.spawn == spawn)
+            {
+                std::uint32_t const gone = nowMs - entry.atMs;
+                return gone < entry.respawnMs ? entry.respawnMs - gone : 0;
+            }
+        return 0;
+    }
 };
 }  // namespace Gather
 

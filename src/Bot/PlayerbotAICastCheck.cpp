@@ -470,6 +470,9 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
                 target->GetName(), spellid, bot->GetName());
 
         castRefusal = CombatTally::CastRefusal::Cooldown;
+        // LI27h: the bot wanted it, so it looks again once it is ready (in a fight the scheduler reads every cooldown)
+        if (uint32 const left = bot->IsInCombat() ? 0 : bot->GetSpellHistory()->GetRemainingCooldown(spellid))
+            LookAt(BotEvents::Due::Cooldown, left);
         return false;
     }
 

@@ -44,6 +44,8 @@ public:
     virtual std::string const GetTargetName() { return "self target"; }
 
     bool needCheck(uint32 now);
+    // The ms to the next check needCheck lets through, 0 for every tick
+    uint32 CheckLeftMs(uint32 now);
     // The interval needCheck uses now, in ms; 0 = every tick. Changes nothing
     uint32 CheckIntervalMs();
     // Holds at single checks only, longer apart than two presses (the pace, PacePass.h: upkeep, no button of the
