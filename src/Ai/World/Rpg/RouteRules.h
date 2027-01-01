@@ -907,6 +907,16 @@ struct NodeEnds
     }
 };
 
+// A start asked in water whose floor joins none of its scanned nodes (a closed piece of pool floor has none) is asked
+// once more from the surface above the bot (pathing PF19): the yards of the swim up, part of the way, which each node's
+// walked yards then gain. None: not asked again
+inline std::optional<float> SwimUpYards(bool isStart, bool noneReached, bool inWater, float z, float surfaceZ)
+{
+    if (!isStart || !noneReached || !inWater || surfaceZ <= z)
+        return std::nullopt;
+    return surfaceZ - z;
+}
+
 // Logic cost LG19: a search's working memory (GraphSearch), kept per thread (each planner pool worker, map thread and
 // test thread has its own) and reused by the thread's next search. A vertex's entries count only where its stamp is
 // the search's generation: a new search advances the generation and so begins with every vertex unlabelled in constant

@@ -151,9 +151,24 @@ static void EndsByWalk(Player* bot, TravelRoute::Request& request)
             TravelGraphNode const& at = graph.GetNode(node);
             points.emplace_back(at.x, at.y, at.z);
         }
-        PathGenerator::WalkEnds const walked =
-            PathGenerator::NearestByWalk(map, G3D::Vector3(end.x, end.y, end.z), points, TravelRoute::END_NODES,
-                                         TravelRoute::END_REACH_YARDS, isStart, !isStart);
+        auto const ask = [&](float z)
+        {
+            return PathGenerator::NearestByWalk(map, G3D::Vector3(end.x, end.y, z), points, TravelRoute::END_NODES,
+                                                TravelRoute::END_REACH_YARDS, isStart, !isStart);
+        };
+        PathGenerator::WalkEnds walked = ask(end.z);
+        float swimYards = 0.0f;
+        // Under water on a floor that joins no node: once more from the surface (an unknown answer keeps the first)
+        float const surface = bot->GetLiquidData().Level;
+        if (std::optional<float> const up = TravelRoute::SwimUpYards(isStart, walked.known && walked.ends.empty(),
+                                                                     bot->IsInWater(), end.z, surface))
+            if (PathGenerator::WalkEnds above = ask(surface); above.known && !above.ends.empty())
+            {
+                walked = std::move(above);
+                swimYards = *up;
+                LOG_DEBUG("playerbots", "[Route] {} start nodes asked from the surface, {:.0f} yd up", bot->GetName(),
+                          swimYards);
+            }
         if (!walked.known)
             continue;
         TravelRoute::EndChoice& choice = isStart ? request.startEnd : request.goalEnd;
@@ -161,9 +176,10 @@ static void EndsByWalk(Player* bot, TravelRoute::Request& request)
         std::string told;
         for (PathGenerator::WalkEnd const& reached : walked.ends)
         {
-            choice.nodes.push_back({nodes[reached.index], reached.mapYards});
+            float const yards = reached.mapYards + swimYards;
+            choice.nodes.push_back({nodes[reached.index], yards});
             told += " " + std::to_string(graph.GetNode(nodes[reached.index]).id) + ":" +
-                    std::to_string(static_cast<int>(reached.mapYards));
+                    std::to_string(static_cast<int>(yards));
         }
         TravelGraphNode const& nearest = graph.GetNode(nodes.front());
         LOG_DEBUG("playerbots",
