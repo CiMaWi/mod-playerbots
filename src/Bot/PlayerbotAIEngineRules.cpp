@@ -197,7 +197,15 @@ void PlayerbotAI::AskEngineRules()
         if (!victim || (victim != bot && victim->GetCharmerOrOwnerGUID() != own))
             continue;
         float const distance = bot->GetDistance(creature);
-        bool const reachesVictim = creature->GetCannotReachTarget() != victim->GetGUID();
+        // The mark may be stale: beside the bot and in sight the creature reaches it (awareness-9 BE8)
+        bool const marked = creature->GetCannotReachTarget() == victim->GetGUID();
+        bool const inMelee =
+            marked &&
+            EngineRules::InMeleeYards({bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
+                                      {creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ()},
+                                      bot->GetMeleeRange(creature));
+        bool const reachesVictim =
+            EngineRules::ReachesVictim(marked, inMelee, inMelee && bot->IsWithinLOSInMap(creature));
         EngineRules::Refusal refusal = CombatTarget::Refusal(bot, creature);
         // The predicate tested line of sight (AttackersValue::IsValidTarget): a unit it accepts is in sight
         if (refusal == EngineRules::Refusal::None)

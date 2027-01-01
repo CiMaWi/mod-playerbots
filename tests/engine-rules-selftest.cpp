@@ -868,20 +868,48 @@ void TestHide()
     ends({aside}, Held::Leaving, Act::Nothing, "in a flight");
 }
 
+// The reach mark beside the bot (awareness-9 BE8)
+void TestStaleMark()
+{
+    Spot const bot;
+    float const melee = 5.0f;
+    auto const judged = [&](Spot const& unit, bool inSight)
+    {
+        bool const reaches = ReachesVictim(true, InMeleeYards(bot, unit, melee), inSight);
+        return Judge(Refusal::None, reaches, true, true, true);
+    };
+    Check(judged({1.0f, 0.0f, 0.0f}, true) == Refusal::None, "stale mark: at 1 yd it is fought");
+    Check(judged({1.0f, 0.0f, 5.0f}, true) == Refusal::Unreachable, "stale mark: 5 yd of height, it holds");
+    Check(judged({8.0f, 0.0f, 0.0f}, true) == Refusal::Unreachable, "stale mark: at 8 yd it holds");
+    Check(judged({1.0f, 0.0f, 0.0f}, false) == Refusal::Unreachable, "stale mark: no sight, it holds");
+    Check(ReachesVictim(false, false, false), "no mark: it reaches");
+}
+
 // The rule's mutants: each has to fail a check of its own
 void Mutants()
 {
-    for (auto const& [change, name] :
-         {std::pair{Mutant::OtherNotAsked, "OtherNotAsked"}, std::pair{Mutant::ItselfAsOther, "ItselfAsOther"},
-          std::pair{Mutant::GapNotAsked, "GapNotAsked"}, std::pair{Mutant::BesideOff, "BesideOff"},
-          std::pair{Mutant::YardsNotAsked, "YardsNotAsked"}, std::pair{Mutant::HeightNotAsked, "HeightNotAsked"},
-          std::pair{Mutant::StrikeNotAsked, "StrikeNotAsked"}, std::pair{Mutant::LiftNotKept, "LiftNotKept"},
-          std::pair{Mutant::ShotOff, "ShotOff"}, std::pair{Mutant::ReachNotAsked, "ReachNotAsked"},
-          std::pair{Mutant::ShelterNotAsked, "ShelterNotAsked"}, std::pair{Mutant::HurtNotAsked, "HurtNotAsked"},
-          std::pair{Mutant::AsideAsDropped, "AsideAsDropped"}, std::pair{Mutant::HideForever, "HideForever"},
-          std::pair{Mutant::CameNotAsked, "CameNotAsked"}, std::pair{Mutant::HideAtOnce, "HideAtOnce"},
-          std::pair{Mutant::SeekNotAwaited, "SeekNotAwaited"}, std::pair{Mutant::BlowsWait, "BlowsWait"},
-          std::pair{Mutant::WalkForever, "WalkForever"}})
+    for (auto const& [change, name] : {std::pair{Mutant::OtherNotAsked, "OtherNotAsked"},
+                                       std::pair{Mutant::ItselfAsOther, "ItselfAsOther"},
+                                       std::pair{Mutant::GapNotAsked, "GapNotAsked"},
+                                       std::pair{Mutant::BesideOff, "BesideOff"},
+                                       std::pair{Mutant::YardsNotAsked, "YardsNotAsked"},
+                                       std::pair{Mutant::HeightNotAsked, "HeightNotAsked"},
+                                       std::pair{Mutant::StrikeNotAsked, "StrikeNotAsked"},
+                                       std::pair{Mutant::LiftNotKept, "LiftNotKept"},
+                                       std::pair{Mutant::ShotOff, "ShotOff"},
+                                       std::pair{Mutant::ReachNotAsked, "ReachNotAsked"},
+                                       std::pair{Mutant::ShelterNotAsked, "ShelterNotAsked"},
+                                       std::pair{Mutant::HurtNotAsked, "HurtNotAsked"},
+                                       std::pair{Mutant::AsideAsDropped, "AsideAsDropped"},
+                                       std::pair{Mutant::HideForever, "HideForever"},
+                                       std::pair{Mutant::CameNotAsked, "CameNotAsked"},
+                                       std::pair{Mutant::HideAtOnce, "HideAtOnce"},
+                                       std::pair{Mutant::SeekNotAwaited, "SeekNotAwaited"},
+                                       std::pair{Mutant::BlowsWait, "BlowsWait"},
+                                       std::pair{Mutant::WalkForever, "WalkForever"},
+                                       std::pair{Mutant::MarkHolds, "MarkHolds"},
+                                       std::pair{Mutant::StaleHeight, "StaleHeight"},
+                                       std::pair{Mutant::StaleSight, "StaleSight"}})
     {
         std::uint64_t const before = failed;
         std::uint64_t const asked = checks;
@@ -892,6 +920,7 @@ void Mutants()
         TestBeside();
         TestShot();
         TestHide();
+        TestStaleMark();
         quiet = false;
         mutant = Mutant::None;
         bool const caught = failed > before;
@@ -2370,6 +2399,7 @@ int main()
     TestBeside();
     TestShot();
     TestHide();
+    TestStaleMark();
     Mutants();
     TestAskNow();
     ControlCases();

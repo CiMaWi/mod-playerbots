@@ -42,7 +42,10 @@ enum class Mutant
     HideAtOnce,       // a hide follows the last one without a pause
     SeekNotAwaited,   // the bot leaves while the search for a place still runs
     BlowsWait,        // the hide goes on under the blows of one let go or hidden beside the bot
-    WalkForever       // ... and while the bot does not get to its place
+    WalkForever,      // ... and while the bot does not get to its place
+    MarkHolds,        // the rule before awareness-9 BE8: the reach mark stands beside the bot too
+    StaleHeight,      // ... is overruled on any floor
+    StaleSight        // ... is overruled through a wall
 };
 inline Mutant mutant = Mutant::None;
 #endif
@@ -192,6 +195,31 @@ constexpr bool Moved(Spot const& from, Spot const& to)
     float const dy = to.y - from.y;
     float const dz = to.z - from.z;
     return dx * dx + dy * dy + dz * dz > UNREACHED_MOVED_YARDS * UNREACHED_MOVED_YARDS;
+}
+
+// Whether a unit stands in melee range of the bot, height counted as the core counts it (Unit::IsWithinMeleeRange)
+inline bool InMeleeYards(Spot const& bot, Spot const& unit, float meleeYards)
+{
+    float const dx = unit.x - bot.x;
+    float const dy = unit.y - bot.y;
+    float const dz = unit.z - bot.z;
+#ifdef ENGINE_RULES_MUTANTS
+    if (mutant == Mutant::StaleHeight)
+        return dx * dx + dy * dy < meleeYards * meleeYards;
+#endif
+    return dx * dx + dy * dy + dz * dz < meleeYards * meleeYards;
+}
+
+// Whether a creature reaches its victim (awareness-9 BE8). The core's mark "cannot reach" stays until the creature
+// finds a path again: one in the bot's melee range with a clear sight reaches it whatever the mark says
+inline bool ReachesVictim(bool marked, bool inMelee, bool inSight)
+{
+#ifdef ENGINE_RULES_MUTANTS
+    if (mutant == Mutant::MarkHolds)
+        return !marked;
+    inSight = inSight || mutant == Mutant::StaleSight;
+#endif
+    return !marked || (inMelee && inSight);
 }
 
 // The two places of a mark for a unit left as out of reach (KE2e)
