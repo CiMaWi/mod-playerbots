@@ -58,6 +58,7 @@
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotFactory.h"
 #include "Playerbots.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
@@ -1104,6 +1105,9 @@ void Run(Player* bot, ClassQuests::When when)
              when);
     GiveOwedTools(bot);
     CloseDeathKnightStart(bot, when);
+    // A made bot's class quest spells come only now; the trainers' spells that need one (Dire Bear Form) follow them
+    if (when == ClassQuests::When::Creation)
+        PlayerbotFactory(bot, bot->GetLevel()).InitAvailableSpells();
 }
 }  // namespace
 
