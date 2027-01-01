@@ -703,8 +703,95 @@ void Edges()
     Check(!FF::RoundEdge({}, {}, {}).found, "no obstacle, no edge");
 }
 
+// Looking at few places finds the same one as looking at all of them
+void Looks(int worlds)
+{
+    std::mt19937 engine(7);
+    auto const in = [&engine](float least, float most)
+    { return std::uniform_real_distribution<float>(least, most)(engine); };
+    long asked = 0;
+    long chosen = 0;
+    for (int w = 0; w < worlds; ++w)
+    {
+        std::vector<FF::Enemy> enemies;
+        for (int i = 0; i < 3; ++i)
+            enemies.push_back({{in(-20, 20), in(-20, 20)}, 5.0f, in(0, 1) < 0.6f, in(0, 1) < 0.7f});
+        FF::Facts f;
+        f.enemies = enemies;
+        f.patient = {true, {in(-30, 30), in(-30, 30)}, 40.0f};
+        FF::State state;
+        if (in(0, 1) < 0.7f)
+        {
+            float const angle = in(0.0f, SR::TWO_PI);
+            state.direction = {std::cos(angle), std::sin(angle)};
+            state.directionMs = 9900;
+        }
+        std::vector<FF::Way> all;
+        for (Point const to : FF::Fan({}))
+        {
+            FF::Way way;
+            way.to = to;
+            way.shut = in(0, 1) < 0.1f;
+            way.floor = in(0, 1) < 0.8f;
+            way.patientSees = in(0, 1) < 0.8f;
+            way.targetSees = true;
+            way.shooters = static_cast<std::uint8_t>(in(0.0f, 2.99f));
+            all.push_back(way);
+        }
+        int const most = w % 4 ? 12 : 2;
+        int looks = 0;
+        std::vector<FF::Way> ways = all;
+        FF::Facts lazy = f;
+        asked += static_cast<long>(FF::Ahead(lazy, ways, state, {}, 10000,
+                                             [&](FF::Way& way)
+                                             {
+                                                 if (looks++ == most)
+                                                     return false;
+                                                 way = all[static_cast<std::size_t>(&way - ways.data())];
+                                                 return true;
+                                             }));
+        f.ways = all;
+        FF::Way const* const right = FF::Choose(f, state, {}, 10000);
+        FF::Way const* const found = FF::Choose(lazy, state, {}, 10000);
+        if (found)
+        {
+            ++chosen;
+            FF::Way const& real = all[static_cast<std::size_t>(found - ways.data())];
+            Check(real.floor && !real.shut && real.patientSees, "a, d: a place chosen was looked at and serves");
+        }
+        if (most < 12)
+            continue;
+        Check(!right == !found, "a few looks find a place exactly where there is one");
+        if (right && found)
+            Check(std::fabs(FF::Worth(f, *right, {}) - 2.0f * (1.0f - FF::TurnCosine(state, {}, right->to, 10000)) -
+                            FF::Worth(f, all[static_cast<std::size_t>(found - ways.data())], {}) +
+                            2.0f * (1.0f - FF::TurnCosine(state, {}, found->to, 10000))) <= 2.0f * FF::EQUAL_YARDS,
+                  "... and the best one");
+    }
+    if (!quiet)
+        std::printf("looks: %ld places looked at in %d choices, %ld found one\n", asked, worlds, chosen);
+}
+
+void Skill()
+{
+    FF::Attack attack;
+    Check(!FF::Note(attack, false, 1000) && !FF::Ready(attack, 0, 0, 0, 1000), "no attack, no walk");
+    Check(FF::Note(attack, true, 2000) && !FF::Note(attack, true, 2100), "an attack begins once");
+    Check(!FF::Note(attack, false, 3000) && !FF::Note(attack, true, 2100 + FF::ATTACK_GAP_MS - 1),
+          "a short calm ends no attack");
+    Check(FF::Note(attack, true, 2100 + 2 * FF::ATTACK_GAP_MS), "after a long one another begins");
+    FF::Attack const seen{5000, 5000};
+    Check(FF::Ready(seen, 0, 0, 0, 5000), "full ability begins at once");
+    Check(!FF::Ready(seen, 0, 400, 99, 5399) && FF::Ready(seen, 0, 400, 99, 5400), "the best begins once it notices");
+    Check(!FF::Ready(seen, 0, 400, 1, 5799) && FF::Ready(seen, 0, 400, 1, 5800), "the lowest Foresight twice as late");
+    Check(!FF::Ready(seen, 6000, 0, 0, 6000 + FF::SETTLE_MS - 1) && FF::Ready(seen, 6000, 0, 0, 6000 + FF::SETTLE_MS),
+          "no walk begins right after a cast");
+}
+
 void Prove(bool full)
 {
+    Looks(full ? 20000 : 500);
+    Skill();
     Forced();
     Edges();
     Counts const counts = Search(full ? 1500 : 60, 200);
@@ -728,7 +815,7 @@ int main()
         std::printf("broken %ld times: %s\n", count, what.c_str());
     quiet = true;
     int missed = 0;
-    for (int m = 1; m <= static_cast<int>(FF::Mutant::WalksOverOwner); ++m)
+    for (int m = 1; m <= static_cast<int>(FF::Mutant::WalksAtOnce); ++m)
     {
         FF::mutant = static_cast<FF::Mutant>(m);
         failed = 0;

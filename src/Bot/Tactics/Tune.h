@@ -39,6 +39,8 @@
 //  cover: 0 and a healer has no place near cover, nor any bot one behind it: the arm without the arena's base tactics
 //    stand, keepoff, far28 and hide, also where the side's tactic set names them; no counter of its own: `.playerbots
 //    tactics stats` counts both sides together
+//  feet: 1 and a healer that an enemy player attacks walks while no cast holds it (FreeFeetRules.h) in every match, 0
+//    never; without it in arenas; counter: the decision rows `fight_feet`
 //  pace: 0 and the bot's presses have no mash gap and no hesitation (Pace.h): the arm without them of a comparison;
 //    counter: the trace's `press` rows
 //  hold.ready: 0 and a bot presses in the moment a hold on it ends; without it in arenas a human's time later
@@ -63,6 +65,7 @@
     X(HoldOff, "hold.off", Tune::ON_OFF, 0.0f, 1.0f)                            \
     X(KeepNear, "keep.near", Tune::ON_OFF, 0.0f, 1.0f)                          \
     X(Cover, "cover", Tune::ON_OFF, 0.0f, 1.0f)                                 \
+    X(Feet, "feet", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(HoldReady, "hold.ready", Tune::ON_OFF, 0.0f, 1.0f)                        \
     X(ChaseLag, "chase.lag", "ms", 0.0f, 1000.0f)                               \

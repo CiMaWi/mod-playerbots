@@ -36,27 +36,31 @@ using SteeringRules::Point;
 
 // All [E]
 constexpr float AHEAD_YARDS = 6.0f;
-constexpr std::size_t FAN = 12;            // bearings, fixed in the world
-constexpr std::size_t WAYS_MAX = FAN + 1;  // ... and the next point round an edge
-constexpr float EDGE_NEAR_YARDS = 8.0f;    // the edge may lie this far from the bot
-constexpr float EDGE_AHEAD_YARDS = 3.0f;   // longer pieces would cut through the obstacle
-constexpr float LEG_LEAST_YARDS = 2.0f;    // a nearer place is no walk
-constexpr float REACHED_YARDS = 1.0f;      // the next one is chosen while the bot still runs
-constexpr float REACH_SPARE_YARDS = 2.0f;  // a place is chosen this far within a reach, held to the whole of it
-constexpr float BLADE_SPARE_YARDS = 1.0f;  // ... and this far outside a melee enemy's
-constexpr float PASS_YARDS = 1.0f;         // past an enemy that reaches the bot already, so much nearer at most
-constexpr float AWAY_MOST_YARDS = 15.0f;   // farther from a melee attacker than this gains nothing more
-constexpr float LINE_COST_YARDS = 3.0f;    // for each shooting attacker that sees the place
-constexpr float EDGE_GAIN_YARDS = 2.0f;    // round an edge the attacker's way is longer than it looks
-constexpr float TURN_COST_YARDS = 4.0f;    // for a turn right round, less for less
-constexpr float BACK_COSINE = -0.5f;       // a turn by more than 120 degrees is one back
-constexpr float EQUAL_YARDS = 0.05f;       // places whose worth differs by less are equal ...
-constexpr float EQUAL_TURN = 0.01f;        // ... and so are turns
-constexpr float FAILED_YARDS = 2.0f;       // a place the bot did not get to is out, and what lies this near to it
-constexpr std::uint32_t FAILED_MS = 4000;  // ... for so long
-constexpr std::uint32_t KNOWN_MS = 2000;   // the direction of a walk over for longer counts no more
-constexpr std::uint32_t CALM_MS = 600;     // attacked by nobody for so long: the walk is over
-constexpr std::uint32_t LATE_MS = 1000;    // a walk takes twice its time and this at most
+constexpr std::size_t FAN = 12;                // bearings, fixed in the world
+constexpr std::size_t WAYS_MAX = FAN + 1;      // ... and the next point round an edge
+constexpr float EDGE_NEAR_YARDS = 8.0f;        // the edge may lie this far from the bot
+constexpr float EDGE_AHEAD_YARDS = 3.0f;       // longer pieces would cut through the obstacle
+constexpr float LEG_LEAST_YARDS = 2.0f;        // a nearer place is no walk
+constexpr float REACHED_YARDS = 1.0f;          // the next one is chosen while the bot still runs
+constexpr float REACH_SPARE_YARDS = 2.0f;      // a place is chosen this far within a reach, held to the whole of it
+constexpr float BLADE_SPARE_YARDS = 1.0f;      // ... and this far outside a melee enemy's
+constexpr float PASS_YARDS = 1.0f;             // past an enemy that reaches the bot already, so much nearer at most
+constexpr float AWAY_MOST_YARDS = 15.0f;       // farther from a melee attacker than this gains nothing more
+constexpr float LINE_COST_YARDS = 3.0f;        // for each shooting attacker that sees the place
+constexpr float EDGE_GAIN_YARDS = 2.0f;        // round an edge the attacker's way is longer than it looks
+constexpr float TURN_COST_YARDS = 4.0f;        // for a turn right round, less for less
+constexpr float BACK_COSINE = -0.5f;           // a turn by more than 120 degrees is one back
+constexpr float EQUAL_YARDS = 0.05f;           // places whose worth differs by less are equal ...
+constexpr float EQUAL_TURN = 0.01f;            // ... and so are turns
+constexpr float FAILED_YARDS = 2.0f;           // a place the bot did not get to is out, and what lies this near to it
+constexpr std::uint32_t FAILED_MS = 4000;      // ... for so long
+constexpr std::uint32_t KNOWN_MS = 2000;       // the direction of a walk over for longer counts no more
+constexpr std::uint32_t CALM_MS = 600;         // attacked by nobody for so long: the walk is over
+constexpr std::uint32_t LATE_MS = 1000;        // a walk takes twice its time and this at most
+constexpr std::uint32_t ATTACK_GAP_MS = 3000;  // an attack after so long a calm is another one
+constexpr std::uint32_t SETTLE_MS = 250;       // no walk begins so soon after a cast: the next one may follow at once
+constexpr float SLOW_TIMES = 2.0f;             // the lowest Foresight begins a walk so much later than the bot notices
+constexpr float DYING_PCT = 35.0f;             // a patient under it waits for no walk
 static_assert(LEG_LEAST_YARDS > REACHED_YARDS && EDGE_AHEAD_YARDS > LEG_LEAST_YARDS, "else a place is reached at once");
 
 // The selftest's wrong rules; outside its build Wrong is false at compile time
@@ -78,7 +82,10 @@ enum class Mutant : std::uint8_t
     WalksCalm,        // it walks on though nobody attacks it
     WalksForever,     // a place it does not get to is never given up
     LeavesPatient,    // it walks though its patient needs the cast
-    WalksOverOwner    // ... and beside another owner of its feet
+    WalksOverOwner,   // ... and beside another owner of its feet
+    TakesUnlooked,    // a, d: a place nobody has looked at counts
+    DrawsAnew,        // every blow is a new attack
+    WalksAtOnce       // the walk waits for nothing
 };
 
 #ifdef FREE_FEET_RULES_MUTANTS
@@ -238,7 +245,7 @@ inline float TurnCosine(State const& state, Point at, Point to, std::uint32_t no
     return (way.x * state.direction.x + way.y * state.direction.y) / length;
 }
 
-// The place to walk to next; null: none serves
+// The place to walk to next; null: none serves. Ahead calls it too
 inline Way const* Choose(Facts const& f, State const& state, Point at, std::uint32_t nowMs)
 {
     std::array<float, WAYS_MAX> worth{};
@@ -274,6 +281,70 @@ inline Way const* Choose(Facts const& f, State const& state, Point at, std::uint
         if (serves[i] && worth[i] >= best - equal && turn[i] >= straightest - EQUAL_TURN)
             return &f.ways[i];
     return nullptr;
+}
+
+// Asks the map about as few places as the choice needs: each counts as free until it is looked at, the best one is
+// looked at next, and a best one that stays the best is the choice. `look(way)` writes what the map says of a way,
+// false: not in this step. `ways` have `to`, `shut` and `edge`; a place not looked at serves nobody afterwards. Returns
+// how many were looked at
+template <typename Look>
+std::size_t Ahead(Facts& f, std::span<Way> ways, State const& state, Point at, std::uint32_t nowMs, Look&& look)
+{
+    std::array<bool, WAYS_MAX> looked{};
+    ways = ways.first(std::min(ways.size(), WAYS_MAX));
+    for (Way& way : ways)
+    {
+        way.floor = way.patientSees = way.targetSees = true;
+        way.shooters = 0;
+    }
+    f.ways = ways;
+    std::size_t count = 0;
+    while (Way const* const best = Choose(f, state, at, nowMs))
+    {
+        std::size_t const i = static_cast<std::size_t>(best - ways.data());
+        if (looked[i] || !look(ways[i]))
+            break;
+        looked[i] = true;
+        ++count;
+    }
+    for (std::size_t i = 0; i < ways.size(); ++i)
+        ways[i].floor = ways[i].floor && (looked[i] || Wrong(Mutant::TakesUnlooked));
+    return count;
+}
+
+// ---- When a bot of some skill begins ----
+
+// The attack on the bot as it goes on: the blows of several enemies, and short calms between them, are one
+struct Attack
+{
+    std::uint32_t sinceMs = 0;  // 0: none yet
+    std::uint32_t lastMs = 0;
+};
+
+// Notes a step; true when an attack begins
+inline bool Note(Attack& attack, bool attacked, std::uint32_t nowMs)
+{
+    if (!attacked)
+        return false;
+    nowMs = nowMs ? nowMs : 1;
+    bool const begins = !attack.sinceMs || nowMs - attack.lastMs >= ATTACK_GAP_MS || Wrong(Mutant::DrawsAnew);
+    if (begins)
+        attack.sinceMs = nowMs;
+    attack.lastMs = nowMs;
+    return begins;
+}
+
+// Whether the bot has had time to see the attack and the end of its last cast. `noticeMs`: how long it takes to notice;
+// `foresight` 1 to 99, 0: full ability
+inline bool Ready(Attack const& attack, std::uint32_t castMs, std::uint32_t noticeMs, std::uint8_t foresight,
+                  std::uint32_t nowMs)
+{
+    if (Wrong(Mutant::WalksAtOnce))
+        return true;
+    float const share = foresight ? static_cast<float>(99 - std::min<std::uint8_t>(foresight, 99)) / 98.0f : 0.0f;
+    float const wait = static_cast<float>(noticeMs) * (1.0f + (SLOW_TIMES - 1.0f) * share);
+    return attack.sinceMs && static_cast<float>(nowMs - attack.sinceMs) >= wait &&
+           (!castMs || nowMs - castMs >= SETTLE_MS);
 }
 }  // namespace FreeFeetRules
 

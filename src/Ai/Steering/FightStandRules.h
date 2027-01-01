@@ -1491,6 +1491,18 @@ inline End PlaceOver(Facts const& f, State const& s)
     return reached || FreeFeetRules::Wrong(FreeFeetRules::Mutant::ChoosesAnew) ? End::Reached : End::None;
 }
 
+// What the choice of the next place remembers: a place the bot did not get to in time is out
+inline FreeFeetRules::State FeetMemory(Facts const& f, State const& s)
+{
+    FreeFeetRules::State feet = s.feet;
+    if (s.stance == Stance::Feet && FeetLate(f, s))
+    {
+        feet.failed = s.place.at;
+        feet.failedMs = Stamp(f.nowMs);
+    }
+    return feet;
+}
+
 // Whether this step needs the places ahead (FreeFeetRules::Facts::ways), before anyone looks for them: no ray
 inline bool AsksWays(Facts const& f, State const& s)
 {
@@ -1985,11 +1997,7 @@ struct Stepper
         End const over = walks ? PlaceOver(f, s) : End::Walks;
         if (over != End::None)
         {
-            if (walks && FeetLate(f, s))
-            {
-                s.feet.failed = s.place.at;
-                s.feet.failedMs = Stamp(f.nowMs);
-            }
+            s.feet = FeetMemory(f, s);
             FreeFeetRules::Way const* const way = FreeFeetRules::Choose(f.feet, s.feet, f.at, f.nowMs);
             if (walks || way)
                 Ends(over);

@@ -175,9 +175,12 @@ enum class DecisionKind : uint8_t
     // PvE development (WPE21), no bot: a dungeon or raid encounter opened by a person's first clear (reason cleared,
     // value the players inside; map, difficulty) or by a command, or closed by one; ref the DungeonEncounter id
     Encounter,
+    FightFeet,  // PvP (pvp-2 VZ4a): an attacked healer's walk on free feet, choice walk (reason melee or shooter: who
+                // is at it) and end (reason FightStandRules' word for it, with cover, cast and patient for three of
+                // them), value the seconds it walked
 };
 
-constexpr size_t DECISION_KIND_COUNT = 75;
+constexpr size_t DECISION_KIND_COUNT = 76;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -194,9 +197,10 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "threat_hold",     "threat_shift",    "heal_draw",       "item_group",      "company",
     "shift",           "fight_answer",    "survive",         "side_task",       "side_place",
     "objective",       "guild",           "guild_bank",      "guild_order",     "picture",
-    "side_call",       "side_turn",       "arena",           "overlook",        "encounter"};
+    "side_call",       "side_turn",       "arena",           "overlook",        "encounter",
+    "fight_feet"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::Encounter) + 1 == DECISION_KIND_COUNT,
+static_assert(static_cast<size_t>(DecisionKind::FightFeet) + 1 == DECISION_KIND_COUNT,
               "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the
