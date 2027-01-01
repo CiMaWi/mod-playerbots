@@ -2568,8 +2568,8 @@ void NoteFought(Store& store, WayRoundRules::Spot const& end, std::uint32_t now)
     store.foughtEnd = end;
 }
 
-// The unit a bot under the core's follow or chase generator walks to, 0: none
-std::uint64_t FollowedBy(Player* bot)
+// The unit the bot walks after (WalkRules::WalksAfter), 0: none
+std::uint64_t FollowedBy(PlayerbotAI* botAI, Player* bot)
 {
     MovementGenerator* const top = bot->GetMotionMaster()->empty() ? nullptr : bot->GetMotionMaster()->top();
     Unit const* unit = nullptr;
@@ -2577,7 +2577,12 @@ std::uint64_t FollowedBy(Player* bot)
         unit = static_cast<FollowMovementGenerator<Player> const*>(top)->GetTarget();
     else if (top && top->GetMovementGeneratorType() == CHASE_MOTION_TYPE)
         unit = static_cast<ChaseMovementGenerator<Player> const*>(top)->GetTarget();
-    return unit ? unit->GetGUID().GetRawValue() : 0;
+    std::uint64_t const followed = unit ? unit->GetGUID().GetRawValue() : 0;
+    // The old wait knows the core's follow alone
+    if (followed || !botAI->motion || !botAI->motion->record.asked.after ||
+        !TestConstraints::WalksOnAfter(botAI->testConstraints))
+        return followed;
+    return WalkRules::WalksAfter(followed, BotMotion::Read(botAI));
 }
 
 // The bot's live spline as the route of its walk, on to the end its order walks to (OrderEndOf)
@@ -2618,7 +2623,7 @@ WayRouteRules::Route RouteNow(PlayerbotAI* botAI, Player* bot)
     route.noted = walks;
     if (walks)
         route.place = {noted.place.x, noted.place.y, noted.placeZ};
-    route.unit = FollowedBy(bot);
+    route.unit = FollowedBy(botAI, bot);
     return route;
 }
 
@@ -2883,12 +2888,12 @@ void SetWalk(PlayerbotAI* botAI, Player* bot, Store& store, WalkChoiceRules::Wal
         Set(botAI, Source::Walk, entries.data(), count, RENEW_LAPSE_MS);
 }
 
-// A party member's walk after its leader in an instance (awareness-9 BE1c). The layer's first step ends the follow
-// generator, so while the walk source holds the bot the follow is the one it took over
+// A party member's walk after its leader in an instance (awareness-9 BE1c): the core's follow or the leader's trail, no
+// chase. The layer's first step ends the order, so while the walk source holds the bot it is the one it took over
 void FillFollow(PlayerbotAI* botAI, Player* bot, WayStore& way, bool held, WalkChoiceRules::WalkIn& in)
 {
     if (!held)
-        way.follows = bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE;
+        way.follows = bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != CHASE_MOTION_TYPE;
     in.instance = bot->GetMap()->IsDungeon();
     if (!in.instance || !in.unit || !way.follows || !TestConstraints::WalksOnAfter(botAI->testConstraints))
         return;

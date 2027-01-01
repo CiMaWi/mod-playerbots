@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "AwarenessRules.h"
+#include "LastOrderRules.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
 #include "ThreatWalkRules.h"
@@ -565,12 +566,53 @@ void WalksOnInside()
     {
         Member member(result);
         member.in.unitFights = true;
-        Check(4, member.UntilOn() == 60000, "a member walks on while its leader fights");
+        bool gaveUp = false;
+        for (std::uint32_t ms = 0; ms < 60000; ms += TICK_MS)
+            gaveUp = gaveUp || member.Step().answer == Answer::GiveUp;
+        Check(4, member.out.answer != Answer::WalkOn, "a member walks on while its leader fights");
+        Check(4, !gaveUp, "a member gives its walk up while its leader fights", static_cast<float>(result));
         member.in.unitFights = false;
         Check(4, member.UntilOn() <= WayRoundRules::ASK_MS + TICK_MS, "a member stands on after its leader's fight");
         member.in.unitFights = true;
         member.Goes(5000);
         Check(4, member.out.answer == Answer::WalkOn, "stops on its way as its leader begins a fight");
+    }
+    // The driver leads a member that is behind up the leader's trail, by places that change; the follow comes and goes
+    ++world;
+    {
+        Member member(Result::None);
+        auto const orders = [&member](bool follow, float x)
+        {
+            BotMotionRules::Moves now;
+            now.runs = now.own = true;
+            now.record.asked.after = follow ? 0 : 5;
+            member.in.unit = WalkRules::WalksAfter(follow ? 5 : 0, now);
+            member.route[1].x = member.in.way.goal.x = x;
+        };
+        orders(true, 100.0f);
+        member.UntilOn();
+        bool stays = true;
+        for (int i = 0; i < 20; ++i)
+        {
+            orders(i % 3 == 2, 60.0f + 9.0f * static_cast<float>(i % 7));
+            member.Goes(1000);
+            stays = stays && member.out.answer == Answer::WalkOn;
+        }
+        Check(4, stays, "a member led up the trail no longer walks on");
+    }
+    ++world;
+    for (Result const result : {Result::None, Result::Bounds, Result::Round})
+    {
+        Member member(result);
+        BotMotionRules::Moves now;
+        now.runs = now.own = true;
+        now.record.asked.after = 5;
+        member.in.unit = WalkRules::WalksAfter(0, now);
+        bool gaveUp = false;
+        for (std::uint32_t ms = 0; ms < 60000 && member.out.answer != Answer::WalkOn; ms += TICK_MS)
+            gaveUp = gaveUp || member.Step().answer == Answer::GiveUp;
+        Check(4, !gaveUp && member.out.answer == Answer::WalkOn, "a member on the trail gives its walk up",
+              static_cast<float>(result));
     }
     // It ends with the follow, with another unit and with a fight; the next wait has its 10 s again
     ++world;

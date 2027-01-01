@@ -3246,7 +3246,9 @@
             "file": "walk-choice-selftest.cpp",
             "includes": [
                 "src/Ai/Steering",
-                "src/Ai/Awareness"
+                "src/Ai/Awareness",
+                "src/Mgr/Move",
+                "src/Ai/Base/Value"
             ],
             "flags": [
                 "/O2"

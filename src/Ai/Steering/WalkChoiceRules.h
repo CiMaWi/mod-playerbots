@@ -1538,6 +1538,9 @@ private:
         Why why = mover && !beside ? Why::WaitedAll : found ? Why::Struck : Why::StaysPut;
         if (why == Why::StaysPut && !_s.found.shuts && !GroundAhead())
             why = Why::Ground;
+        // A party member behind a leader that fights waits for the end of the fight
+        if (AfterUnit(_given) && !MayGoOn())
+            return WaitForUnit();
         Take(MayGoOn() ? Answer::WalkOn : Answer::GiveUp, why, mover);
     }
 

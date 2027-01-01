@@ -20,6 +20,15 @@ inline Order LastOrder(BotMotionRules::MoveRecord const& record)
         return {};
     return {record.launch, record.asked.target};
 }
+
+// The unit the bot walks after: the one the core's follow or chase goes to (`followed`, 0: none), else the one whose
+// trail its order walks up
+inline std::uint64_t WalksAfter(std::uint64_t followed, BotMotionRules::Moves const& now)
+{
+    if (followed || Wrong(Mutant::TrailIsNobodys))
+        return followed;
+    return now.runs && now.own ? now.record.asked.after : 0;
+}
 }  // namespace WalkRules
 
 #endif

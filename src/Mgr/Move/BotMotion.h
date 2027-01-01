@@ -110,6 +110,10 @@ std::uint32_t NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::
 // Records a bare spline of the steering layer (or of a scenario's order) right after its launch
 void NoteGlide(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Order const& order);
 
+// Right after a launch to a place that only serves to stay behind a unit (a dungeon run's member on its leader's
+// trail): that walk is one after the unit, as the core's follow is
+void NoteAfter(PlayerbotAI* botAI, Unit const& unit);
+
 // Records a stop of the bot; called before the stop, so the end it causes finds its owner. A stop while the bot jumps
 // on its order's way is kept, and Update does it after the landing
 void NoteStop(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Owner owner, std::uint8_t source);

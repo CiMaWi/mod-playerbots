@@ -55,6 +55,7 @@ enum class Mutant : std::uint8_t
     BlockOfAnyLaunch,
     GoalOrderIsForeign,
     WaypointLosesOrder,
+    TrailIsNobodys,
     Count
 };
 
