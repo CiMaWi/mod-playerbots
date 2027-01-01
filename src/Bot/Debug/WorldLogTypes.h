@@ -175,9 +175,9 @@ enum class DecisionKind : uint8_t
     // PvE development (WPE21), no bot: a dungeon or raid encounter opened by a person's first clear (reason cleared,
     // value the players inside; map, difficulty) or by a command, or closed by one; ref the DungeonEncounter id
     Encounter,
-    FightFeet,  // PvP (pvp-2 VZ4a): an attacked healer's walk on free feet, choice walk (reason melee or shooter: who
-                // is at it) and end (reason FightStandRules' word for it, with cover, cast and patient for three of
-                // them), value the seconds it walked
+    FightFeet,  // PvP (pvp-2 VZ4a): an attacked healer's or ranged dealer's walk on free feet, choice walk (reason
+                // melee or shooter: who is at it) and end (reason FightStandRules' word for it, with cover, cast and
+                // patient for three of them), value the seconds it walked
 };
 
 constexpr size_t DECISION_KIND_COUNT = 76;

@@ -123,6 +123,12 @@ void Forced()
     Check(!FS::Runs(false, true, 0.0f, FS::FeetHere(Role::Ranged, false, true, false)) &&
               FS::Runs(false, true, 0.0f, FS::FeetHere(Role::Ranged, false, true, true)),
           "without its key nothing is asked of a ranged dealer");
+    Check(!FS::LeavesNoHold(Stance::Feet, true, false), "c: a cast refused on the walk holds the bot");
+    Check(FS::LeavesNoHold(Stance::Feet, true, true), "... but not where a hide is planned");
+    for (Stance const stance : {Stance::Behind, Stance::Circle, Stance::StepOut})
+        Check(FS::LeavesNoHold(stance, true, false), "... nor in a stance that goes on");
+    Check(!FS::LeavesNoHold(Stance::Near, false, false) && !FS::LeavesNoHold(Stance::Open, false, false),
+          "near cover it is held as ever");
     Check(!Begins([](Scene& s) { s.f.role = FightPlaceRules::Role::Melee; }), "a melee bot does not");
     Check(!Begins([](Scene& s) { s.f.mayWalk = false; }), "without its key nothing begins");
     Check(Begins([](Scene& s) { s.enemies[0].attacks = false; }), "a melee enemy in reach is enough");

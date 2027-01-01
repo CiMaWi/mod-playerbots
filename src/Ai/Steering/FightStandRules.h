@@ -851,6 +851,14 @@ inline bool HoldsBot(Stance stance)
     return stance == Stance::Behind || stance == Stance::Circle || stance == Stance::StepOut || stance == Stance::Feet;
 }
 
+// Whether a cast refused because the bot moves leaves no hold: the stance has the bot (`holds`: the last step's
+// stopsReach), or a hide is planned. The walk on free feet ends for that cast, so the bot is held for it: else the
+// fight's reach or a step back takes its feet as the walk ends
+inline bool LeavesNoHold(Stance stance, bool holds, bool hidePlanned)
+{
+    return hidePlanned || (holds && stance != Stance::Feet);
+}
+
 // Whether a role steps out for a control
 inline bool StepsOutHere(FightPlaceRules::Role role, Keys keys)
 {

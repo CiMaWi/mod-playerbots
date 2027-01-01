@@ -423,13 +423,14 @@ void FightRowVetoed(PlayerbotAI* botAI, FightRow row, Multiplier* by);
 // while the layer steps out of a danger or for a row only a gap between two casts can serve
 // (FightPlaceRules::StepGoesFirst)
 // VP21: round an obstacle it leaves no hold either; the bot stops for `info` once the chaser is far enough
+// pvp-2 VZ4a: the walk on free feet ends for `info`, and the bot is held for it (FightStandRules::LeavesNoHold)
 void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info);
 // pvp-2 VZ4a: the engine had this action next, no multiplier against it, and it was not possible. While the bot walks
 // on free feet, and only its moving is in the way of a cast, the walk ends for it; else nothing
 void CastWishRefused(PlayerbotAI* botAI, Action* action);
 // pvp-2 VZ7: a melee enemy attacks the bot, each who does is slowed, held or out of his reach now, and the walk on free
-// feet would take this attack and has a place. Asks nothing of the bot's feet, so a held bot gets its answer. Casts
-// rays
+// feet would take this attack, has a place and no patient about to die keeps the bot from it. Asks nothing of the
+// bot's feet, so a held bot gets its answer. Casts rays
 bool WalkHasPlace(PlayerbotAI* botAI);
 // ... its cast check leaves the bot's moving out now
 bool AsksAsStanding(PlayerbotAI const* botAI);

@@ -193,6 +193,7 @@ struct StandStore
     // time; its last cast bar; the last look for places; the height of the place it walks to and whether the patient
     // is seen from there
     bool walks = false;
+    bool needsBar = false;  // no walk in the last step: a patient about to die needs a cast
     FreeFeetRules::Attack attack;
     bool attackIgnored = false;
     std::uint32_t barMs = 0;
@@ -5090,7 +5091,7 @@ std::size_t FeetFacts(PlayerbotAI* botAI, Player* bot, Store& store, float reach
         f.feet.patient = {true, PointOf(patient), heals ? reach : sPlayerbotAIConfig.HealDistance};
     if (target)
         f.feet.target = {true, PointOf(target), reach};
-    f.feet.needsBar = f.needed && f.lowestPct < FreeFeetRules::DYING_PCT;
+    f.feet.needsBar = stand.needsBar = f.needed && f.lowestPct < FreeFeetRules::DYING_PCT;
     if (f.casting)
     {
         stand.barMs = FightStandRules::Stamp(now);
@@ -5425,6 +5426,7 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
     if (!f.enemyPlayer && !named)
         stand.cover.reset();
     stand.walks = walks;
+    stand.needsBar = false;
     std::vector<FightCoverRules::Circle> shut;
     FeetSeen seen;
     bool healerCounts = false;
@@ -7267,7 +7269,9 @@ void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info)
         store->stand->castLengthMs = CastLength(botAI->GetBot(), info);
         store->stand->castWantedId = info->Id;
     }
-    if ((store->stand && (store->stand->holds || store->stand->castsUntilMs)) || LeadDue(botAI, info))
+    if ((store->stand && FightStandRules::LeavesNoHold(store->stand->state.stance, store->stand->holds,
+                                                       store->stand->castsUntilMs != 0)) ||
+        LeadDue(botAI, info))
         return;
     // That walk is no step between two casts: the bot is held, else the fight's reach or a step back takes its feet
     if (!walks && SteeringRules::Active(store->list) &&
@@ -7312,7 +7316,8 @@ void CastWishRefused(PlayerbotAI* botAI, Action* action)
 bool WalkHasPlace(PlayerbotAI* botAI)
 {
     Store* const store = botAI->steering.get();
-    if (!store || !store->fightArmed || !store->stand || !store->stand->walks || store->stand->attackIgnored)
+    if (!store || !store->fightArmed || !store->stand || !store->stand->walks || store->stand->attackIgnored ||
+        store->stand->needsBar)
         return false;
     StandStore& stand = *store->stand;
     Player* const bot = botAI->GetBot();

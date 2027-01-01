@@ -492,8 +492,7 @@ struct Row
         return row;
     }
 
-    // An exception to its kind: the press prepares another or is the rotation's own, so it does not wait for the bot's
-    // reaction (skill-reaction VS14)
+    // A Free row that is due only to walk away from a melee attacker (pvp-2 VZ7)
     constexpr Row AwayOnly() const
     {
         Row row = *this;
@@ -501,6 +500,8 @@ struct Row
         return row;
     }
 
+    // An exception to its kind: the press prepares another or is the rotation's own, so it does not wait for the bot's
+    // reaction (skill-reaction VS14)
     constexpr Row AtOnce() const
     {
         Row row = *this;
