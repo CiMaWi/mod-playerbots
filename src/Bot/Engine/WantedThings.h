@@ -82,6 +82,9 @@ void Update(PlayerbotAI* botAI);
 
 // The bot's non-combat engine ran: what asked for a look has it
 void Looked(PlayerbotAI* botAI);
+
+// Whether something the bot's order seeks stood in reach at the last compare. The bot's own update
+bool OrderInSight(PlayerbotAI* botAI);
 }  // namespace WantedThings
 
 void AddWantedScripts();

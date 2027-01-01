@@ -476,6 +476,23 @@ public:
     bool IsActive() override;
 };
 
+// Logic cost LI27j: the scan for loot around the bot has a time of its own: every WAKE_MS, the mean of the old chance
+// at a standing bot's looks. A look that comes anyway from RIDE_MS on takes the scan along
+class LootScanTrigger : public Trigger
+{
+public:
+    LootScanTrigger(PlayerbotAI* botAI) : Trigger(botAI, "loot scan") {}
+
+    bool IsActive() override;
+    bool IsCheckedSeldom() const override { return true; }
+
+private:
+    static constexpr uint32 RIDE_MS = 8000;
+    static constexpr uint32 WAKE_MS = 10000;
+
+    uint32 scannedMs = 0;
+};
+
 // A wanted thing came near enough and brought this check (WantedThings.h). The scans that wait for a chance or for the
 // next second at other checks look at once: the thing asks for one look only. O(1)
 class WantedInSightTrigger : public Trigger

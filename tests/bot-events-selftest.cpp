@@ -286,6 +286,16 @@ int main()
               "find: a standing look's action");
         Check(ClockFinds::FindName({Cause::Step, 0, false, true}, "idle", act) == "Clock find: pace, idle, loot",
               "find: a paced look is named pace");
+        // LI27j: what else would have brought the look, and what its check came to
+        using ClockFinds::Next;
+        using ClockFinds::NextOf;
+        Check(NextOf(true, ClockFinds::NO_KNOWN_TIME) == Next::Walks && NextOf(true, 2000) == Next::Soon &&
+                  NextOf(false, 2001) == Next::Later && NextOf(false, ClockFinds::NO_KNOWN_TIME) == Next::Never,
+              "find: what would have come next");
+        Check(ClockFinds::FindName({Cause::Step, 0, false, false, Next::Never}, "idle",
+                                   {false, false, false, "", "loot", "sit none"}) ==
+                  "Clock find: step, idle, loot [never sit none]",
+              "find: a find says what would have come next");
         // A planted wrong cause: none of these is the clock's, so no rule may call them a find
         for (Look const& look : {Look{Cause::Event}, Look{Cause::Timer}, Look{Cause::Hold},
                                  Look{Cause::Fallback, BotEvents::Kill}, Look{Cause::Step, 0, true}})

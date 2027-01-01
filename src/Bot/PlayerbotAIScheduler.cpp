@@ -35,6 +35,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "QuestGroupBoard.h"
+#include "QuestOrderWait.h"
 #include "ReactionEngine.h"
 #include "ReactionParams.h"
 #include "Spell.h"
@@ -303,11 +304,12 @@ uint32 PlayerbotAI::KnownMs()
 // cast), its next chat reply; outside a fight what KnownMs names. UINT32_MAX for none
 uint32 PlayerbotAI::NextTimerMs()
 {
-    // LI27c: a reply or a command put off to its time and the look a rule asked for, for a dead bot too
+    // LI27c: a reply or a command put off to its time and the look a rule asked for, for a dead bot too; LI27j: and the
+    // times it named
     uint32 const chatMs = ChatDueMs();
     uint32 next = std::min(chatMs, std::exchange(lookAgainMs, std::numeric_limits<uint32>::max()));
     if (!bot->IsAlive())
-        return next;
+        return bot->InBattleground() || HasGameClientMaster() ? next : std::min(next, knownTimes.NextMs(getMSTime()));
 
     if (Spell* const spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         spell && spell->getState() == SPELL_STATE_PREPARING)
@@ -429,6 +431,8 @@ void PlayerbotAI::WakeForDue()
 void PlayerbotAI::SleepUntil(uint32 timerMs)
 {
     bool const asked = std::exchange(orderWaitAsked, false);
+    orderByNet = false;
+    knownLookAtMs = timerMs == std::numeric_limits<uint32>::max() ? 0 : std::max<uint32>(getMSTime() + timerMs, 1);
     uint32 const reactMs = GetReactDelay();
     sleepPaced = reactPaced;
     // LI27a: under the test constraint `noclock` neither the regular nor the standing look comes; the travel pace's
@@ -436,7 +440,8 @@ void PlayerbotAI::SleepUntil(uint32 timerMs)
     bool const noClock = TestConstraints::ClockStopped(testConstraints) && !sleepPaced;
     // Without the clock the order's own time takes the poll's place, or a later known time would hide it
     bool const orderAsks = asked && reactMs == BotEvents::STEP_CHECK_MS && !holdDelay && !thinkDelay;
-    uint32 const orderMs = noClock && orderAsks ? NewRpgHelpers::OrderWaitMs(this, getMSTime()) : 0;
+    uint32 const orderMs =
+        noClock && orderAsks ? NewRpgHelpers::OrderWaitMs(this, getMSTime(), TestConstraints::NO_CLOCK_MS) : 0;
     uint32 const fallbackMs = !noClock ? reactMs : orderMs ? BotEvents::STEP_CHECK_MS : TestConstraints::NO_CLOCK_MS;
     bool byTimer = false;
     uint32 const sleepMs = BotEvents::SleepMs(fallbackMs, timerMs, byTimer);
@@ -454,7 +459,11 @@ void PlayerbotAI::SleepUntil(uint32 timerMs)
             {
                 uint32 const now = getMSTime();
                 // No later than what else the bot can foresee (LI27c: its next chat reply)
-                uint32 const dueMs = std::min(noClock ? orderMs : NewRpgHelpers::OrderWaitMs(this, now), timerMs);
+                constexpr uint32 NET_MS = Planner::QuestFieldExec::ORDER_NET_MS;
+                uint32 const waitMs = noClock ? orderMs : NewRpgHelpers::OrderWaitMs(this, now, NET_MS);
+                uint32 const dueMs = std::min(waitMs, timerMs);
+                // LI27j: no known time ended this wait, so what the look finds is the clock's
+                orderByNet = !noClock && waitMs == NET_MS && timerMs > waitMs;
                 uint32 const stepMs = noClock ? BotEvents::STEP_CHECK_MS : nextAICheckDelay;
                 if (dueMs > stepMs)
                     SetOrderWait(dueMs, stepMs, now);

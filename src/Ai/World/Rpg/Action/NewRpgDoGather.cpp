@@ -574,16 +574,18 @@ bool NewRpgDoGatherAction::TargetNextStop(NewRpgInfo::DoGather& data)
         // Strength SG8 (PLAN 3.6): an earning walks lap after lap until its own end (reached or short), its purse and
         // goods read at each lap's end; a lap read with no stop back waits there for the first respawn
         bool const earning = Planner::EarnRuns(botAI);
-        if (earning && data.lap && !data.next &&
-            std::none_of(data.circuit.begin(), data.circuit.end(),
-                         [&](uint32 key) { return !data.visited.contains(key) && !info.gatherMemory.Away(key, now); }))
+        // LI27h, LI27j: a lap with no stop back waits for the first respawn
+        auto const awaitFirst = [&]
         {
-            // LI27h: the first respawn
             for (uint32 const key : data.circuit)
                 if (uint32 const left = data.visited.contains(key) ? 0 : info.gatherMemory.LeftMs(key, now))
                     botAI->LookAt(BotEvents::Due::Gather, left);
             return false;
-        }
+        };
+        if (earning && data.lap && !data.next &&
+            std::none_of(data.circuit.begin(), data.circuit.end(),
+                         [&](uint32 key) { return !data.visited.contains(key) && !info.gatherMemory.Away(key, now); }))
+            return awaitFirst();
         if (WaitsForCovered(data, cover, leavesCovered))
             return false;
         bool earnAsked = false;
@@ -594,7 +596,7 @@ bool NewRpgDoGatherAction::TargetNextStop(NewRpgInfo::DoGather& data)
             {
                 data.next = 0;
                 if (earning && std::exchange(wrapped, true))
-                    return false;  // a whole lap and nothing back (a stop seen empty from afar): it waits
+                    return awaitFirst();  // a whole lap and nothing back (a stop seen empty from afar)
                 ++data.lap;
                 // Strength SG8: an earning asks its end after a lap (the purse and the goods read once)
                 if (!earnAsked)

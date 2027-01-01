@@ -59,6 +59,7 @@ public:
         creators["seldom"] = &TriggerContext::seldom;
         creators["often"] = &TriggerContext::often;
         creators["wanted in sight"] = &TriggerContext::wanted_in_sight;
+        creators["loot scan"] = &TriggerContext::loot_scan;
         creators["very often"] = &TriggerContext::very_often;
         creators["bg join check"] = &TriggerContext::bg_join_check;
 
@@ -408,6 +409,7 @@ private:
     static Trigger* Random(PlayerbotAI* botAI) { return new HabitTrigger(botAI, "random", 20); }
     static Trigger* seldom(PlayerbotAI* botAI) { return new HabitTrigger(botAI, "seldom", 300); }
     static Trigger* often(PlayerbotAI* botAI) { return new OftenTrigger(botAI); }
+    static Trigger* loot_scan(PlayerbotAI* botAI) { return new LootScanTrigger(botAI); }
     static Trigger* wanted_in_sight(PlayerbotAI* botAI) { return new WantedInSightTrigger(botAI); }
     static Trigger* very_often(PlayerbotAI* botAI) { return new HabitTrigger(botAI, "often", 3, false); }
     // every Playerbots.RepeatDelay (probability 1)

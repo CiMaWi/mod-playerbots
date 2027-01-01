@@ -375,6 +375,19 @@ bool OftenTrigger::IsActive()
     return TestConstraints::OftenFires(botAI->testConstraints) || HabitTrigger::IsActive();
 }
 
+bool LootScanTrigger::IsActive()
+{
+    uint32 const now = getMSTime();
+    bool const due =
+        TestConstraints::OftenFires(botAI->testConstraints) || !scannedMs || getMSTimeDiff(scannedMs, now) >= RIDE_MS;
+    if (due)
+        scannedMs = std::max<uint32>(now, 1);
+    // Nothing to loot from a flight: its landing is an event
+    if (!bot->IsInFlight())
+        botAI->Waits(scannedMs, WAKE_MS, BotEvents::Due::Scan);
+    return due;
+}
+
 bool WantedInSightTrigger::IsActive() { return (botAI->LastWokenBy() & BotEvents::Sight) != 0; }
 
 bool AndTrigger::IsActive() { return ls && rs && ls->IsActive() && rs->IsActive(); }

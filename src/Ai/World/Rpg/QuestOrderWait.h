@@ -34,7 +34,7 @@ namespace QuestFieldExec
 {
 enum class WaitClock : std::uint8_t
 {
-    Look,    // the next look (LookDue)
+    Look,    // the next look (LookDue) while one can find something (WaitStamps::lookLeftMs)
     Relook,  // a flight's pass-overs looked at again, or dropped as its time ends (QuestExec::Relook)
     Walk,    // the walk's bound before the arrival (End)
     Stay,    // the stay, or the respawn wait that outlasts it (End)
@@ -74,6 +74,7 @@ constexpr std::uint32_t GiverLeftMs(std::uint64_t untilMs, std::uint64_t nowMs)
 struct WaitStamps
 {
     std::uint32_t lastScan{0};        // NewRpgInfo::DoQuest; 0: the look is due at once
+    std::uint32_t lookLeftMs{0};      // until a look can find something: 0 now (SCAN_MS apart), NOT_DUE: an event tells
     std::uint32_t relookAt{0};        // NewRpgInfo::DoQuest; 0: no pass-over to look at again
     std::uint32_t flightMs{NOT_DUE};  // until AwarenessRules::AfterSurvivedFlight turns false; read with relookAt only
     std::uint32_t asideMs{NOT_DUE};   // AsideLeftMs; NOT_DUE: no wait aside
@@ -89,7 +90,7 @@ inline WaitDues DuesOf(QuestOrderRun const& run, WaitStamps const& stamps, std::
     WaitDues dues;
     dues.fill(NOT_DUE);
     auto const due = [&dues](WaitClock clock) -> std::uint32_t& { return dues[static_cast<std::size_t>(clock)]; };
-    due(WaitClock::Look) = stamps.lastScan ? Left(now - stamps.lastScan, SCAN_MS) : 0;
+    due(WaitClock::Look) = stamps.lastScan ? std::max(Left(now - stamps.lastScan, SCAN_MS), stamps.lookLeftMs) : 0;
     if (stamps.relookAt)
         due(WaitClock::Relook) = std::min(Left(now - stamps.relookAt, QuestExec::RELOOK_MS), stamps.flightMs);
     due(WaitClock::Aside) = stamps.asideMs;
@@ -145,15 +146,23 @@ inline WaitDues DuesOf(QuestOrderRun const& run, WaitStamps const& stamps, std::
     return dues;
 }
 
-// The ms to the order's next possible decision, never more than SCAN_MS
-inline std::uint32_t NextDueMs(WaitDues const& dues)
+// Logic cost LI27j: with nothing it seeks in sight a waiting order does not search; what comes into sight wakes the bot
+// (WantedThings.h). It looks this often all the same, for an event that is missing
+constexpr std::uint32_t ORDER_NET_MS = 30 * 1000;
+
+// The ms to the order's next possible decision, never more than mostMs
+inline std::uint32_t NextDueMs(WaitDues const& dues, std::uint32_t mostMs)
 {
-    return std::min(*std::min_element(dues.begin(), dues.end()), SCAN_MS);
+    return std::min(*std::min_element(dues.begin(), dues.end()), mostMs);
 }
 
 // Whether the check that follows asks the giver search anew instead of taking its kept answer: a refusal ends before it
-// or just ended. Without it that check may still read the answer from before, and the next is up to SCAN_MS off
-inline bool AsksGiverAnew(WaitDues const& dues) { return dues[static_cast<std::size_t>(WaitClock::Giver)] <= SCAN_MS; }
+// or just ended. Without it that check may still read the answer from before, and the next may be far off
+inline bool AsksGiverAnew(WaitDues const& dues)
+{
+    std::uint32_t const giver = dues[static_cast<std::size_t>(WaitClock::Giver)];
+    return giver != NOT_DUE && giver <= std::max(SCAN_MS, NextDueMs(dues, NOT_DUE));
+}
 
 using BotEvents::PollClock;
 }  // namespace QuestFieldExec

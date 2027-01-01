@@ -46,6 +46,10 @@
 #include "Util.h"
 #include "WorldPacket.h"
 
+namespace ClockFinds
+{
+enum class Next : std::uint8_t;
+}
 class Action;
 class AiObjectContext;
 class BotSkill;
@@ -1124,6 +1128,9 @@ protected:
     bool reactPaced = false;
     bool sleepPaced = false;
     bool lastPaced = false;
+    // LI27j: what else would have brought the next look: its time as SleepUntil knew it (0: none), and the last look's
+    uint32 knownLookAtMs = 0;
+    ClockFinds::Next lastNext{};
     Action* chainRan = nullptr;
     Action* chainLast = nullptr;
     uint32 chainLastMs = 0;

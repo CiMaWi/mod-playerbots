@@ -439,6 +439,8 @@ void WantedThings::Update(PlayerbotAI* botAI)
 
 void WantedThings::Looked(PlayerbotAI* botAI) { botAI->wanted->list.Looked(getMSTime()); }
 
+bool WantedThings::OrderInSight(PlayerbotAI* botAI) { return botAI->wanted->list.Near(Kind::Order); }
+
 namespace
 {
 class WantedWorldObjectScript : public WorldObjectScript

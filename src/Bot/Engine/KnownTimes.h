@@ -36,6 +36,7 @@ enum class Due : std::uint8_t
     Promise,   // the promise to hold a neighbour first (HoldFirst.cpp)
     Move,      // the end of the time in which a move to the same place is refused as a repeat
     Habit,     // the next turn of a small habit (HabitTurn)
+    Scan,      // the next scan for loot around the bot
     Count
 };
 

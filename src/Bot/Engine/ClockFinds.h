@@ -19,12 +19,38 @@
 // bots and no server (tests/bot-events-selftest.cpp); the rows are counted in PlayerbotAI.cpp.
 namespace ClockFinds
 {
+// What else would have brought the bot's next look when the clock did (LI27j)
+enum class Next : std::uint8_t
+{
+    Unsaid,
+    Walks,  // the end of its move
+    Soon,   // a known time at most SOON_MS off: the clock was only sooner
+    Later,  // a known time
+    Never   // nothing but an event
+};
+constexpr std::uint32_t SOON_MS = 2000;
+constexpr std::uint32_t NO_KNOWN_TIME = 0xFFFFFFFF;
+
+constexpr Next NextOf(bool moving, std::uint32_t knownMs)
+{
+    if (knownMs <= SOON_MS)
+        return Next::Soon;
+    return moving ? Next::Walks : knownMs == NO_KNOWN_TIME ? Next::Never : Next::Later;
+}
+
+inline char const* NextWord(Next next)
+{
+    constexpr char const* WORDS[] = {"", "walks", "soon", "later", "never"};
+    return WORDS[static_cast<std::uint8_t>(next)];
+}
+
 struct Look
 {
     BotEvents::Cause cause = BotEvents::Cause::Fallback;
     std::uint32_t wokenBy = 0;  // the events noted since the last look (BotEvents bits)
     bool orderDue = false;      // the quest order's wait ended at its due time: a known time
     bool paced = false;         // the sleep before this look was BotTravel::PaceMs, not the clock's own
+    Next next = Next::Unsaid;
 };
 
 struct Done
@@ -34,6 +60,7 @@ struct Done
     bool planned = false;
     std::string packet;  // the handler's name of a packet handled; empty for none
     std::string action;  // the first executed action that is no no-op; empty for none
+    std::string how{};   // what an action's check came to: its outcome, a quest order's with its part; empty: unsaid
 };
 
 // An action that runs at every look without doing anything is no find: its reason, or nullptr for any other action
@@ -85,8 +112,8 @@ inline std::string What(Done const& done)
     return done.action;
 }
 
-// `Clock find: <cause>, <status>, <what>`, the cause `pace` for a look the travel pace timed; empty when there is no
-// find of the clock
+// `Clock find: <cause>, <status>, <what> [<next> <how>]`, the cause `pace` for a look the travel pace timed; empty when
+// there is no find of the clock
 inline std::string FindName(Look const& look, char const* status, Done const& done)
 {
     if (!ByClock(look))
@@ -100,7 +127,10 @@ inline std::string FindName(Look const& look, char const* status, Done const& do
     name += status;
     name += ", ";
     name += what;
-    return name;
+    std::string tail = NextWord(look.next);
+    if (!done.how.empty())
+        tail += (tail.empty() ? "" : " ") + done.how;
+    return tail.empty() ? name : name + " [" + tail + "]";
 }
 
 // `Chance trigger: <name>, <status>`: a chance trigger whose roll fired

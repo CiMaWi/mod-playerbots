@@ -15,7 +15,7 @@ void LootNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("can loot", { NextAction("open loot", 8.0f) }));
     // The scans come before the walk to the loot, which keeps the turn while it runs (planner PX4): a target on the way
     // is judged again (GatherPassBy::Settle) and an entry kept. A scan that adds nothing leaves the turn to the walk
-    triggers.push_back(new TriggerNode("often", {NextAction("add all loot", 7.5f)}));
+    triggers.push_back(new TriggerNode("loot scan", {NextAction("add all loot", 7.5f)}));
     // A chest a bot at work sees and can open is a target at once (QT41): once a second, no chance
     triggers.push_back(new TriggerNode("timer", {NextAction("add chest loot", 7.5f)}));
     // Logic cost LI27g: a thing that came into sight and woke the bot is scanned for in that check

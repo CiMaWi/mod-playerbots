@@ -697,6 +697,13 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     lastOrderDue = std::exchange(orderDue, false);
     lastPaced = std::exchange(sleepPaced, false);
     if (PerfMonitor::IsEnabled())
+    {
+        uint32 knownMs = ClockFinds::NO_KNOWN_TIME;
+        if (knownLookAtMs)
+            knownMs = static_cast<uint32>(std::max(0, static_cast<int32>(knownLookAtMs - getMSTime())));
+        lastNext = ClockFinds::NextOf(bot->isMoving(), knownMs);
+    }
+    if (PerfMonitor::IsEnabled())
         PerfMonitor::CountCall(
             sPerfMonitor.acquire(PERF_MON_TOTAL, std::string("Scheduler check: ") + BotEvents::CauseName(lastCause)));
 
@@ -1166,10 +1173,13 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
             for (std::uint32_t const bit : BotStepRows::EmptyEventKinds(lastWokenBy))
                 PerfMonitor::CountCall(EmptyEventRow(bit, status));
         // LI27a: a find of the clock
-        std::string const find =
-            ClockFinds::FindName({lastCause, lastWokenBy, lastOrderDue, lastPaced}, BotStepRows::StatusWord(status),
-                                 {BotStepRows::tally.command, BotStepRows::tally.reply, BotStepRows::tally.planned,
-                                  BotStepRows::tally.packet, BotStepRows::tally.findAction});
+        std::string how = BotStepRows::OutcomeWord(outcome);
+        if (BotStepRows::tally.part != BotStepRows::PartOther)
+            how = std::string(BotStepRows::PartWord(BotStepRows::tally.part)) + " " + how;
+        std::string const find = ClockFinds::FindName(
+            {lastCause, lastWokenBy, lastOrderDue, lastPaced, lastNext}, BotStepRows::StatusWord(status),
+            {BotStepRows::tally.command, BotStepRows::tally.reply, BotStepRows::tally.planned,
+             BotStepRows::tally.packet, BotStepRows::tally.findAction, how});
         if (!find.empty())
             PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, find));
     }

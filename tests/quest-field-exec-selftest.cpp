@@ -5764,7 +5764,7 @@ std::uint32_t WaitDue(WaitSim& s, std::size_t mutant, std::uint32_t now, std::ui
     if (mutant < WAIT_CLOCKS)
         dues[mutant] = X::NOT_DUE;
     s.giverAnew = s.giverAnew || (mutant != WAIT_KEPT_GIVER && X::AsksGiverAnew(dues));
-    return X::NextDueMs(dues);
+    return X::NextDueMs(dues, X::ORDER_NET_MS);
 }
 
 struct WaitRun
@@ -5991,6 +5991,29 @@ void PollClockCases()
     static_assert(X::GiverLeftMs(1500, 1000) == 500 && X::GiverLeftMs(1000, 1000) == 0 &&
                   X::GiverLeftMs(1000, 1499) == 0 && X::GiverLeftMs(1000, 1500) == X::NOT_DUE &&
                   X::GiverLeftMs(0, 1000) == X::NOT_DUE);
+    // Logic cost LI27j: nothing sought in sight: the order's other clocks go on, and the net holds
+    {
+        WaitSim s = WaitBase(100000);
+        X::WaitStamps stamps{.lastScan = s.lastScan};
+        Check(X::NextDueMs(X::DuesOf(s.run, stamps, 100000), X::ORDER_NET_MS) <= X::SCAN_MS,
+              "order wait: a target in sight is looked at every SCAN_MS");
+        stamps.lookLeftMs = X::NOT_DUE;
+        X::WaitDues const dues = X::DuesOf(s.run, stamps, 100000);
+        std::uint32_t const next = X::NextDueMs(dues, X::ORDER_NET_MS);
+        Check(dues[static_cast<std::size_t>(X::WaitClock::Look)] == X::NOT_DUE && next > X::SCAN_MS &&
+                  next == X::Left(700, X::SIT_AFTER_MS),
+              "order wait: with nothing in sight the next clock is the sit");
+        stamps.giverMs = 20000;
+        s.run.wait.sitting = true;
+        s.run.wait.satAt = 100000;
+        s.run.wait.satQuiet = X::SitQuiet(s.run);
+        Check(X::AsksGiverAnew(X::DuesOf(s.run, stamps, 100000)),
+              "order wait: a giver's time beyond SCAN_MS is asked anew when its look comes next");
+        X::WaitDues none;
+        none.fill(X::NOT_DUE);
+        Check(X::NextDueMs(none, X::ORDER_NET_MS) == X::ORDER_NET_MS && !X::AsksGiverAnew(none),
+              "order wait: no clock at all leaves the net");
+    }
     // Updates of 100 ms and a step of 250 ms: the poll checks at 300, 600, 900 ms, not at 250, 500, 750
     auto const lands = [](std::uint32_t due)
     {

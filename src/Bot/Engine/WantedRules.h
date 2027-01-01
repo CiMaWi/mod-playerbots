@@ -193,6 +193,13 @@ public:
                            });
     }
 
+    // Whether a thing of this kind stands in reach, looked at or not
+    bool Near(Kind kind) const
+    {
+        return std::any_of(_entries.begin(), _entries.end(), [kind](Entry const& entry)
+                           { return (entry.kinds & Bit(kind)) && (entry.settled[kind] || entry.asked[kind]); });
+    }
+
     void Clear() { _entries.clear(); }
     bool Empty() const { return _entries.empty(); }
     std::size_t Size() const { return _entries.size(); }
