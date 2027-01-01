@@ -49,6 +49,7 @@ struct Facts
     bool carrying = false;         // the bot carries an objective's load, which a mount would drop (WOP17)
     bool patient = false;          // a grouped healer has a hurt member in heal range (PatientWaits, KC31)
     bool meal = false;             // a meal is due (MealDue, awareness-5 AX3)
+    bool cooling = false;          // the cooldown all spells share runs (PK8)
     bool onFoot = false;           // the trip keeps the bot on foot (TravelKeepsOnFoot: a transport leg, a tame)
 };
 
@@ -57,7 +58,7 @@ struct Verdict
     bool allowed;
     bool waits;  // refused for now: the loot or the heal ends soon, so a fly leg's try does not count
     Kind kind;
-    char const* why;  // allowed, none, loot, nomount, carrying, patient, meal, on_foot (no string is built: a literal)
+    char const* why;  // allowed, none, loot, nomount, carrying, patient, meal, cooling, on_foot (literals, none built)
 };
 
 // KC31: the healer heals before it mounts: the pick's patient is hurt (predicted below the Medium bar; a topping up
@@ -103,10 +104,10 @@ inline bool LeavesSaddle(Facts const& facts, bool rides, bool inAir) { return ri
 
 // The rules in order: loot first (a running interaction, an open window or a corpse in reach: a mounted bot cannot
 // open a corpse and rides out of reach before it looks for one, so it loots before it rides on: WT44), then the test
-// constraint, then a carried load, then a healer's hurt member (KC31: a mounted bot casts no heal, and the mount is
-// cast while the cooldown all spells share holds the heal back) or a meal (NeedsFeet), then the trip's on-foot rule. A
-// fly leg asks with Kind::Flying: nomount stops it too (one rule, judgment call WT.40; a test that needs a flight sets
-// no nomount)
+// constraint, then a carried load, then a healer's hurt member (KC31: a mounted bot casts no heal) or a meal
+// (NeedsFeet), then the cooldown all spells share (PK8: it refuses every cast but not the mount, so a buff or a heal
+// the bot wants more comes first; at most 1.5 s), then the trip's on-foot rule. A fly leg asks with Kind::Flying:
+// nomount stops it too (one rule, judgment call WT.40; a test that needs a flight sets no nomount)
 inline Verdict Policy(Facts const& facts, Kind wanted)
 {
     if (wanted == Kind::None)
@@ -119,6 +120,8 @@ inline Verdict Policy(Facts const& facts, Kind wanted)
         return {false, false, Kind::None, "carrying"};
     if (NeedsFeet(facts))
         return {false, true, Kind::None, facts.patient ? "patient" : "meal"};
+    if (facts.cooling)
+        return {false, true, Kind::None, "cooling"};
     if (facts.onFoot)
         return {false, false, Kind::None, "on_foot"};
     return {true, false, wanted, "allowed"};

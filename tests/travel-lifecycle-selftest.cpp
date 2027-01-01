@@ -975,6 +975,9 @@ void CheckFeet()
         Check(!LeavesSaddle(facts, false, false), "a bot on foot has nothing to leave");
     }
     Check(!MountRules::NeedsFeet(Facts{}) && !LeavesSaddle(Facts{}, true, false), "nothing due: rides on");
+    Facts cooling;
+    cooling.cooling = true;
+    Check(!MountRules::NeedsFeet(cooling) && !LeavesSaddle(cooling, true, false), "a rider stays on for a cooldown");
 }
 
 // AX3b: the master counts for the mount only where the bot rides with it
@@ -1054,6 +1057,16 @@ void CheckMountPolicy()
         MountRules::Verdict const heal = Policy(patient, path);
         Check(!heal.allowed && heal.waits && heal.kind == Kind::None && std::string_view(heal.why) == "patient",
               name + ": a hurt member of a grouped healer: waits, ahead of the on-foot rule");
+
+        // PK8: no mount while the cooldown all spells share runs: what the bot wants more is cast first
+        Facts cooling;
+        cooling.cooling = true;
+        cooling.onFoot = true;
+        MountRules::Verdict const pause = Policy(cooling, path);
+        Check(!pause.allowed && pause.waits && pause.kind == Kind::None && std::string_view(pause.why) == "cooling",
+              name + ": the shared cooldown runs: waits, ahead of the on-foot rule");
+        cooling.lootNear = true;
+        Check(std::string_view(Policy(cooling, path).why) == "loot", name + ": loot is named ahead of the cooldown");
 
         Facts all = noMount;
         all.lootNear = true;
