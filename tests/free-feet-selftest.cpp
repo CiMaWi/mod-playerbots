@@ -111,6 +111,18 @@ void Forced()
               begun.state.why == Why::Reach && Apart({begun.entry.x, begun.entry.y}, {6.0f, 0.0f}) < 0.01f,
           "an attacked bot walks, straight away from the enemy");
     Check(Begins([](Scene& s) { s.f.role = FightPlaceRules::Role::Ranged; }), "a ranged bot too");
+    using FightPlaceRules::Role;
+    Check(FS::FeetHere(Role::Healer, false, true, false), "the key of the healers switches their walk on");
+    Check(FS::FeetHere(Role::Ranged, false, false, true), "... that of the ranged dealers theirs");
+    Check(!FS::FeetHere(Role::Healer, false, false, true) && !FS::FeetHere(Role::Ranged, false, true, false),
+          "... neither the other's");
+    Check(!FS::FeetHere(Role::Melee, false, true, true) && !FS::FeetHere(Role::Tank, false, true, true),
+          "no melee bot walks");
+    Check(!FS::FeetHere(Role::Ranged, true, true, true), "nor one sent to a named place");
+    // Without its key a ranged dealer has no budget and nothing to do here, so no step is asked for it, as before
+    Check(!FS::Runs(false, true, 0.0f, FS::FeetHere(Role::Ranged, false, true, false)) &&
+              FS::Runs(false, true, 0.0f, FS::FeetHere(Role::Ranged, false, true, true)),
+          "without its key nothing is asked of a ranged dealer");
     Check(!Begins([](Scene& s) { s.f.role = FightPlaceRules::Role::Melee; }), "a melee bot does not");
     Check(!Begins([](Scene& s) { s.f.mayWalk = false; }), "without its key nothing begins");
     Check(Begins([](Scene& s) { s.enemies[0].attacks = false; }), "a melee enemy in reach is enough");

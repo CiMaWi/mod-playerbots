@@ -4963,6 +4963,8 @@ struct FeetSeen
     std::array<FreeFeetRules::Way, FreeFeetRules::WAYS_MAX> ways{};
     std::array<float, FreeFeetRules::WAYS_MAX> heights{};
     std::size_t count = 0;
+    Player const* patient = nullptr;  // whom the walk keeps in reach and sight: the patient, or the own healer
+    Unit const* target = nullptr;     // ... and for a damage dealer what it fights
 };
 
 // Whether the bot thinks of walking under this attack: one draw for each thought of it (FreeFeetRules::Note), by its
@@ -5008,8 +5010,8 @@ void FeetWays(Player* bot, Store& store, FeetSeen& seen, std::span<FightCoverRul
               std::uint32_t now, std::size_t& rays, FightStandRules::Facts& f)
 {
     StandStore& stand = *store.stand;
-    Player const* const patient =
-        f.feet.patient.known ? ObjectAccessor::GetPlayer(*bot, ObjectGuid(stand.patient)) : nullptr;
+    Player const* const patient = seen.patient;
+    Unit const* const target = seen.target;
     for (SteeringRules::Point const to : FreeFeetRules::Fan(f.at))
         seen.ways[seen.count++].to = to;
     if (FreeFeetRules::Edge const edge = EdgeNear(bot, stand, f); edge.found)
@@ -5028,7 +5030,7 @@ void FeetWays(Player* bot, Store& store, FeetSeen& seen, std::span<FightCoverRul
         f.feet, ways, FightStandRules::FeetMemory(f, stand.state), f.at, now,
         [&](FreeFeetRules::Way& way)
         {
-            if (rays + 1 + shooters > FightCoverRules::RAYS_STEP)
+            if (rays + 1 + (target ? 1 : 0) + shooters > FightCoverRules::RAYS_STEP)
                 return false;
             float const yards = FreeFeetRules::Yards(f.at, way.to);
             SteeringRules::GroundAnswer const ground =
@@ -5042,7 +5044,12 @@ void FeetWays(Player* bot, Store& store, FeetSeen& seen, std::span<FightCoverRul
                 ++rays;
                 way.patientSees = SeesFromPoint(bot, way.to.x, way.to.y, ground.endZ, patient, true);
             }
-            for (std::size_t i = 0; way.patientSees && i < seen.foeCount; ++i)
+            if (target && way.patientSees)
+            {
+                ++rays;
+                way.targetSees = SeesFromPoint(bot, way.to.x, way.to.y, ground.endZ, target, true);
+            }
+            for (std::size_t i = 0; way.patientSees && way.targetSees && i < seen.foeCount; ++i)
             {
                 FreeFeetRules::Enemy const& enemy = f.feet.enemies[i];
                 if (!enemy.attacks || enemy.melee)
@@ -5056,9 +5063,9 @@ void FeetWays(Player* bot, Store& store, FeetSeen& seen, std::span<FightCoverRul
     stand.waysMs = now;
 }
 
-// The facts of the walk on free feet (pvp-2 3.2, VZ4a). Places are asked for only when the walk begins, or the last one
-// is reached or lost. `used`: the rays of this step so far. Returns its own
-std::size_t FeetFacts(PlayerbotAI* botAI, Player* bot, Store& store, float healReach, FeetSeen& seen,
+// The facts of the walk on free feet (pvp-2 3.2, VZ4a, VZ4b). Places are asked for only when the walk begins, or the
+// last one is reached or lost. `reach`: of the bot's own role. `used`: the rays of this step so far. Returns its own
+std::size_t FeetFacts(PlayerbotAI* botAI, Player* bot, Store& store, float reach, FeetSeen& seen,
                       std::span<FightCoverRules::Circle const> shut, std::size_t used, std::uint32_t now,
                       FightStandRules::Facts& f)
 {
@@ -5068,9 +5075,21 @@ std::size_t FeetFacts(PlayerbotAI* botAI, Player* bot, Store& store, float healR
     f.feet.enemies = {seen.enemies.data(),
                       FightStandRules::EnemiesOf(std::span<FightStandRules::Foe const>{seen.foes.data(), seen.foeCount},
                                                  seen.enemies)};
-    Player const* const patient = stand.patient ? ObjectAccessor::GetPlayer(*bot, ObjectGuid(stand.patient)) : nullptr;
+    // A healer keeps its patient. A damage dealer keeps within its own healer's reach and sight, if it has one, and
+    // within its own of its target
+    bool const heals = f.role == FightPlaceRules::Role::Healer;
+    Player const* const patient = !heals          ? OwnHealerNow(bot, store, now)
+                                  : stand.patient ? ObjectAccessor::GetPlayer(*bot, ObjectGuid(stand.patient))
+                                                  : nullptr;
+    Unit const* const target = !heals && f.watched == FightStandRules::Watched::Target
+                                   ? ObjectAccessor::GetUnit(*bot, ObjectGuid(f.anchorId))
+                                   : nullptr;
+    seen.patient = patient;
+    seen.target = target;
     if (patient)
-        f.feet.patient = {true, PointOf(patient), healReach};
+        f.feet.patient = {true, PointOf(patient), heals ? reach : sPlayerbotAIConfig.HealDistance};
+    if (target)
+        f.feet.target = {true, PointOf(target), reach};
     f.feet.needsBar = f.needed && f.lowestPct < FreeFeetRules::DYING_PCT;
     if (f.casting)
     {
@@ -5089,14 +5108,23 @@ std::size_t FeetFacts(PlayerbotAI* botAI, Player* bot, Store& store, float healR
     if (walking)
     {
         SteeringRules::Point const to = stand.state.place.at;
-        if (patient && getMSTimeDiff(stand.walkSeesMs, now) >= FightCoverRules::CHECK_MS)
+        if ((patient || target) && getMSTimeDiff(stand.walkSeesMs, now) >= FightCoverRules::CHECK_MS)
         {
-            ++rays;
             stand.walkSeesMs = now;
-            stand.walkSees = SeesFromPoint(bot, to.x, to.y, stand.walkZ, patient, true);
+            stand.walkSees = true;
+            if (patient)
+            {
+                ++rays;
+                stand.walkSees = SeesFromPoint(bot, to.x, to.y, stand.walkZ, patient, true);
+            }
+            if (target && stand.walkSees)
+            {
+                ++rays;
+                stand.walkSees = SeesFromPoint(bot, to.x, to.y, stand.walkZ, target, true);
+            }
         }
-        f.feet.held.floor = f.feet.held.targetSees = true;
-        f.feet.held.patientSees = !patient || stand.walkSees;
+        f.feet.held.floor = true;
+        f.feet.held.patientSees = f.feet.held.targetSees = (!patient && !target) || stand.walkSees;
         f.feet.held.shut = FightCoverRules::ShutAhead(to, f.at, shut);
     }
     if (FightStandRules::AsksWays(f, stand.state) &&
@@ -5320,9 +5348,10 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
     bool const limits = !named && FightStandRules::LimitsHere(store.fightRole, keys);
     bool const circles = !named && FightStandRules::CirclesHere(store.fightRole, keys) && bot->InArena();
     bool const stepsOut = FightStandRules::StepsOutHere(store.fightRole, keys);
-    // pvp-2 VZ4a: an attacked healer walks on free feet
-    bool const walks = !named && store.fightRole == FightPlaceRules::Role::Healer &&
-                       Tune::Value(botAI, Tune::Key::Feet, bot->InArena());
+    // pvp-2 VZ4a, VZ4b: an attacked healer or ranged damage dealer walks on free feet
+    bool const walks = FightStandRules::FeetHere(store.fightRole, named != nullptr,
+                                                 Tune::Value(botAI, Tune::Key::Feet, bot->InArena()),
+                                                 Tune::Value(botAI, Tune::Key::FeetRanged, bot->InArena()));
     bool const pvpFight = !bot->GetCombatManager().GetPvPCombatRefs().empty();
     bool acts = hides || limits || circles || stepsOut || walks;
     // §1.21: the key alone asks for a step only while the bot can do no damage, or may not for a cast at it

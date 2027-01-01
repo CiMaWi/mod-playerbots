@@ -809,6 +809,14 @@ inline bool Runs(bool holds, bool pvpFight, float budget, bool acts = false)
     return holds || ((pvpFight || Wrong(Mutant::StandsAlone)) && (budget > 0.0f || acts));
 }
 
+// Whether the walk on free feet is switched on for a bot (pvp-2 3.2): healers by one key, ranged damage dealers by
+// another. A bot sent to a named place walks there
+inline bool FeetHere(FightPlaceRules::Role role, bool named, bool healers, bool ranged)
+{
+    return !named &&
+           ((role == FightPlaceRules::Role::Healer && healers) || (role == FightPlaceRules::Role::Ranged && ranged));
+}
+
 // What is switched on for the bot (§1.13): near cover for healers and for ranged damage dealers, the own healer's
 // sight, a hide from a cast, the melee limit
 struct Keys
