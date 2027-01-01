@@ -276,9 +276,9 @@ private:
 
 thread_local ThreadRowTable threadRows;
 
-// Operations are pooled per thread so that start() does not allocate. finish() may run on another thread than start()
-// (the FullTick operation ends at the next UpdateAI of its AI, which can run on another map thread), so an operation
-// goes back to the pool of the finishing thread; the cap keeps a one-way flow from growing a pool without bound.
+// Operations are pooled per thread so that start() does not allocate. finish() may run on another thread than start(),
+// so an operation goes back to the pool of the finishing thread; the cap keeps a one-way flow from growing a pool
+// without bound.
 struct OperationPool
 {
     ~OperationPool()
@@ -545,21 +545,32 @@ PerfMonitor::Snapshots PerfMonitor::TakeSnapshots()
     return snapshots;
 }
 
+namespace
+{
+// A bot's whole update (PlayerbotAI::UpdateAI): what the `tick` mode divides by
+constexpr char const* BotUpdateRow = "PlayerbotAI::UpdateAI";
+}  // namespace
+
 void PerfMonitor::PrintStats(bool perTick, bool fullStack)
 {
     Snapshots const snapshots = TakeSnapshots();
     if (snapshots.empty())
         return;
 
+    auto const totals = snapshots.find(PERF_MON_TOTAL);
+    if (totals == snapshots.end() || !totals->second.count(BotUpdateRow))
+    {
+        LOG_INFO("playerbots", "Performance monitor: no {} sample yet", BotUpdateRow);
+        return;
+    }
+
+    // Both modes take their percent from the bot's row
+    PerformanceSnapshot const& botUpdate = totals->second.at(BotUpdateRow);
+    float botUpdateCount = static_cast<float>(botUpdate.count);
+    float botUpdateTotalTime = static_cast<float>(botUpdate.totalTime);
+
     if (!perTick)
     {
-        float updateAITotalTime = 0;
-        auto const totals = snapshots.find(PERF_MON_TOTAL);
-        if (totals != snapshots.end())
-            for (auto const& row : totals->second)
-                if (row.first.find("PlayerbotAI::UpdateAIInternal") != std::string::npos)
-                    updateAITotalTime += static_cast<float>(row.second.totalTime);
-
         LOG_INFO(
             "playerbots",
             "--------------------------------------[TOTAL BOT]------------------------------------------------------");
@@ -604,7 +615,7 @@ void PerfMonitor::PrintStats(bool perTick, bool fullStack)
                     typeMinTime = pd.minTime;
                 if (typeMaxTime < pd.maxTime)
                     typeMaxTime = pd.maxTime;
-                float perc = (float)pd.totalTime / updateAITotalTime * 100.0f;
+                float perc = (float)pd.totalTime / botUpdateTotalTime * 100.0f;
                 float time = (float)pd.totalTime / 1000000.0f;
                 float minTime = (float)pd.minTime / 1000.0f;
                 float maxTime = (float)pd.maxTime / 1000.0f;
@@ -629,7 +640,7 @@ void PerfMonitor::PrintStats(bool perTick, bool fullStack)
                              minTime, maxTime, avg, pd.count, key.c_str(), disName.c_str());
                 }
             }
-            float tPerc = (float)typeTotalTime / (float)updateAITotalTime * 100.0f;
+            float tPerc = (float)typeTotalTime / botUpdateTotalTime * 100.0f;
             float tTime = (float)typeTotalTime / 1000000.0f;
             float tMinTime = (float)typeMinTime / 1000.0f;
             float tMaxTime = (float)typeMaxTime / 1000.0f;
@@ -645,20 +656,9 @@ void PerfMonitor::PrintStats(bool perTick, bool fullStack)
     }
     else
     {
-        auto const totals = snapshots.find(PERF_MON_TOTAL);
-        if (totals == snapshots.end() || !totals->second.count("PlayerbotAIBase::FullTick"))
-        {
-            LOG_INFO("playerbots", "Performance monitor: no PlayerbotAIBase::FullTick sample yet");
-            return;
-        }
-
-        PerformanceSnapshot const& fullTick = totals->second.at("PlayerbotAIBase::FullTick");
-        float fullTickCount = static_cast<float>(fullTick.count);
-        float fullTickTotalTime = static_cast<float>(fullTick.totalTime);
-
         LOG_INFO(
             "playerbots",
-            "---------------------------------------[PER TICK]------------------------------------------------------");
+            "------------------------------------[PER BOT UPDATE]---------------------------------------------------");
         LOG_INFO("playerbots",
                  "percentage     time  |     min ..     max (      avg  of      count) - type      : name");
         LOG_INFO(
@@ -697,12 +697,12 @@ void PerfMonitor::PrintStats(bool perTick, bool fullStack)
                     typeMinTime = pd.minTime;
                 if (typeMaxTime < pd.maxTime)
                     typeMaxTime = pd.maxTime;
-                float perc = (float)pd.totalTime / fullTickTotalTime * 100.0f;
-                float time = (float)pd.totalTime / fullTickCount / 1000.0f;
+                float perc = (float)pd.totalTime / botUpdateTotalTime * 100.0f;
+                float time = (float)pd.totalTime / botUpdateCount;
                 float minTime = (float)pd.minTime / 1000.0f;
                 float maxTime = (float)pd.maxTime / 1000.0f;
                 float avg = (float)pd.totalTime / (float)pd.count / 1000.0f;
-                float amount = (float)pd.count / fullTickCount;
+                float amount = (float)pd.count / botUpdateCount;
                 std::string disName = name;
                 if (!fullStack && disName.find("|") != std::string::npos)
                     disName = disName.substr(0, disName.find("|")) + "]";
@@ -718,23 +718,23 @@ void PerfMonitor::PrintStats(bool perTick, bool fullStack)
                 if (show)
                 {
                     LOG_INFO("playerbots",
-                             "{:7.3f}% {:9.3f}ms | {:7.1f} .. {:7.1f} ({:10.3f} of {:10.2f}) - {:6}    : {}", perc,
+                             "{:7.3f}% {:9.3f}us | {:7.1f} .. {:7.1f} ({:10.3f} of {:10.4f}) - {:6}    : {}", perc,
                              time, minTime, maxTime, avg, amount, key.c_str(), disName.c_str());
                 }
             }
             if (metric != PERF_MON_TOTAL)
             {
-                float tPerc = (float)typeTotalTime / (float)fullTickTotalTime * 100.0f;
-                float tTime = (float)typeTotalTime / fullTickCount / 1000.0f;
+                float tPerc = (float)typeTotalTime / botUpdateTotalTime * 100.0f;
+                float tTime = (float)typeTotalTime / botUpdateCount;
                 float tMinTime = (float)typeMinTime / 1000.0f;
                 float tMaxTime = (float)typeMaxTime / 1000.0f;
                 float tAvg = (float)typeTotalTime / (float)typeCount / 1000.0f;
-                float tAmount = (float)typeCount / fullTickCount;
+                float tAmount = (float)typeCount / botUpdateCount;
                 std::string totalName = "Total";
                 if (metric == PERF_MON_MULTIPLIER && typeBlocks)
                     totalName += " [blocked " + std::to_string(typeBlocks) + "]";
 
-                LOG_INFO("playerbots", "{:7.3f}% {:9.3f}ms | {:7.1f} .. {:7.1f} ({:10.3f} of {:10.2f}) - {:6}    : {}",
+                LOG_INFO("playerbots", "{:7.3f}% {:9.3f}us | {:7.1f} .. {:7.1f} ({:10.3f} of {:10.4f}) - {:6}    : {}",
                          tPerc, tTime, tMinTime, tMaxTime, tAvg, tAmount, key.c_str(), totalName.c_str());
             }
             LOG_INFO("playerbots", " ");
@@ -771,26 +771,22 @@ void PerfMonitor::DumpJson(bool perTick)
         std::sort(rows.begin(), rows.end(), [](Sample const& i, Sample const& j) { return i.totalTime > j.totalTime; });
     }
 
-    double updateAiTotalTime = 0.0;
-    double fullTickTotalTime = 0.0;
-    double fullTickCount = 0.0;
+    double botUpdateTotalTime = 0.0;
+    double botUpdateCount = 0.0;
     auto const totals = samples.find(PERF_MON_TOTAL);
     if (totals != samples.end())
     {
         for (Sample const& row : totals->second)
         {
-            if (row.name.find("PlayerbotAI::UpdateAIInternal") != std::string::npos)
-                updateAiTotalTime += static_cast<double>(row.totalTime);
-
-            if (row.name == "PlayerbotAIBase::FullTick")
+            if (row.name == BotUpdateRow)
             {
-                fullTickTotalTime = static_cast<double>(row.totalTime);
-                fullTickCount = static_cast<double>(row.count);
+                botUpdateTotalTime = static_cast<double>(row.totalTime);
+                botUpdateCount = static_cast<double>(row.count);
             }
         }
     }
 
-    double const denominator = perTick ? fullTickTotalTime : updateAiTotalTime;
+    double const denominator = botUpdateTotalTime;
 
     char stamp[32] = "";
     std::time_t const now = std::time(nullptr);
@@ -804,9 +800,8 @@ void PerfMonitor::DumpJson(bool perTick)
     out << "  \"mode\": \"" << (perTick ? "tick" : "total") << "\",\n";
     out << "  \"enabled\": " << (sPlayerbotAIConfig.PerfMonEnabled ? "true" : "false") << ",\n";
     out << "  \"timeUnit\": \"microseconds\",\n";
-    out << "  \"fullTickCount\": " << static_cast<uint64>(fullTickCount) << ",\n";
-    out << "  \"fullTickTotalTime\": " << static_cast<uint64>(fullTickTotalTime) << ",\n";
-    out << "  \"updateAiTotalTime\": " << static_cast<uint64>(updateAiTotalTime) << ",\n";
+    out << "  \"botUpdateCount\": " << static_cast<uint64>(botUpdateCount) << ",\n";
+    out << "  \"botUpdateTotalTime\": " << static_cast<uint64>(botUpdateTotalTime) << ",\n";
     out << "  \"metrics\": [\n";
 
     bool firstMetric = true;
@@ -849,8 +844,9 @@ void PerfMonitor::DumpJson(bool perTick)
             out << "      \"percent\": "
                 << JsonNumber(denominator > 0.0 ? static_cast<double>(typeTotalTime) / denominator * 100.0 : 0.0)
                 << ",\n";
-            out << "      \"timePerTick\": " << JsonRatio(static_cast<double>(typeTotalTime), fullTickCount) << ",\n";
-            out << "      \"callsPerTick\": " << JsonRatio(static_cast<double>(typeCount), fullTickCount) << ",\n";
+            out << "      \"timePerUpdate\": " << JsonRatio(static_cast<double>(typeTotalTime), botUpdateCount)
+                << ",\n";
+            out << "      \"callsPerUpdate\": " << JsonRatio(static_cast<double>(typeCount), botUpdateCount) << ",\n";
         }
 
         out << "      \"rows\": [\n";
@@ -871,8 +867,8 @@ void PerfMonitor::DumpJson(bool perTick)
             out << ", \"avgTime\": " << JsonRatio(static_cast<double>(row.totalTime), static_cast<double>(row.count));
             out << ", \"percent\": "
                 << JsonNumber(denominator > 0.0 ? static_cast<double>(row.totalTime) / denominator * 100.0 : 0.0);
-            out << ", \"timePerTick\": " << JsonRatio(static_cast<double>(row.totalTime), fullTickCount);
-            out << ", \"callsPerTick\": " << JsonRatio(static_cast<double>(row.count), fullTickCount);
+            out << ", \"timePerUpdate\": " << JsonRatio(static_cast<double>(row.totalTime), botUpdateCount);
+            out << ", \"callsPerUpdate\": " << JsonRatio(static_cast<double>(row.count), botUpdateCount);
             out << "}";
         }
 

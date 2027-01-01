@@ -339,10 +339,9 @@ void RandomPlayerbotMgr::LogPlayerLocation()
 
 void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
 {
-    if (totalPmo)
-        totalPmo->finish();
-
-    totalPmo = sPerfMonitor.start(PERF_MON_TOTAL, "RandomPlayerbotMgr::FullTick");
+    // The manager's whole update; a stall scope, as it holds other timers (StallLog.h)
+    StallScope const updateScope("RandomPlayerbotMgr::UpdateAI",
+                                 sPerfMonitor.acquire(PERF_MON_TOTAL, "RandomPlayerbotMgr::UpdateAI"));
 
     // No stall is written during startup and the first logins (StallLog.h)
     StallLog::SetRamp(sPlayerbotAIConfig.RandomBotAutologin && sPlayerbotAIConfig.Enabled && _isBotInitializing);
