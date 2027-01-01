@@ -1997,6 +1997,23 @@
             "success": "match-trace: \\d+ passed, 0 failed"
         },
         {
+            "file": "natural-trace-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "{core}/src/common",
+                "{core}/src/common/Utilities",
+                "{core}/deps/fmt/include"
+            ],
+            "flags": [
+                "/utf-8",
+                "/DFMT_HEADER_ONLY"
+            ],
+            "sources": [
+                "src/Bot/NaturalTraceBuffer.cpp"
+            ],
+            "success": "natural-trace: \\d+ passed, 0 failed"
+        },
+        {
             "file": "pvp-record-selftest.cpp",
             "includes": [
                 "src/Bot/Debug"

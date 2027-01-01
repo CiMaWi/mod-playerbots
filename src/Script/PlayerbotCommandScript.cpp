@@ -170,7 +170,6 @@ public:
         static ChatCommandTable playerbotsNaturalCommandTable = {
             {"trace", NaturalTrace::HandleTraceCommand, SEC_GAMEMASTER, Console::Yes},
             {"status", NaturalTrace::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
-            {"selftest", NaturalTrace::HandleSelftestCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsPopulationCommandTable = {

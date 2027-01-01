@@ -1854,8 +1854,8 @@ Playerbots.MatchLog.TraceMaxBytes = 4194304
 #   mv (a real player's movement packet, as received): op (opcode), mf, x, y, z, o
 #   truncated (MaxRowsPerUnit reached; later rows are dropped); end: rows (kept), dropped
 # Bots are sampled at the top of their AI update before any gate, other players after their update. With 0 (or no
-# traced unit) every hook returns after one test. .playerbots natural status shows the counters, .playerbots natural
-# selftest checks the sampler. PerfMonitor rows: NaturalTraceSample, NaturalTraceEvent, NaturalTraceStart.
+# traced unit) every hook returns after one test. .playerbots natural status shows the counters. PerfMonitor rows:
+# NaturalTraceSample, NaturalTraceEvent, NaturalTraceStart.
 # A .reload config from 1 to 0 only stops new traces: running ones go on until their match ends, the unit logs out
 # or .playerbots natural trace <player> off ends them.
 # Default: 0 (off)

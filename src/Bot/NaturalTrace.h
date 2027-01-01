@@ -59,10 +59,9 @@ public:
     // Server shutdown: every trace ends (before the writer stops)
     static void Shutdown();
 
-    // .playerbots natural trace <player> on|off | status | selftest
+    // .playerbots natural trace <player> on|off | status
     static bool HandleTraceCommand(ChatHandler* handler, char const* args);
     static bool HandleStatusCommand(ChatHandler* handler, char const* args);
-    static bool HandleSelftestCommand(ChatHandler* handler, char const* args);
 
     // The number of traced units of the live registry
     static inline std::atomic<uint32> Live{0};
