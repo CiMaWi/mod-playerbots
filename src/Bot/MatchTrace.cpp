@@ -445,7 +445,8 @@ void OnArenaMapUpdate(Map* map)
         row.Extra2 = static_cast<uint8>(std::min(100L, std::lround(player->GetPowerPct(POWER_MANA))));
         row.Other = player->GetTarget().IsPlayer() ? player->GetTarget().GetCounter() : 0;
         row.Spell = player->GetUnitMovementFlags();
-        row.With = player->isMoving() ? 1 : 0;
+        row.With = (player->isMoving() ? 1 : 0) | (player->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) ? 2 : 0);
+        row.Speed = static_cast<uint8>(std::min(255L, std::lround(player->GetSpeed(MOVE_RUN) * 10.0f)));
         row.X = player->GetPositionX();
         row.Y = player->GetPositionY();
         row.Z = player->GetPositionZ();
@@ -493,9 +494,9 @@ std::string TraceRowJson(TraceRow const& row)
     switch (row.Kind)
     {
         case TraceKind::Pos:
-            return MatchTraceRules::PlaceJson(
-                row.Ms, row.Guid,
-                {row.X, row.Y, row.Z, row.O, row.Extra, row.Extra2, row.Other, row.Spell, row.With != 0});
+            return MatchTraceRules::PlaceJson(row.Ms, row.Guid,
+                                              {row.X, row.Y, row.Z, row.O, row.Extra, row.Extra2, row.Other, row.Spell,
+                                               (row.With & 1) != 0, row.Speed, (row.With & 2) != 0});
         case TraceKind::CastStart:
         case TraceKind::CastFinish:
             return MatchTraceRules::CastJson(row.Ms, row.Guid, row.Kind == TraceKind::CastStart, row.Spell, row.Other,
@@ -809,6 +810,7 @@ bool MatchTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*args*
         row.Other = 22;
         row.Spell = 118;
         row.With = 1766;
+        row.Speed = 70;
         row.Extra = kind == TraceKind::CcOn || kind == TraceKind::CcOff ? MECHANIC_POLYMORPH : 1;
         row.Extra2 = AURA_REMOVE_BY_EXPIRE;
         row.X = -1234.56f;
@@ -821,7 +823,8 @@ bool MatchTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*args*
     check(line.find("\"k\":\"cc_on\",\"u\":11,\"by\":22,\"spell\":118,\"mech\":\"polymorph\"") != std::string::npos &&
               line.find("\"how\":\"expire\"") != std::string::npos &&
               line.find("\"cat\":\"interrupt\"") != std::string::npos &&
-              line.find("\"x\":-1234.56") != std::string::npos,
+              line.find("\"x\":-1234.56") != std::string::npos &&
+              line.find("\"sp\":7.0,\"sl\":1}") != std::string::npos,
           "the rows carry their fields");
     check(
         line.find("\"k\":\"occasion\",\"u\":11,\"kind\":\"dangerCrossed\"") != std::string::npos &&

@@ -30,7 +30,7 @@ constexpr std::size_t CLAIM_BYTES = 96;
 constexpr std::size_t INTERRUPT_BYTES = 88;
 constexpr std::size_t TEAM_BYTES = 120;
 
-constexpr std::size_t PLACE_BYTES = 144;
+constexpr std::size_t PLACE_BYTES = 162;
 constexpr std::size_t CAST_BYTES = 96;
 
 // A match asked for by trace=1 is sampled finely, one that the every-Nth rule picks is not
@@ -158,6 +158,8 @@ struct Place
     std::uint64_t target;  // a player's guid counter, 0 for another unit or none
     std::uint32_t moveFlags;
     bool moving;
+    std::uint8_t speed;  // what the unit could run, in tenths of a yard a second
+    bool slowed;         // under a snare, daze or chill (a root is a cc_on row)
 };
 
 inline std::string PlaceJson(std::uint32_t ms, std::uint64_t unit, Place const& place)
@@ -165,9 +167,12 @@ inline std::string PlaceJson(std::uint32_t ms, std::uint64_t unit, Place const& 
     char coords[128];
     std::snprintf(coords, sizeof(coords), ",\"x\":%.2f,\"y\":%.2f,\"z\":%.2f,\"o\":%.3f", place.x, place.y, place.z,
                   place.o);
+    char speed[32];
+    std::snprintf(speed, sizeof(speed), ",\"sp\":%u.%u,\"sl\":%d}", place.speed / 10u, place.speed % 10u,
+                  place.slowed ? 1 : 0);
     return RowStart(ms, "pos", unit) + coords + ",\"hp\":" + std::to_string(place.health) +
            ",\"mp\":" + std::to_string(place.mana) + ",\"tg\":" + std::to_string(place.target) +
-           ",\"mov\":" + (place.moving ? "1" : "0") + ",\"mf\":" + std::to_string(place.moveFlags) + "}";
+           ",\"mov\":" + (place.moving ? "1" : "0") + ",\"mf\":" + std::to_string(place.moveFlags) + speed;
 }
 
 // A cast's start (with its cast time in ms) or finish

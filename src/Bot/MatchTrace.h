@@ -43,13 +43,16 @@ struct TraceRow
     // Milliseconds since the gates opened
     uint32 Ms = 0;
     TraceKind Kind = TraceKind::Pos;
-    // Pos: health % (Extra2: mana %, Other: the target, Spell: the movement flags, With: 1 = moving);
+    // Pos: health % (Extra2: mana %, Other: the target, Spell: the movement flags, With: bit 0 = moving, bit 1 =
+    // slowed; Speed: the run speed);
     // CastStart: With = the cast time in ms. Extra - Cancel: 1 = cancelled by the caster; CcOn/CcOff: the mechanic;
     // Action: the skill category; Occasion: its kind; Claim: MatchTraceRules::ClaimIndex; Team: TeamReadRules::Phase
     // (X, Y: the sides' seconds)
     uint8 Extra = 0;
     // Pos: mana %; CcOff: the AuraRemoveMode
     uint8 Extra2 = 0;
+    // Pos: tenths of a yard a second
+    uint8 Speed = 0;
     uint32 Spell = 0;
     // Interrupt: the spell that stopped the cast
     uint32 With = 0;
