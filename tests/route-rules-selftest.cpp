@@ -49,8 +49,9 @@ constexpr std::uint32_t RECORD_BASE_MS = 600 * 1000;
 TravelLegs::Recovery Failed(FailedAttempts::Record& record, TravelLegs::Trip& trip, TravelLegs::FailReason reason,
                             TravelRoute::Point const& goal, TravelRoute::Point const& spot, bool spotClosed = false)
 {
-    FailedAttempts::NoteFailure(record, TravelLegs::FailWord(reason), TravelLegs::FailureOf(trip, goal, spot),
-                                RECORD_NOW_MS, RECORD_BASE_MS);
+    if (TravelLegs::NotesFailure(trip, reason))
+        FailedAttempts::NoteFailure(record, TravelLegs::FailWord(reason), TravelLegs::FailureOf(trip, goal, spot),
+                                    RECORD_NOW_MS, RECORD_BASE_MS);
     return TravelLegs::AfterFailure(trip, reason, spotClosed);
 }
 
@@ -2410,6 +2411,179 @@ std::uint32_t ShutInSelftest(std::vector<std::string>& failures)
     return checks;
 }
 
+// be) Awareness-9 BE5: a note of a blocked way refuses the trip that wrote it, not the next one. A hand-made graph in
+//     Northrend: A - M - B in a line, 400 yd apart, a longer way A - D - B (only with `detour`), and the island I, a
+//     node without a link, which only a flyer reaches. A creature on A - M was noted with its circle and its link.
+//     `askFailed`: whether the trip's failed leg is asked (the mutant: it is not)
+std::uint32_t PastNoteChecks(std::vector<std::string>& failures, bool askFailed)
+{
+    using TravelLegs::FailReason;
+    constexpr std::uint32_t MAP = TravelRoute::FLY_MAP_NORTHREND;
+    enum : std::uint32_t
+    {
+        A,
+        M,
+        B,
+        D,
+        I
+    };
+    std::array<TravelRoute::Point, 5> const at{{{MAP, 0.0f, 0.0f, 100.0f},
+                                                {MAP, 400.0f, 0.0f, 100.0f},
+                                                {MAP, 800.0f, 0.0f, 100.0f},
+                                                {MAP, 400.0f, 600.0f, 100.0f},
+                                                {MAP, 400.0f, -2000.0f, 100.0f}}};
+    std::uint32_t checks = 0;
+    auto const check = [&](bool ok, std::string const& what)
+    {
+        ++checks;
+        if (!ok)
+            failures.push_back("be) " + what);
+    };
+    auto const build = [&at](TravelGraph& graph, bool detour)
+    {
+        TravelGraphBuilder builder;
+        for (std::uint32_t node = A; node <= I; ++node)
+            builder.AddNode(node, "n" + std::to_string(node), MAP, at[node].x, at[node].y, at[node].z);
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> links{{A, M}, {M, B}};
+        if (detour)
+            links.insert(links.end(), {{A, D}, {D, B}});
+        for (auto const& [one, other] : links)
+            for (auto const& [from, to] : {std::pair{one, other}, std::pair{other, one}})
+            {
+                TravelGraphBuilder::LinkRow row;
+                row.fromId = from;
+                row.toId = to;
+                row.type = 1;
+                row.distance = TravelRoute::Distance(at[from], at[to]);
+                builder.AddLink(row);
+            }
+        std::string error;
+        builder.EndLinks(error);
+        builder.AddPoint(A, M, 0, MAP, at[A].x, at[A].y, at[A].z);
+        builder.Finish(graph, error);
+        graph.Publish(0, 0);
+        return error;
+    };
+    TravelGraph line;
+    TravelGraph ring;
+    std::string const error = build(line, false) + build(ring, true);
+    if (!error.empty() || !line.IsReady() || !ring.IsReady())
+    {
+        check(false, "the graphs build: " + error);
+        return checks;
+    }
+    auto const link = [&line](std::uint32_t from, std::uint32_t to, std::string_view cause)
+    {
+        FailedAttempts::Entry entry;
+        entry.key.kind = FailedAttempts::Kind::Link;
+        entry.key.fromNode = line.IndexOfId(from);
+        entry.key.toNode = line.IndexOfId(to);
+        entry.cause = cause;
+        entry.lastMs = RECORD_NOW_MS;
+        entry.liveMs = RECORD_BASE_MS;
+        return entry;
+    };
+    BlockedWay::Spot circle;
+    circle.mapId = MAP;
+    circle.x = 200.0f;
+    circle.z = 100.0f;
+    circle.radius = 20.0f;
+    circle.bandYards = 10.0f;
+    circle.notedMs = RECORD_NOW_MS;
+    // The bot at A, as the follower asks for its trip
+    auto const ask = [&](TravelLegs::Trip const& trip, std::uint32_t goal)
+    {
+        TravelRoute::Request request{{}, at[goal]};
+        request.snapshot.position = at[A];
+        request.startEnd.known = true;
+        request.startEnd.nodes = {{line.IndexOfId(A), 0.0f}};
+        request.goalEnd.known = true;
+        request.goalEnd.nodes = {{line.IndexOfId(goal), 0.0f}};
+        request.refused = {link(A, M, FailedAttempts::WAY_BLOCKED_WORD)};
+        request.blocked = {circle};
+        request.pastNotes = TravelLegs::MayPassNotes(askFailed ? trip : TravelLegs::Trip{});
+        return request;
+    };
+    auto const search = [](TravelGraph const& graph, TravelRoute::Request const& request)
+    { return TravelRoute::SearchPastNotes(graph, request, TravelRoute::StuckEdges{}, TravelRoute::Params{}); };
+    auto const passes = [&line](TravelRoute::Result const& route, std::uint32_t node)
+    {
+        return std::any_of(route.legs.begin(), route.legs.end(), [&](TravelRoute::Leg const& leg)
+                           { return std::ranges::find(leg.nodes, line.IndexOfId(node)) != leg.nodes.end(); });
+    };
+
+    TravelLegs::Trip const fresh;
+    TravelRoute::Result const only = search(line, ask(fresh, B));
+    check(only.ok && only.pastNotes == 2 && passes(only, M), "a new trip takes the noted way where it is the only one");
+    TravelRoute::Request circleOnly = ask(fresh, B);
+    circleOnly.refused.clear();
+    TravelRoute::Result const pastCircle = search(line, circleOnly);
+    check(pastCircle.ok && pastCircle.pastNotes == 1, "and where the creature's place alone shuts it");
+
+    TravelLegs::Trip blocked;
+    TravelLegs::AfterFailure(blocked, FailReason::WayBlocked);
+    TravelRoute::Result const replan = search(line, ask(blocked, B));
+    check(!replan.ok && !replan.pastNotes && replan.linkOpensMs == RECORD_NOW_MS + RECORD_BASE_MS,
+          "the trip given up at the creature finds no way past it");
+    std::vector<std::uint32_t> const noted = TravelRoute::NotedEnds(line, ask(fresh, B), true);
+    check(std::ranges::find(noted, line.IndexOfId(M)) != noted.end() &&
+              std::ranges::find(noted, line.IndexOfId(A)) == noted.end() &&
+              TravelRoute::NotedEnds(line, ask(blocked, B), true).empty(),
+          "the start nodes behind the creature are asked for a new trip alone");
+    TravelLegs::Trip stuck;
+    TravelLegs::AfterFailure(stuck, FailReason::Stuck);
+    check(search(line, ask(stuck, B)).ok, "a trip that failed at something else passes an older note");
+
+    for (TravelLegs::Trip const& trip : {fresh, blocked})
+    {
+        TravelRoute::Result const round = search(ring, ask(trip, B));
+        check(round.ok && !round.pastNotes && passes(round, D) && !passes(round, M), "another way is taken, unmarked");
+    }
+
+    TravelRoute::Request noPath = ask(fresh, B);
+    noPath.refused.push_back(link(M, B, "no_path"));
+    TravelRoute::Result const refused = search(line, noPath);
+    check(!refused.ok && !refused.pastNotes, "a link refused for another cause stays refused past the notes");
+
+    TravelRoute::Request flight = ask(fresh, I);
+    flight.snapshot.level = 80;
+    flight.snapshot.flyNorthrend = true;
+    flight.snapshot.flySpeed = 7.0f * 3.8f;
+    check(search(line, flight).ok, "a flyer reaches the island");
+    for (std::uint32_t const node : {A, M, B})
+    {
+        FailedAttempts::Entry entry;
+        entry.key.kind = FailedAttempts::Kind::Place;
+        entry.key.from = {at[node].mapId, at[node].x, at[node].y, at[node].z};
+        entry.cause = "takeoff";
+        entry.lastMs = RECORD_NOW_MS;
+        entry.liveMs = RECORD_BASE_MS;
+        flight.refused.push_back(entry);
+    }
+    check(!search(line, flight).ok, "a refused takeoff stays refused past the notes");
+
+    // The goal's own entry after the search without a route: none from the trip that was given up at the creature
+    auto const goalRefused = [&at](TravelLegs::Trip trip)
+    {
+        FailedAttempts::Record record;
+        Failed(record, trip, FailReason::NoRoute, at[B], at[A]);
+        return !FailedAttempts::LiveEntries(record, RECORD_NOW_MS).empty();
+    };
+    check(!goalRefused(blocked), "a blocked trip's search without a route refuses its goal for the next trip");
+    check(goalRefused(fresh), "another trip's search without a route does not refuse its goal");
+    return checks;
+}
+
+std::uint32_t PastNoteSelftest(std::vector<std::string>& failures)
+{
+    std::uint32_t const checks = PastNoteChecks(failures, true);
+    std::vector<std::string> caught;
+    PastNoteChecks(caught, false);
+    if (caught.empty())
+        failures.push_back("be) the mutant that does not ask the failed leg survived");
+    return checks + 1;
+}
+
 // road) The road's price (PA117j): a walk link between two road nodes counts ROAD_PRICE of its walk seconds in the
 //    route's choice. A hand-made graph on one map: a straight off-road chain O (a node every 25 yd, so an end's
 //    END_NODES nearest are all its own) and beside it, ROAD_OFFSET yd away, a road chain R (a node every 50 yd) that
@@ -4075,6 +4249,7 @@ int main(int argc, char** argv)
     checks += timed("none", NoneCountSelftest(failures));
     checks += timed("portal", PortalGateSelftest(failures));
     checks += timed("shutin", ShutInSelftest(failures));
+    checks += timed("pastnote", PastNoteSelftest(failures));
     checks += timed("road", RoadPriceSelftest(failures));
     checks += timed("water", WaterPriceSelftest(failures));
     checks += timed("roundabout", RoundaboutSelftest(failures));
