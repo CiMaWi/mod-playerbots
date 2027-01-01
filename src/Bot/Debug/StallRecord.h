@@ -63,7 +63,7 @@ inline void Open(Record& record, char const* name, void* owner, uint64_t nowUs)
 
 // An operation's end, on the ending thread. It counts in the record that was innermost when it began (begunIn) while
 // that record is still open on this thread and opened before it began: an operation that ends on another thread or
-// after its scope, or that began before any scope (a FullTick from the last update), counts nowhere.
+// after its scope, or that began before any scope, counts nowhere.
 inline void Note(Record const* begunIn, std::size_t kind, char const* name, uint64_t startedUs, uint64_t elapsedUs)
 {
     for (Record* record = innermost; record; record = record->outer)

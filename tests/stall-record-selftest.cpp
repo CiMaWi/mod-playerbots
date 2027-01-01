@@ -91,7 +91,7 @@ int main()
     {
         Record record;
         Open(record, "bot update", nullptr, 10 * MS);
-        Note(nullptr, TOTAL, "PlayerbotAIBase::FullTick", 0, 900 * MS);
+        Note(nullptr, TOTAL, "operation from before", 0, 900 * MS);
         Check(!record.longest[TOTAL].name, "begun outside any scope: not counted");
 
         Record elsewhere;
@@ -99,7 +99,7 @@ int main()
         Check(!record.longest[ACTION].name, "begun in a record not open on this thread: not counted");
 
         // The same address, a later scope: the operation began before this record opened
-        Note(&record, TOTAL, "RandomPlayerbotMgr::FullTick", 5 * MS, 700 * MS);
+        Note(&record, TOTAL, "operation from another scope", 5 * MS, 700 * MS);
         Check(!record.longest[TOTAL].name, "begun before the record at its address opened: not counted");
 
         Note(&record, TOTAL, "begun inside", 10 * MS, 7 * MS);
