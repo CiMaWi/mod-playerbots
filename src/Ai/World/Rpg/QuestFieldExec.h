@@ -1842,19 +1842,17 @@ inline SpotChoice SpotAnswer(std::vector<Candidate>& candidates, Spot const& spo
     return {SpotWord::Next, next->x, next->y, next->z, next->node};
 }
 
-// Planner-10 PK1 (PK.1): the nodes of `place` that a look from (x, y) which found nothing saw empty: those in the look
-// (NodeRoute::InLook), nearest first, the lower id at a tie. The spot's own node `at` needs no sight line: the member
-// stands beside it
-template <typename Visible>
-inline std::vector<PlaceNode> EmptiedByLook(std::span<PlaceNode const> place, std::uint32_t at, float x, float y,
-                                            float reachYards, Visible const& visible)
+// Planner-10 PK1 (PK.1): the nodes of `place` that a look from (x, y) which found nothing saw empty: those within its
+// reach, nearest first, the lower id at a tie. No sight line is asked, since the look asks none (SeesEmpty): with one,
+// the trees of a camp hid nodes 50 yd off whose targets the look had asked for, and the group went to each
+inline std::vector<PlaceNode> EmptiedByLook(std::span<PlaceNode const> place, float x, float y, float reachYards)
 {
     std::vector<std::pair<float, PlaceNode>> seen;
     for (PlaceNode const& one : place)
     {
-        auto const sees = [&](float atX, float atY, float atZ) { return one.node == at || visible(atX, atY, atZ); };
-        if (std::optional<float> const squared = NodeRoute::InLook(one.x, one.y, one.z, x, y, reachYards, sees))
-            seen.emplace_back(*squared, one);
+        float const yards = std::hypot(one.x - x, one.y - y);
+        if (yards <= reachYards)
+            seen.emplace_back(yards, one);
     }
     std::sort(seen.begin(), seen.end(),
               [](auto const& a, auto const& b)
@@ -1863,7 +1861,7 @@ inline std::vector<PlaceNode> EmptiedByLook(std::span<PlaceNode const> place, st
                          std::tie(b.first, b.second.node, b.second.quest);
               });
     std::vector<PlaceNode> nearest;
-    for (auto const& [squared, one] : seen)
+    for (auto const& [yards, one] : seen)
         nearest.push_back(one);
     return nearest;
 }

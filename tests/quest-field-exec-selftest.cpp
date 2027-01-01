@@ -5612,25 +5612,23 @@ void SpotEmptyLook(std::uint32_t seed)
         Look,
         OwnNode
     };
-    auto const all = [](float, float, float) { return true; };
-    auto const lookAt = [](X::Spot& spot, std::vector<X::PlaceNode> const& place, auto const& visible, Rule rule,
-                           std::uint32_t respawnMs, std::uint32_t now)
+    auto const lookAt =
+        [](X::Spot& spot, std::vector<X::PlaceNode> const& place, Rule rule, std::uint32_t respawnMs, std::uint32_t now)
     {
         std::vector<X::PlaceNode> open = place;
         std::erase_if(open, [&spot, now](X::PlaceNode const& one) { return spot.SeenEmpty(one.node, now); });
         std::vector<X::EmptyNote> notes;
-        for (X::PlaceNode const& one : X::EmptiedByLook(open, spot.at, spot.x, spot.y, X::REACH_YARDS, visible))
+        for (X::PlaceNode const& one : X::EmptiedByLook(open, spot.x, spot.y, X::REACH_YARDS))
             if (rule == Rule::Look || one.node == spot.at)
                 notes.push_back({one.node, now + respawnMs});
         return X::EmptyLookAt(spot, notes, place, spot.x, spot.y, HELP, now);
     };
-    auto const hopsOf =
-        [&](std::vector<X::PlaceNode> const& place, auto const& visible, Rule rule, X::Spot& spot, std::uint32_t& now)
+    auto const hopsOf = [&](std::vector<X::PlaceNode> const& place, Rule rule, X::Spot& spot, std::uint32_t& now)
     {
         spot = {};
         spot.Arrive(place[0].node, place[0].x, place[0].y, place[0].z);
         std::uint32_t hops = 0;
-        while (hops < 40 && lookAt(spot, place, visible, rule, RESPAWN, now).word == X::SpotWord::Next)
+        while (hops < 40 && lookAt(spot, place, rule, RESPAWN, now).word == X::SpotWord::Next)
         {
             ++hops;
             now += STEP_MS;
@@ -5648,44 +5646,56 @@ void SpotEmptyLook(std::uint32_t seed)
     }
     X::Spot spot;
     std::uint32_t now = 1000;
-    std::uint32_t const inOne = hopsOf(one, all, Rule::Look, spot, now);
+    std::uint32_t const inOne = hopsOf(one, Rule::Look, spot, now);
     Check(!inOne && spot.at == 1 && spot.empty.size() == 12 && now == 1000,
           "spot look: twelve nodes inside one look give one Wait, not " + std::to_string(inOne) + " hops");
-    std::uint32_t const inHalves = hopsOf(halves, all, Rule::Look, spot, now);
+    std::uint32_t const inHalves = hopsOf(halves, Rule::Look, spot, now);
     Check(inHalves == 1 && spot.at == 7 && spot.empty.size() == 12,
           "spot look: two halves 150 yards apart give one hop, then Wait (" + std::to_string(inHalves) + " hops)");
     // The first half's respawn comes first: its nodes are open again, and the spot goes back to one of them
     std::uint32_t const due = 1000 + RESPAWN;
-    bool const before = lookAt(spot, halves, all, Rule::Look, RESPAWN, due - 1).word == X::SpotWord::Wait;
-    X::SpotChoice const back = lookAt(spot, halves, all, Rule::Look, RESPAWN, due);
+    bool const before = lookAt(spot, halves, Rule::Look, RESPAWN, due - 1).word == X::SpotWord::Wait;
+    X::SpotChoice const back = lookAt(spot, halves, Rule::Look, RESPAWN, due);
     Check(before && back.word == X::SpotWord::Next && back.node == 6 && spot.at == 6,
           "spot look: a node whose respawn is due is open again, and the spot goes to it, not before");
     now = 1000;
     X::Spot mutant;
-    std::uint32_t const mutantOne = hopsOf(one, all, Rule::OwnNode, mutant, now);
+    std::uint32_t const mutantOne = hopsOf(one, Rule::OwnNode, mutant, now);
     now = 1000;
-    std::uint32_t const mutantHalves = hopsOf(halves, all, Rule::OwnNode, mutant, now);
+    std::uint32_t const mutantHalves = hopsOf(halves, Rule::OwnNode, mutant, now);
     Check(mutantOne == 11 && mutantHalves == 11, "spot look: the mutant that notes one node walks from node to node (" +
                                                      std::to_string(mutantOne) + " and " +
                                                      std::to_string(mutantHalves) + " hops)");
 
-    // A node behind a wall is not seen: it is gone to, and the spot's own needs no sight line
-    auto const wall = [](float x, float, float) { return x != 0.0f && x != 40.0f; };
-    now = 1000;
-    Check(hopsOf(one, wall, Rule::Look, spot, now) == 1 && spot.at == 6,
-          "spot look: a node without a sight line is not noted and is the next hop; the spot's own node is noted");
+    // A kobold camp in a wood (lab17, quest 7): of the nodes within 100 yards of the member only 12003 and 12063 are in
+    // its line of sight. The look asks none, so the five are empty and the next hop goes beyond it; with the two alone
+    // noted the spot went to 28984, 62 yards off
+    std::vector<X::PlaceNode> const camp = {
+        {12003, -8810.0f, -179.0f, 82.0f, true, 7}, {12063, -8773.0f, -243.0f, 84.0f, true, 7},
+        {25499, -8863.0f, -211.0f, 81.0f, true, 7}, {28872, -8788.0f, -126.0f, 84.0f, true, 7},
+        {28903, -8839.0f, -176.0f, 81.0f, true, 7}, {28910, -8672.0f, -123.0f, 92.0f, true, 7},
+        {28964, -8754.0f, 3.0f, 93.0f, true, 7},    {28984, -8748.0f, -204.0f, 87.0f, true, 7}};
+    X::Spot wood;
+    wood.Arrive(12003, -8804.0f, -231.0f, 82.0f);
+    X::Spot sight = wood;
+    X::SpotChoice const beyond = lookAt(wood, camp, Rule::Look, RESPAWN, 1000);
+    std::array<X::EmptyNote, 2> const inSight = {{{12003, 1000 + RESPAWN}, {12063, 1000 + RESPAWN}}};
+    X::SpotChoice const into = X::EmptyLookAt(sight, inSight, camp, sight.x, sight.y, HELP, 1000);
+    Check(beyond.word == X::SpotWord::Next && beyond.node == 28872 && wood.empty.size() == 5 && into.node == 28984,
+          "spot look: nodes behind trees are in the look, so the next hop goes beyond it (to " +
+              std::to_string(beyond.node) + "; with a sight line to " + std::to_string(into.node) + ")");
     // A spot moved far from its node (a take, MoveTo) does not see it
     X::Spot moved;
     moved.Arrive(1, 0.0f, 0.0f, 0.0f);
     moved.MoveTo(150.0f, 0.0f, 0.0f);
-    lookAt(moved, halves, all, Rule::Look, RESPAWN, 1000);
+    lookAt(moved, halves, Rule::Look, RESPAWN, 1000);
     Check(!moved.SeenEmpty(1, 1000) && moved.SeenEmpty(7, 1000),
           "spot look: the spot's node beyond the look's reach is not noted");
     // A busy spot or a member away from it keeps the spot and its notes as they were
     X::Spot busy;
     busy.Arrive(1, 0.0f, 0.0f, 0.0f);
     busy.Busy(101, 1000);
-    X::SpotChoice const held = lookAt(busy, one, all, Rule::Look, RESPAWN, 1000);
+    X::SpotChoice const held = lookAt(busy, one, Rule::Look, RESPAWN, 1000);
     X::EmptyNote const note{1, 1000 + RESPAWN};
     X::Spot far;
     far.Arrive(1, 0.0f, 0.0f, 0.0f);
@@ -5700,7 +5710,7 @@ void SpotEmptyLook(std::uint32_t seed)
     Check(twice.empty.size() == 1 && !twice.SeenEmpty(1, 1000 + RESPAWN),
           "spot look: a second look does not prolong a running note (a wait without end)");
 
-    // Generated places and walls: no hop ends at a node an earlier look of the walk covered, Wait leaves none unseen,
+    // Generated places: no hop ends at a node an earlier look of the walk covered, Wait leaves none unseen,
     // and the same place with the mutant's notes breaks the first
     std::mt19937 random(seed ^ 0x10AB51C7u);
     auto const roll = [&random](std::uint32_t below) { return static_cast<std::uint32_t>(random() % below); };
@@ -5714,11 +5724,6 @@ void SpotEmptyLook(std::uint32_t seed)
         std::uint32_t const count = 1 + roll(43);
         for (std::uint32_t i = 0; i < count; ++i)
             place.push_back({i + 1, static_cast<float>(roll(400)), static_cast<float>(roll(400)), 0.0f, true, 7});
-        std::set<std::pair<float, float>> hidden;
-        for (X::PlaceNode const& node : place)
-            if (!roll(6))
-                hidden.insert({node.x, node.y});
-        auto const visible = [&hidden](float x, float y, float) { return !hidden.contains({x, y}); };
         for (Rule const rule : {Rule::Look, Rule::OwnNode})
         {
             X::Spot walker;
@@ -5728,10 +5733,9 @@ void SpotEmptyLook(std::uint32_t seed)
             for (std::uint32_t step = 0; step <= count; ++step)
             {
                 for (X::PlaceNode const& node : place)
-                    if (node.node == walker.at ||
-                        (std::hypot(node.x - walker.x, node.y - walker.y) <= 100.0f && visible(node.x, node.y, 0.0f)))
+                    if (std::hypot(node.x - walker.x, node.y - walker.y) <= 100.0f)
                         looked.insert(node.node);
-                X::SpotChoice const choice = lookAt(walker, place, visible, rule, RESPAWN, 5000);
+                X::SpotChoice const choice = lookAt(walker, place, rule, RESPAWN, 5000);
                 if (choice.word != X::SpotWord::Next)
                 {
                     if (rule == Rule::Look && (choice.word != X::SpotWord::Wait || looked.size() != count))

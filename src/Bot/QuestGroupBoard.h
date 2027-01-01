@@ -241,7 +241,7 @@ public:
     bool MoveSpot(uint64 member, uint32 node, float x, float y, float z);
     // Groups-guilds WS19a (WS.71), the member's map thread: its look at the group's idle spot of the held stop at
     // `node` found nothing, the spot standing at the place's node `at` as its ReadSpot saw it. Two calls, so that the
-    // sight lines between them are asked outside the mutex. PublishPlace: the member's place (Planner::StopPlace)
+    // respawns are read between them, outside the mutex. PublishPlace: the member's place (Planner::StopPlace)
     // stays on the board until the stop ends; the answer is the present members' places without the nodes the group
     // has noted empty, and `at` if it is not noted. MoveSpotOn: the member, at atX, atY, saw the nodes `seen` empty;
     // the spot's answer (QuestFieldExec::EmptyLookAt) moves the spot on (Next) or says Wait, and keeps the notes. No

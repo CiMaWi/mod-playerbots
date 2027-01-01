@@ -373,8 +373,8 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
     {
         uint64 const guid = bot->GetGUID().GetRawValue();
         QuestGroupBoard& board = QuestGroupBoard::Instance();
-        std::vector<Planner::QuestFieldExec::EmptyNote> const seen = Planner::EmptyInSight(
-            bot, run, view.at, board.PublishPlace(guid, run.order.node, view.at, Planner::StopPlace(bot, run)));
+        std::vector<Planner::QuestFieldExec::EmptyNote> const seen = Planner::EmptyInLook(
+            bot, run, board.PublishPlace(guid, run.order.node, view.at, Planner::StopPlace(bot, run)));
         Planner::QuestFieldExec::SpotChoice const on = board.MoveSpotOn(guid, run.order.node, view.at, seen, x, y);
         if (on.word == SpotWord::Next || on.word == SpotWord::Wait)
             Planner::RememberEmpty(GET_PLAYERBOT_AI(bot), run.order, view.at, seen);

@@ -60,10 +60,10 @@ namespace Planner
 // the order's point, at their travel graph points
 std::vector<QuestFieldExec::PlaceNode> StopPlace(Player* bot, QuestOrderRun const& run);
 // Planner-10 PK1, beside it: the nodes of `open` (QuestGroupBoard::PublishPlace) the member's look saw empty, nearest
-// first (QuestFieldExec::EmptiedByLook; `at`: the spot's node), each once. Each until the soonest return of
-// its quests' spawns there (SpawnsReturn) plus QuestAside's margin, else the look time (getMSTime's clock)
-std::vector<QuestFieldExec::EmptyNote> EmptyInSight(Player* bot, QuestOrderRun const& run, uint32 at,
-                                                    std::vector<QuestFieldExec::PlaceNode> const& open);
+// first (QuestFieldExec::EmptiedByLook), each once. Each until the soonest return of its quests' spawns there
+// (SpawnsReturn) plus QuestAside's margin, else the look time (getMSTime's clock)
+std::vector<QuestFieldExec::EmptyNote> EmptyInLook(Player* bot, QuestOrderRun const& run,
+                                                   std::vector<QuestFieldExec::PlaceNode> const& open);
 // The same nodes in the member's own memory (GoalApply::NoteSeenEmpty), which its group's plan joins; nothing for an
 // order that is not its route's. Asks no plan: the order's own empty report does (NodeSeenEmpty)
 void RememberEmpty(PlayerbotAI* botAI, QuestOrder const& order, uint32 at,

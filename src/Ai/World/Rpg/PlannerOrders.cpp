@@ -407,13 +407,12 @@ std::vector<QuestFieldExec::PlaceNode> StopPlace(Player* bot, QuestOrderRun cons
     return place;
 }
 
-std::vector<QuestFieldExec::EmptyNote> EmptyInSight(Player* bot, QuestOrderRun const& run, uint32 at,
-                                                    std::vector<QuestFieldExec::PlaceNode> const& open)
+std::vector<QuestFieldExec::EmptyNote> EmptyInLook(Player* bot, QuestOrderRun const& run,
+                                                   std::vector<QuestFieldExec::PlaceNode> const& open)
 {
     constexpr std::uint64_t MAX_NOTE_MS = 60 * 60 * 1000;  // a note outlives no stop (getMSTime's clock wraps)
     std::vector<QuestFieldExec::PlaceNode> const seen =
-        QuestFieldExec::EmptiedByLook(open, at, bot->GetPositionX(), bot->GetPositionY(), QuestFieldExec::REACH_YARDS,
-                                      [bot](float x, float y, float z) { return bot->IsWithinLOS(x, y, z); });
+        QuestFieldExec::EmptiedByLook(open, bot->GetPositionX(), bot->GetPositionY(), QuestFieldExec::REACH_YARDS);
     std::vector<std::pair<uint32, std::vector<QuestFields::NeedSource>>> known;  // by quest
     auto const sourcesOf = [bot, &known](uint32 quest) -> std::vector<QuestFields::NeedSource> const&
     {

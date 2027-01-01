@@ -350,22 +350,8 @@ inline std::optional<NodePoint> NearestNeedNode(NodeTargets const& targets, Trav
     return best;
 }
 
-// The squared yards to a node's point that a look from (x, y) covers: within the reach and passed by
-// `visible(x, y, z)`, which is asked only within the reach; none: it does not cover it
-template <typename Visible>
-inline std::optional<float> InLook(float nodeX, float nodeY, float nodeZ, float x, float y, float reachYards,
-                                   Visible const& visible)
-{
-    float const dx = nodeX - x;
-    float const dy = nodeY - y;
-    float const squared = dx * dx + dy * dy;
-    if (squared > reachYards * reachYards || !visible(nodeX, nodeY, nodeZ))
-        return std::nullopt;
-    return squared;
-}
-
-// Planner PN34 (PN.50): the nodes of the needs a look from (x, y) covers: on the map and in the look (InLook),
-// each once, nearest first (the lower id at a tie)
+// Planner PN34 (PN.50): the nodes of the needs a look from (x, y) covers: on the map, within the reach and passed by
+// `visible(x, y, z)`, each once, nearest first (the lower id at a tie). `visible` is asked only within the reach
 template <typename Visible>
 inline std::vector<std::uint32_t> NeedNodesInSight(NodeTargets const& targets, TravelGraph const& graph,
                                                    std::span<Need const> needs, std::uint32_t mapId, float x, float y,
@@ -389,10 +375,11 @@ inline std::vector<std::uint32_t> NeedNodesInSight(NodeTargets const& targets, T
         if (index == TravelGraph::NO_NODE)
             continue;
         TravelGraphNode const& at = graph.GetNode(index);
-        if (at.mapId != mapId)
-            continue;
-        if (std::optional<float> const squared = InLook(at.x, at.y, at.z, x, y, reachYards, visible))
-            seen.emplace_back(*squared, id);
+        float const dx = at.x - x;
+        float const dy = at.y - y;
+        float const squared = dx * dx + dy * dy;
+        if (at.mapId == mapId && squared <= reachYards * reachYards && visible(at.x, at.y, at.z))
+            seen.emplace_back(squared, id);
     }
     std::sort(seen.begin(), seen.end());
     std::vector<std::uint32_t> nearest;
