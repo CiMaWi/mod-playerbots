@@ -123,6 +123,9 @@ bool CastSpellAction::isPossible()
     }
 
     // Spell* currentSpell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL); //not used, line marked for removal.
+    if (Steering::StopsForCast(botAI))
+        return false;
+
     if (botAI->CanCastSpell(spell, GetTarget()))
         return true;
 

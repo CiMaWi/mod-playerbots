@@ -198,6 +198,7 @@ struct StandStore
     float walkZ = 0.0f;
     std::uint32_t walkSeesMs = 0;
     bool walkSees = false;
+    bool asksStanding = false;  // the cast check runs as if the bot stood (CastWishRefused)
     // A named place (VP16b): the way back asked of the navmesh ends short of it; the last try found none; whether the
     // points of a hide and of a step out keep it in sight and reach, as last asked
     struct Kept
@@ -7244,19 +7245,39 @@ void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info)
 
 void CastWishRefused(PlayerbotAI* botAI, std::uint32_t spellId, Unit* target)
 {
-    Store const* const store = botAI->steering.get();
+    constexpr float STOP_SECONDS = 0.15f;  // the bot runs on through the global cooldown and stops just before its end
+    Store* const store = botAI->steering.get();
     if (!store || !store->fightArmed || !store->stand || !store->stand->walks ||
         store->stand->state.stance != FightStandRules::Stance::Feet || CastWanted(*store->stand, getMSTime()))
         return;
     Player* const bot = botAI->GetBot();
-    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
-    if (!info || !target || !target->IsInWorld() || !target->IsAlive() || !bot->HasSpell(spellId) ||
-        bot->GetSpellHistory()->HasCooldown(spellId) || !MoveBreaks(info, info->CalcCastTime(bot)))
+    SpellInfo const* const info = spellId && target ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    if (!info || GlobalLeft(bot) > STOP_SECONDS || !MoveBreaks(info, info->CalcCastTime(bot)))
         return;
+    // The cast check lets one out of range through, for a walk into it
     float const range = info->GetMaxRange(info->IsPositive(), bot);
-    if (target != bot && ((range > 0.0f && !bot->IsWithinCombatRange(target, range)) || !bot->IsWithinLOSInMap(target)))
+    if (target != bot && range > 0.0f && !bot->IsWithinCombatRange(target, range))
         return;
-    FightMoveRefused(botAI, info);
+    CombatTally::CastRefusal const refusal = botAI->castRefusal;
+    store->stand->asksStanding = true;
+    bool const wants = botAI->CanCastSpell(spellId, target);
+    store->stand->asksStanding = false;
+    botAI->castRefusal = refusal;
+    if (wants)
+        FightMoveRefused(botAI, info);
+}
+
+bool AsksAsStanding(PlayerbotAI const* botAI)
+{
+    Store const* const store = botAI->steering.get();
+    return store && store->stand && store->stand->asksStanding;
+}
+
+bool StopsForCast(PlayerbotAI const* botAI)
+{
+    Store const* const store = botAI->steering.get();
+    return store && store->stand && store->stand->walks &&
+           store->stand->state.stance == FightStandRules::Stance::Feet && CastWanted(*store->stand, getMSTime());
 }
 
 bool LeadDue(PlayerbotAI* botAI, SpellInfo const* info)
