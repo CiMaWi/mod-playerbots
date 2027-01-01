@@ -3782,6 +3782,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             {
                 TacticHooks::NoteTurnWait(*tactics, target);
                 CombatRecord::NoteCastWait(this, "facing");
+                Steering::NoteCastTurns(this);
                 SetNextCheckDelay(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
                 LookAgainIn(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
             }

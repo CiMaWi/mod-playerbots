@@ -129,6 +129,18 @@ void Forced()
         Check(FS::LeavesNoHold(stance, true, false), "... nor in a stance that goes on");
     Check(!FS::LeavesNoHold(Stance::Near, false, false) && !FS::LeavesNoHold(Stance::Open, false, false),
           "near cover it is held as ever");
+    FS::State s;
+    s.stance = Stance::Feet;
+    Check(FS::KeepsCastsBack(s, true, FightPlaceRules::NEVER_MS, 50) &&
+              !FS::KeepsCastsBack(s, false, FightPlaceRules::NEVER_MS, 50),
+          "c: no other cast goes out before the bot has stopped for the one it wants");
+    s.stance = Stance::Open;
+    s.why = FS::Why::Bar;
+    Check(FS::KeepsCastsBack(s, true, 0, 50), "... nor while that one waits for the bot's turn");
+    Check(!FS::KeepsCastsBack(s, true, 50, 50), "... which is asked anew, so what ranks higher goes first");
+    Check(!FS::KeepsCastsBack(s, false, 0, 50), "... and not once the cast is no longer wanted");
+    s.why = FS::Why::NoCover;
+    Check(!FS::KeepsCastsBack(s, true, 0, 50), "a turn outside a walk's end keeps nothing back");
     Check(!Begins([](Scene& s) { s.f.role = FightPlaceRules::Role::Melee; }), "a melee bot does not");
     Check(!Begins([](Scene& s) { s.f.mayWalk = false; }), "without its key nothing begins");
     Check(Begins([](Scene& s) { s.enemies[0].attacks = false; }), "a melee enemy in reach is enough");

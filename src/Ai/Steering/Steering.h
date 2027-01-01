@@ -434,9 +434,11 @@ void CastWishRefused(PlayerbotAI* botAI, Action* action);
 bool WalkHasPlace(PlayerbotAI* botAI);
 // ... its cast check leaves the bot's moving out now
 bool AsksAsStanding(PlayerbotAI const* botAI);
-// ... and until the bot has stopped for it nothing ranked below it goes out: that one's global cooldown would hold the
-// cast back again, for good
+// ... and until the bot has stopped and turned for it nothing ranked below it goes out: that one's global cooldown
+// would hold the cast back again, for good (FightStandRules::KeepsCastsBack)
 bool StopsForCast(PlayerbotAI const* botAI);
+// ... a cast waits only for the bot's turn to its target
+void NoteCastTurns(PlayerbotAI* botAI);
 // AU12b, awareness-8 BA6: the layer's order takes such a step now, so a new attack neither stops nor turns the bot:
 // with its casts refused, a caster's filler begins its swing and stood it still for FOREIGN_STOP_MS (run
 // 1797948566039). O(list)

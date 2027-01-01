@@ -859,6 +859,15 @@ inline bool LeavesNoHold(Stance stance, bool holds, bool hidePlanned)
     return hidePlanned || (holds && stance != Stance::Feet);
 }
 
+// Whether every other cast stays back for the one the walk on free feet ended for (`wanted`: it is still wished for):
+// until the bot has stopped, and then while that one waits only for the bot's turn to its target (asked
+// `sinceTurnMs` ago, and asked again after `retryMs`). A bot that ran away from its target has its back to it
+inline bool KeepsCastsBack(State const& s, bool wanted, std::uint32_t sinceTurnMs, std::uint32_t retryMs)
+{
+    bool const stopped = s.stance == Stance::Open && s.why == Why::Bar;
+    return wanted && (s.stance == Stance::Feet || (stopped && sinceTurnMs < std::max(retryMs, 1u)));
+}
+
 // Whether a role steps out for a control
 inline bool StepsOutHere(FightPlaceRules::Role role, Keys keys)
 {

@@ -76,6 +76,7 @@
 #include "MovementGenerator.h"
 #include "Multiplier.h"
 #include "NaturalPath.h"
+#include "NaturalTurnConfig.h"
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
@@ -174,6 +175,7 @@ struct StandStore
     std::uint32_t castWantedMs = 0;  // 0: none
     std::uint32_t castLengthMs = 0;  // ... and how long that one takes
     std::uint32_t castWantedId = 0;
+    std::uint32_t castTurnsMs = 0;  // when a cast last waited only for the bot's turn (NoteCastTurns); 0: none
     // The step out for a control (VP18b): the wish as last asked, when its enemy was last seen, the bot's controls when
     // the stance began, the points its search refused
     CcWished wish;
@@ -7375,8 +7377,21 @@ bool AsksAsStanding(PlayerbotAI const* botAI)
 bool StopsForCast(PlayerbotAI const* botAI)
 {
     Store const* const store = botAI->steering.get();
-    return store && store->stand && store->stand->walks &&
-           store->stand->state.stance == FightStandRules::Stance::Feet && CastWanted(*store->stand, getMSTime());
+    if (!store || !store->stand || !store->stand->walks)
+        return false;
+    StandStore const& stand = *store->stand;
+    std::uint32_t const now = getMSTime();
+    return FightStandRules::KeepsCastsBack(
+        stand.state, CastWanted(stand, now) != 0,
+        stand.castTurnsMs ? getMSTimeDiff(stand.castTurnsMs, now) : FightPlaceRules::NEVER_MS,
+        sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
+}
+
+void NoteCastTurns(PlayerbotAI* botAI)
+{
+    Store* const store = botAI->steering.get();
+    if (store && store->stand && store->stand->walks)
+        store->stand->castTurnsMs = FightStandRules::Stamp(getMSTime());
 }
 
 bool LeadDue(PlayerbotAI* botAI, SpellInfo const* info)
