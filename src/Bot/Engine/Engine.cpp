@@ -1188,6 +1188,8 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
             if (!engine.testMode && !trigger->needCheck(now))
             {
                 if (buffEnded && trigger->IsBuffTrigger() && !trigger->IsDebuffTrigger())
+                    trigger->nextCheckWanted = true;
+                if (trigger->nextCheckWanted)
                     engine.botAI->LookAt(BotEvents::Due::Buff, trigger->CheckLeftMs(now));
                 return false;
             }
@@ -1208,6 +1210,7 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
             if (pmo)
                 pmo->finish();
 
+            trigger->nextCheckWanted = false;
             if (!event)
                 return false;
 
@@ -1216,7 +1219,10 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
                 engine.botAI->forceRebuff.NoteBuffProposed();
                 // LI27h: another mate may need it too: the trigger's next check
                 if (uint32 const left = trigger->CheckLeftMs(now))
+                {
+                    trigger->nextCheckWanted = true;
                     engine.botAI->LookAt(BotEvents::Due::Buff, left);
+                }
             }
 
             engine.LogAction("T:%s", trigger->getName().c_str());

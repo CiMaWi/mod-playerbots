@@ -33,6 +33,7 @@ enum class Due : std::uint8_t
     Mount,     // the next try to mount
     Rest,      // the next step of a recovery
     Promise,   // the promise to hold a neighbour first (HoldFirst.cpp)
+    Move,      // the end of the time in which a move to the same place is refused as a repeat
     Count
 };
 

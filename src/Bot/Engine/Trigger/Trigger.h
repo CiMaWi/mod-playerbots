@@ -48,6 +48,9 @@ public:
     uint32 CheckLeftMs(uint32 now);
     // The interval needCheck uses now, in ms; 0 = every tick. Changes nothing
     uint32 CheckIntervalMs();
+    // LI27h: the bot waits for this trigger's next check (a buff it gave or lost): every look before it names it again,
+    // since the buff triggers share one known time (BotEvents::Due::Buff)
+    bool nextCheckWanted = false;
     // Holds at single checks only, longer apart than two presses (the pace, PacePass.h: upkeep, no button of the
     // moment)
     virtual bool IsCheckedSeldom() const { return checkInterval >= SELDOM_CHECK_MS; }

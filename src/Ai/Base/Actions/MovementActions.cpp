@@ -1086,8 +1086,14 @@ bool MovementAction::IsMovingAllowed(WorldObject* target)
 bool MovementAction::IsDuplicateMove(float x, float y, float z)
 {
     LastMovement const& lastMove = *context->GetValue<LastMovement&>("last movement");
-    return BotMotionRules::RepeatsWithin(lastMove.msTime, sPlayerbotAIConfig.MaxWaitForMove, getMSTime()) &&
-           lastMove.lastMoveShort.GetExactDist(x, y, z) <= 0.01f;
+    if (!BotMotionRules::RepeatsWithin(lastMove.msTime, sPlayerbotAIConfig.MaxWaitForMove, getMSTime()) ||
+        lastMove.lastMoveShort.GetExactDist(x, y, z) > 0.01f)
+        return false;
+
+    // LI27h: a walk that a cast or an item use cut short goes on once its order counts as new, and no event tells that
+    if (!bot->isMoving())
+        botAI->Waits(lastMove.msTime, sPlayerbotAIConfig.MaxWaitForMove + 1, BotEvents::Due::Move);
+    return true;
 }
 
 bool MovementAction::IsWaitingForLastMove(MovementPriority priority)
