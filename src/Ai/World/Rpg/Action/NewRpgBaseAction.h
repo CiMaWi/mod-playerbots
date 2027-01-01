@@ -123,7 +123,8 @@ protected:
                             bool quiet = false, std::vector<std::array<float, 3>> const& avoid = {},
                             bool* stalled = nullptr);
     // The roams (WT64g, site 15): up to ROAM_SAMPLES points drawn, each judged (GoTo::RoamCarried); one the mesh does
-    // not carry, in water or behind a wall is dropped and the next drawn. Counted as kind other: a roam adds no miss
+    // not carry, in water or behind a wall is dropped and the next drawn. Counted as kind other: a roam adds no miss.
+    // Off the mesh the bot takes RecoverOffMesh's way back first
     bool MoveRandomNear(float moveStep = 50.0f, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL,
                         WorldObject* center = nullptr);
     static constexpr int ROAM_SAMPLES = 8;
