@@ -27,6 +27,7 @@
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "SurvivalPick.h"
 #include "TacticHooks.h"
 #include "Timer.h"
@@ -122,7 +123,13 @@ bool CastSpellAction::isPossible()
     }
 
     // Spell* currentSpell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL); //not used, line marked for removal.
-    return botAI->CanCastSpell(spell, GetTarget());
+    if (botAI->CanCastSpell(spell, GetTarget()))
+        return true;
+
+    if (bot->isMoving())
+        Steering::CastWishRefused(botAI, AI_VALUE2(uint32, "spell id", spell), GetTarget());
+
+    return false;
 }
 
 bool CastSpellAction::AreaCounted()

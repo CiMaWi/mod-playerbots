@@ -4958,8 +4958,9 @@ struct FeetSeen
     std::size_t count = 0;
 };
 
-// Whether the bot thinks of walking under this attack: one draw for each, by its Foresight (pvp-2 VZ4a) [E]
-bool ThinksOfWalk(PlayerbotAI* botAI, Player* bot, std::uint32_t attackMs)
+// Whether the bot thinks of walking under this attack: one draw for each thought of it (FreeFeetRules::Note), by its
+// Foresight (pvp-2 VZ4a) [E]
+bool ThinksOfWalk(PlayerbotAI* botAI, Player* bot, std::uint32_t thoughtMs)
 {
     constexpr std::uint8_t AT_SKILL_1 = 40;
     constexpr std::uint8_t AT_SKILL_99 = 98;
@@ -4967,7 +4968,7 @@ bool ThinksOfWalk(PlayerbotAI* botAI, Player* bot, std::uint32_t attackMs)
     BotSkill const& skill = botAI->GetBotSkill();
     std::uint8_t const chance = SkillUseChance(AT_SKILL_1, AT_SKILL_99, skill.GetAttribute(BotAttribute::Foresight),
                                                sPlayerbotAIConfig.SkillGate.CurveExponent);
-    return SkillAnswer(skill.Full(), true, chance, bot->GetGUID().GetCounter(), ChoiceKey(KEY), SplitMix64(attackMs));
+    return SkillAnswer(skill.Full(), true, chance, bot->GetGUID().GetCounter(), ChoiceKey(KEY), SplitMix64(thoughtMs));
 }
 
 // The next point round the nearest obstacle, away from the nearest enemy that is at the bot
@@ -5071,7 +5072,7 @@ std::size_t FeetFacts(PlayerbotAI* botAI, Player* bot, Store& store, float healR
     }
     f.castWantedMs = CastWanted(stand, now);
     if (FreeFeetRules::Note(stand.attack, FreeFeetRules::Attacked(f.feet, f.at), now))
-        stand.attackIgnored = !ThinksOfWalk(botAI, bot, stand.attack.sinceMs);
+        stand.attackIgnored = !ThinksOfWalk(botAI, bot, stand.attack.thoughtMs);
     f.mayWalk =
         walking ||
         (!stand.attackIgnored &&
@@ -7239,6 +7240,23 @@ void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info)
     store->fightRefusedMs = now;
     store->due = true;
     botAI->AddWork(BotWork::Steer);
+}
+
+void CastWishRefused(PlayerbotAI* botAI, std::uint32_t spellId, Unit* target)
+{
+    Store const* const store = botAI->steering.get();
+    if (!store || !store->fightArmed || !store->stand || !store->stand->walks ||
+        store->stand->state.stance != FightStandRules::Stance::Feet || CastWanted(*store->stand, getMSTime()))
+        return;
+    Player* const bot = botAI->GetBot();
+    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    if (!info || !target || !target->IsInWorld() || !target->IsAlive() || !bot->HasSpell(spellId) ||
+        bot->GetSpellHistory()->HasCooldown(spellId) || !MoveBreaks(info, info->CalcCastTime(bot)))
+        return;
+    float const range = info->GetMaxRange(info->IsPositive(), bot);
+    if (target != bot && ((range > 0.0f && !bot->IsWithinCombatRange(target, range)) || !bot->IsWithinLOSInMap(target)))
+        return;
+    FightMoveRefused(botAI, info);
 }
 
 bool LeadDue(PlayerbotAI* botAI, SpellInfo const* info)

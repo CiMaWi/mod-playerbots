@@ -36,31 +36,32 @@ using SteeringRules::Point;
 
 // All [E]
 constexpr float AHEAD_YARDS = 6.0f;
-constexpr std::size_t FAN = 12;                // bearings, fixed in the world
-constexpr std::size_t WAYS_MAX = FAN + 1;      // ... and the next point round an edge
-constexpr float EDGE_NEAR_YARDS = 8.0f;        // the edge may lie this far from the bot
-constexpr float EDGE_AHEAD_YARDS = 3.0f;       // longer pieces would cut through the obstacle
-constexpr float LEG_LEAST_YARDS = 2.0f;        // a nearer place is no walk
-constexpr float REACHED_YARDS = 1.0f;          // the next one is chosen while the bot still runs
-constexpr float REACH_SPARE_YARDS = 2.0f;      // a place is chosen this far within a reach, held to the whole of it
-constexpr float BLADE_SPARE_YARDS = 1.0f;      // ... and this far outside a melee enemy's
-constexpr float PASS_YARDS = 1.0f;             // past an enemy that reaches the bot already, so much nearer at most
-constexpr float AWAY_MOST_YARDS = 15.0f;       // farther from a melee attacker than this gains nothing more
-constexpr float LINE_COST_YARDS = 3.0f;        // for each shooting attacker that sees the place
-constexpr float EDGE_GAIN_YARDS = 2.0f;        // round an edge the attacker's way is longer than it looks
-constexpr float TURN_COST_YARDS = 4.0f;        // for a turn right round, less for less
-constexpr float BACK_COSINE = -0.5f;           // a turn by more than 120 degrees is one back
-constexpr float EQUAL_YARDS = 0.05f;           // places whose worth differs by less are equal ...
-constexpr float EQUAL_TURN = 0.01f;            // ... and so are turns
-constexpr float FAILED_YARDS = 2.0f;           // a place the bot did not get to is out, and what lies this near to it
-constexpr std::uint32_t FAILED_MS = 4000;      // ... for so long
-constexpr std::uint32_t KNOWN_MS = 2000;       // the direction of a walk over for longer counts no more
-constexpr std::uint32_t CALM_MS = 600;         // attacked by nobody for so long: the walk is over
-constexpr std::uint32_t LATE_MS = 1000;        // a walk takes twice its time and this at most
-constexpr std::uint32_t ATTACK_GAP_MS = 3000;  // an attack after so long a calm is another one
-constexpr std::uint32_t SETTLE_MS = 250;       // no walk begins so soon after a cast: the next one may follow at once
-constexpr float SLOW_TIMES = 2.0f;             // the lowest Foresight begins a walk so much later than the bot notices
-constexpr float DYING_PCT = 35.0f;             // a patient under it waits for no walk
+constexpr std::size_t FAN = 12;                  // bearings, fixed in the world
+constexpr std::size_t WAYS_MAX = FAN + 1;        // ... and the next point round an edge
+constexpr float EDGE_NEAR_YARDS = 8.0f;          // the edge may lie this far from the bot
+constexpr float EDGE_AHEAD_YARDS = 3.0f;         // longer pieces would cut through the obstacle
+constexpr float LEG_LEAST_YARDS = 2.0f;          // a nearer place is no walk
+constexpr float REACHED_YARDS = 1.0f;            // the next one is chosen while the bot still runs
+constexpr float REACH_SPARE_YARDS = 2.0f;        // a place is chosen this far within a reach, held to the whole of it
+constexpr float BLADE_SPARE_YARDS = 1.0f;        // ... and this far outside a melee enemy's
+constexpr float PASS_YARDS = 1.0f;               // past an enemy that reaches the bot already, so much nearer at most
+constexpr float AWAY_MOST_YARDS = 15.0f;         // farther from a melee attacker than this gains nothing more
+constexpr float LINE_COST_YARDS = 3.0f;          // for each shooting attacker that sees the place
+constexpr float EDGE_GAIN_YARDS = 2.0f;          // round an edge the attacker's way is longer than it looks
+constexpr float TURN_COST_YARDS = 4.0f;          // for a turn right round, less for less
+constexpr float BACK_COSINE = -0.5f;             // a turn by more than 120 degrees is one back
+constexpr float EQUAL_YARDS = 0.05f;             // places whose worth differs by less are equal ...
+constexpr float EQUAL_TURN = 0.01f;              // ... and so are turns
+constexpr float FAILED_YARDS = 2.0f;             // a place the bot did not get to is out, and what lies this near to it
+constexpr std::uint32_t FAILED_MS = 4000;        // ... for so long
+constexpr std::uint32_t KNOWN_MS = 2000;         // the direction of a walk over for longer counts no more
+constexpr std::uint32_t CALM_MS = 600;           // attacked by nobody for so long: the walk is over
+constexpr std::uint32_t LATE_MS = 1000;          // a walk takes twice its time and this at most
+constexpr std::uint32_t ATTACK_GAP_MS = 3000;    // an attack after so long a calm is another one
+constexpr std::uint32_t ATTACK_LONG_MS = 10000;  // ... and one that goes on is thought over anew so often
+constexpr std::uint32_t SETTLE_MS = 250;         // no walk begins so soon after a cast: the next one may follow at once
+constexpr float SLOW_TIMES = 2.0f;  // the lowest Foresight begins a walk so much later than the bot notices
+constexpr float DYING_PCT = 35.0f;  // a patient under it waits for no walk
 static_assert(LEG_LEAST_YARDS > REACHED_YARDS && EDGE_AHEAD_YARDS > LEG_LEAST_YARDS, "else a place is reached at once");
 
 // The selftest's wrong rules; outside its build Wrong is false at compile time
@@ -319,9 +320,10 @@ struct Attack
 {
     std::uint32_t sinceMs = 0;  // 0: none yet
     std::uint32_t lastMs = 0;
+    std::uint32_t thoughtMs = 0;  // the bot last thought about walking
 };
 
-// Notes a step; true when an attack begins
+// Notes a step; true when the bot thinks about walking: an attack begins, or has gone on for long
 inline bool Note(Attack& attack, bool attacked, std::uint32_t nowMs)
 {
     if (!attacked)
@@ -331,7 +333,10 @@ inline bool Note(Attack& attack, bool attacked, std::uint32_t nowMs)
     if (begins)
         attack.sinceMs = nowMs;
     attack.lastMs = nowMs;
-    return begins;
+    bool const thinks = begins || nowMs - attack.thoughtMs >= ATTACK_LONG_MS;
+    if (thinks)
+        attack.thoughtMs = nowMs;
+    return thinks;
 }
 
 // Whether the bot has had time to see the attack and the end of its last cast. `noticeMs`: how long it takes to notice;

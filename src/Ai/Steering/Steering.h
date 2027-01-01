@@ -423,6 +423,9 @@ void FightRowVetoed(PlayerbotAI* botAI, FightRow row, Multiplier* by);
 // (FightPlaceRules::StepGoesFirst)
 // VP21: round an obstacle it leaves no hold either; the bot stops for `info` once the chaser is far enough
 void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info);
+// pvp-2 VZ4a: the engine had this spell next, and its cast check refused it. While the bot walks on free feet, and only
+// its moving is in the way, the walk ends for it; else nothing
+void CastWishRefused(PlayerbotAI* botAI, std::uint32_t spellId, Unit* target);
 // AU12b, awareness-8 BA6: the layer's order takes such a step now, so a new attack neither stops nor turns the bot:
 // with its casts refused, a caster's filler begins its swing and stood it still for FOREIGN_STOP_MS (run
 // 1797948566039). O(list)

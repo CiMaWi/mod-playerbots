@@ -780,7 +780,12 @@ void Skill()
     Check(!FF::Note(attack, false, 3000) && !FF::Note(attack, true, 2100 + FF::ATTACK_GAP_MS - 1),
           "a short calm ends no attack");
     Check(FF::Note(attack, true, 2100 + 2 * FF::ATTACK_GAP_MS), "after a long one another begins");
-    FF::Attack const seen{5000, 5000};
+    FF::Attack held{1000, 1000, 1000};
+    int thoughts = 0;
+    for (std::uint32_t ms = 1100; ms <= 1000 + 2 * FF::ATTACK_LONG_MS; ms += 100)
+        thoughts += FF::Note(held, true, ms);
+    Check(thoughts == 2 && held.sinceMs == 1000, "a long attack is one, thought over anew from time to time");
+    FF::Attack const seen{5000, 5000, 5000};
     Check(FF::Ready(seen, 0, 0, 0, 5000), "full ability begins at once");
     Check(!FF::Ready(seen, 0, 400, 99, 5399) && FF::Ready(seen, 0, 400, 99, 5400), "the best begins once it notices");
     Check(!FF::Ready(seen, 0, 400, 1, 5799) && FF::Ready(seen, 0, 400, 1, 5800), "the lowest Foresight twice as late");
