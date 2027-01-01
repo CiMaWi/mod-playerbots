@@ -144,6 +144,7 @@
 #include "ReachCounter.h"
 #include "ReachRule.h"
 #include "ReactionEngine.h"
+#include "RefusedMove.h"
 #include "SayAction.h"
 #include "Scene.h"
 #include "ScriptMgr.h"
@@ -678,12 +679,12 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     tactics->RefreshNaturalTiming(probed);
     TacticHooks::AsksControlAnew(*tactics);
 
-    // G0h3-b where the natural reaction runs (its contexts, combat in a started match, a skill): the opponent memory,
+    // G0h3-b where the natural reaction runs (its contexts, combat in a started match, a skill): the seen bars,
     // and the busy bot
     frame.nowMs = getMSTime();
     frame.busyModel = tactics->BusyModel(pvpSkill);
-    // The tactics' check hook: the opponent memory, the tracking ring and the interrupt and focus
-    // followers, for a bot the live test admits (the meter's count of live AI checks)
+    // The tactics' check hook: the seen bars, for a bot the live test admits (the meter's count of live AI
+    // checks)
     perf.Count(LightweightPerf::LiveAiChecks, tactics->OnCheck(frame.nowMs, frame.busyModel, probed));
 
     if (CastWait(frame))
@@ -3895,13 +3896,14 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // Before prepare(): afterwards the event owns it and GetCastTime() becomes valid; a
     // CanPrepare veto returns before the event exists, so the spell would leak instead.
     // CF.122: so does a bot that walks to a melee reach it stands beyond (FightHold's own predicate)
-    if ((bot->isMoving() || Steering::FightWalkFirst(this) || Steering::StandWaits(this, spellInfo)) &&
+    bool const leadDue = Steering::LeadDue(this, spellInfo);
+    if ((bot->isMoving() || leadDue || Steering::FightWalkFirst(this) || Steering::StandWaits(this, spellInfo)) &&
         Steering::MoveBreaks(spellInfo, spellInfo->CalcCastTime(bot)))
     {
         // bot->StopMoving();
         // FP5 (CF13c): refused only because the bot moves; inside its role's reach the fight source holds it
         // REFUSED_HOLD_MS so the next check casts, outside it the bot keeps walking (the rule decides)
-        CombatRecord::NoteCastWait(this, bot->isMoving() ? "moving" : "walk_first");
+        CombatRecord::NoteCastWait(this, bot->isMoving() ? "moving" : leadDue ? "lead_due" : "walk_first");
         Steering::FightMoveRefused(this, spellInfo);
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;
@@ -5963,7 +5965,7 @@ bool PlayerbotAI::CanMove()
     // Common CC effects, ordered by frequency: rooted > charmed > frozen > polymorphed.
     // NOTE: Can't find proper way to check if bot is rooted or charmed w/o additional
     // vehicle check -- when a passenger is added, they become rooted and charmed.
-    if (!bot->GetVehicle() && (bot->IsRooted() || bot->IsCharmed()))
+    if (!bot->GetVehicle() && (bot->IsRooted() || RefusedMove::HasNoSpeed(*bot) || bot->IsCharmed()))
         return false;
     if (bot->isFrozen() || bot->IsPolymorphed())
         return false;

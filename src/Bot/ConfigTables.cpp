@@ -36,7 +36,6 @@
 #include "LoneKeys.h"
 #include "MatchLogConfig.h"
 #include "NaturalCastConfig.h"
-#include "NaturalMoveConfig.h"
 #include "NaturalTraceConfig.h"
 #include "NaturalTurnConfig.h"
 #include "PlayerbotAIConfig.h"
@@ -459,7 +458,6 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(SkillAttributeLoadingFamily, sPlayerbotAIConfig.SkillAttributes),
         MakeEntry(SkillAttributeSpreadFamily, sPlayerbotAIConfig.SkillAttributes),
         MakeEntry(NaturalFacingFamily, sPlayerbotAIConfig.NaturalFacing),
-        MakeEntry(NaturalTrackFamily, sPlayerbotAIConfig.NaturalTrack),
         MakeEntry(NaturalTraceFamily, sPlayerbotAIConfig.NaturalTraceConfig),
         MakeEntry(FleeFamily, sPlayerbotAIConfig.Flee),
         MakeEntry(WorldTravelFamily, sPlayerbotAIConfig.WorldTravel),

@@ -612,8 +612,8 @@ void CheckOffer(Situation const& s, std::vector<Item> const& items, Counters& c)
     // WI21e: nor with no member to repair (the bot broken, or a worn mate near)
     if (o.need == Need::Repair && (s.vendorNear || s.inFight || RepairMembers(s) == 0))
         ++c.g4;
-    // O9 (WI16): no potion or bandage in an arena (the PvP tactics' potion gate); a healthstone may be (VR4)
-    if (s.inArena && e.consumed && e.kind == Kind::Heal && (e.potion || e.channeled))
+    // O9 (WI16): no potion in an arena (the PvP tactics' potion gate); a healthstone (VR4) and a bandage may be
+    if (s.inArena && e.consumed && e.kind == Kind::Heal && e.potion)
         ++c.o9;
     // O10 (WI16): a channel only while nothing hits the bot, no held foe stands in melee reach and it stands; a
     // channelled heal not while bandaged
@@ -1641,6 +1641,20 @@ void HandCases()
             held.moving = false;
             held.recentlyBandaged = true;
             Check(!Run(held, items).any, "bandage: none while Recently Bandaged is on the bot");
+            held.recentlyBandaged = false;
+            // VX4: no tactic offers a bandage, so it is the offer's in an arena too
+            Situation arena = held;
+            arena.inArena = true;
+            arena.stake = Stake::Player;
+            o = Run(arena, items);
+            Check(o.any && o.need == Need::Heal && o.usable == 0,
+                  "arena: a hurt bot out of reach is offered a bandage");
+            arena.units[0].x = 103.0f;
+            Check(!Run(arena, items).any, "arena: no bandage while a held enemy stands in melee reach");
+            Situation battleground = held;
+            battleground.stake = Stake::Player;
+            o = Run(battleground, items);
+            Check(o.any && o.need == Need::Heal && o.usable == 0, "battleground: the bandage as before");
         }
     }
     // 8. Empty list, unofferable kinds

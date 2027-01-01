@@ -19,9 +19,11 @@
 #include "MoveSpline.h"
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
+#include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectDefines.h"
 #include "ObjectMgr.h"
+#include "Opcodes.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "RandomPlayerbotMgr.h"
@@ -32,6 +34,7 @@
 #include "TravelLegRules.h"
 #include "WaypointMovementGenerator.h"
 #include "WorldLogStatus.h"
+#include "WorldPacket.h"
 #include "WorldSession.h"
 
 // PA72b trace (G393): the first of the core's checks in Player::ActivateTaxiPathTo (the flight master's case) that
@@ -241,11 +244,84 @@ void NewRpgBaseAction::ContinueCrossMapTaxi()
     bot->TeleportTo(nextNode->map_id, node->x, node->y, node->z, bot->GetOrientation(), TELE_TO_NOT_LEAVE_TAXI);
 }
 
+NewRpgInternal::TalkFlight NewRpgInternal::TakeTalkFlight(PlayerbotAI* botAI, Creature* talker)
+{
+    Player* const bot = botAI->GetBot();
+    if (Steering::Refuses(botAI))
+        return TalkFlight::Held;
+    botAI->RemoveShapeshift();
+    CheckMountStateAction::Dismount(bot, MountRules::How::Taxi);
+    // No walk may stay under the flight: it would come back at the landing (StartTaxi)
+    BotMotion::ForceStop(botAI, *bot, BotMotion::Clearing::All);
+
+    WorldPacket packet(CMSG_GOSSIP_HELLO, 8);
+    packet << talker->GetGUID();
+    bot->GetSession()->HandleGossipHelloOpcode(packet);
+    if (!PickOption(bot, talker->GetGUID()))
+        return TalkFlight::NoOption;
+    return bot->IsInFlight() ? TalkFlight::Started : TalkFlight::Refused;
+}
+
+void NewRpgInternal::TalkFlightHere(PlayerbotAI* botAI, Player* bot, uint32 entry)
+{
+    Creature* const talker = bot->FindNearestCreature(entry, INTERACTION_DISTANCE * 2.0f);
+    char const* failure = talker ? nullptr : "talkflight_absent";
+    if (talker)
+        switch (TakeTalkFlight(botAI, talker))
+        {
+            case TalkFlight::Started:
+                break;
+            case TalkFlight::Held:
+                failure = "talkflight_held";
+                break;
+            case TalkFlight::NoOption:
+                failure = "talkflight_no_option";
+                break;
+            case TalkFlight::Refused:
+                failure = "talkflight_refused";
+                break;
+        }
+    LOG_INFO("playerbots", "[Route] {} talk flight of {}: {}", bot->GetName(), entry, failure ? failure : "started");
+    if (failure)
+        EventLog::Emit(bot, EventLog::EventType::Mark, failure, entry);
+}
+
+// A flight leg that a creature's talk starts (TravelRoute::TALK_FLIGHTS)
+bool NewRpgTravelAction::TalkToFly(HeldTrip& data)
+{
+    uint32 const entry = data.trip.legs[data.trip.legIdx].talker;
+    auto const failed = [&](char const* why)
+    {
+        LOG_DEBUG("playerbots", "[Route] {} talk flight of {}: {}", bot->GetName(), entry, why);
+        return LegFailed(data, TravelLegs::FailReason::Taxi);
+    };
+    Creature* const talker = bot->FindNearestCreature(entry, TravelLegs::FLIGHT_MASTER_YARDS * 2.0f);
+    if (!talker)
+        return failed("the creature is gone or dead");
+    if (bot->GetDistance(talker) > INTERACTION_DISTANCE)
+        return MoveFarTo(WorldPosition(talker));
+    switch (NewRpgInternal::TakeTalkFlight(botAI, talker))
+    {
+        case NewRpgInternal::TalkFlight::Started:
+            data.trip.taxiActivated = true;
+            return true;
+        case NewRpgInternal::TalkFlight::Held:
+            return false;
+        case NewRpgInternal::TalkFlight::NoOption:
+            return failed("its talk offers no flight");
+        case NewRpgInternal::TalkFlight::Refused:
+            return failed("the core refused the flight");
+    }
+    return failed("no answer");
+}
+
 bool NewRpgTravelAction::TalkFlightMaster(HeldTrip& data)
 {
     TravelRoute::Leg const& leg = data.trip.legs[data.trip.legIdx];
     if (leg.taxiNodes.size() < 2)
         return LegFailed(data, TravelLegs::FailReason::Taxi);
+    if (leg.talker)
+        return TalkToFly(data);
     // The master of the leg's first taxi node nearest the leg's start that the bot sees (startup cache, read only;
     // scanned only on the few ticks the bot stands at the master)
     TravelMgr::FlightMasterInfo const* master = nullptr;

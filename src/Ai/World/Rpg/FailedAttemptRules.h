@@ -56,7 +56,8 @@ enum class Way : std::uint8_t
 {
     Flying,
     Hearthstone,
-    ClassTeleport  // a class teleport (TravelRoute::CLASS_TELEPORTS): every one the bot knows
+    ClassTeleport,  // a class teleport (TravelRoute::CLASS_TELEPORTS): every one the bot knows
+    TalkFlight      // the flight a creature's talk offers the bot (TravelRoute::TALK_FLIGHTS)
 };
 
 struct Key
@@ -100,7 +101,8 @@ enum class Leg : std::uint8_t
     Taxi,
     Fly,
     Hearth,
-    Teleport  // a class teleport leg
+    Teleport,   // a class teleport leg
+    TalkFlight  // a flight leg that a creature's talk starts: no graph link
 };
 
 struct Failure
@@ -426,6 +428,10 @@ struct Rules
             case Leg::Teleport:
                 key.kind = Kind::Way;
                 key.way = Way::ClassTeleport;
+                return key;
+            case Leg::TalkFlight:
+                key.kind = Kind::Way;
+                key.way = Way::TalkFlight;
                 return key;
             default:
                 return std::nullopt;

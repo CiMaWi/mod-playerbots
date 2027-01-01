@@ -55,6 +55,14 @@ int main(int argc, char** argv)
           "unknown place named");
     check(!RouteQuery::Parse("orgrimmar undercity 99", parsed, error), "level above 80 refused");
 
+    // A start asked under water whose floor joins no node is asked again from the surface (pathing PF19)
+    check(TravelRoute::SwimUpYards(true, true, true, -20.0f, 0.0f) == 20.0f, "swim up: asked from the surface");
+    check(!TravelRoute::SwimUpYards(false, true, true, -20.0f, 0.0f), "swim up: not for a goal");
+    check(!TravelRoute::SwimUpYards(true, false, true, -20.0f, 0.0f), "swim up: not where a node was reached");
+    check(!TravelRoute::SwimUpYards(true, true, false, -20.0f, 0.0f), "swim up: not out of water");
+    check(!TravelRoute::SwimUpYards(true, true, true, 0.0f, 0.0f), "swim up: not at the surface");
+    check(!TravelRoute::SwimUpYards(true, true, true, -20.0f, -100000.0f), "swim up: not without a surface");
+
     TravelGraph graph;
     TravelGraphSql::LoadInfo info;
     if (!TravelGraphSql::Load(root, dbcDir, graph, info, error, graphDir))

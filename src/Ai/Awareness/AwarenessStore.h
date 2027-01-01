@@ -257,6 +257,7 @@ struct Store
     AwarenessRules::FlightChasers flightChasers;
     AwarenessRules::Trail flightTrail;
     std::uint8_t flightTrailStep = 0;
+    AwarenessRules::FlightLook flightLook;  // awareness-8 BA1b: its last look round (LookRound), reset at the take
     // AV6b (awareness-supervised INTERFACE.md §4): the creature the bot ran past when this fight opened, until the
     // flight's next tick takes the run past or refuses it (0: none), and the route ahead then. In that flight
     // (flightPassing) flightTrail is that route, walked from the take's place on

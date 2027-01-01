@@ -24,10 +24,10 @@
 // hashes, skills and times. PlayerbotAI::SetPvpSkill caches a ReactionState per bot. Hidden like the skill: only GM
 // commands show them.
 // Reaction types: a choice costs a Hick's-law price per doubling of the real options (Wisdom), a predicted event (the
-// opponent memory's) a shorter draw (Foresight), other open events a load penalty and a miss share (Focus, which keeps
+// seen bars') a shorter draw (Foresight), other open events a load penalty and a miss share (Focus, which keeps
 // them off the most important one), a hard button its ease price (Dexterity) and a decision its thinking time (Wisdom:
 // shortcut or deep check). SetPvpSkill caches the prices per bot in a ReactionTypeState. Also here: the busy
-// bot's interrupt rules and the per-match OpponentMemory.
+// bot's interrupt rules and the per-match SeenBars.
 
 // Per bot, cached by SetPvpSkill: ln(median) and sigma of the reaction time at the bot's skill
 struct ReactionState
@@ -335,30 +335,26 @@ struct ReactionBusyState
     }
 };
 
-// The opponent memory (G0h3-b; DT.12): per bot and match, what the bot saw each enemy cast, bounded to
-// OPPONENT_MEMORY_SLOTS enemies (the one seen longest ago gives its slot up). Guid counters only, never a unit.
-constexpr uint32 OPPONENT_MEMORY_SLOTS = 8;
+// The bars the bot saw (G0h3-b; DT.12): per bot and match, the last cast and the one before it that the bot saw each
+// enemy begin, and the end of the bar in view. What the enemy has done, its picture knows (EnemyPictureRules.h): a cast
+// is noted there when it is through. Bounded to SEEN_BARS_MAX enemies (the one seen longest ago gives its slot up).
+// Guid counters only, never a unit.
+constexpr uint32 SEEN_BARS_MAX = 8;
 
-struct OpponentMemorySlot
+struct SeenBar
 {
     uint32 Guid = 0;         // 0: free
     uint32 SpellId = 0;      // the last cast seen
     uint32 PrevSpellId = 0;  // the cast seen before it
     uint32 ViewEndMs = 0;    // the end of the cast bar in view (0: none)
-    uint32 CastId = 0;       // that cast's identity (GroupClaims::CastIdentity), 0 unknown
-    uint32 BrokenMs = 0;     // that bar went before its end then (0: not); the bot's next check reads why, as it sees
+    uint32 CastId = 0;       // that cast's identity (GroupClaims::CastIdentity)
     uint32 LastSeenMs = 0;
-    uint16 CastsSeen = 0;
-    uint16 CancelsSeen = 0;
-    // G5e: the last kick the enemy was seen to use (its spell and when; 0: none)
-    uint32 KickSpellId = 0;
-    uint32 KickSeenMs = 0;
 };
 
-struct OpponentMemory
+struct SeenBars
 {
-    std::array<OpponentMemorySlot, OPPONENT_MEMORY_SLOTS> Slots{};
-    uint32 MatchId = 0;  // the match it belongs to (0: none)
+    std::array<SeenBar, SEEN_BARS_MAX> Slots{};
+    uint32 MatchId = 0;  // the match they belong to (0: none)
 
     void Clear(uint32 matchId = 0)
     {
@@ -366,160 +362,81 @@ struct OpponentMemory
         MatchId = matchId;
     }
 
-    uint32 IndexOf(uint32 guid) const
+    SeenBar const* Find(uint32 guid) const
     {
-        for (uint32 index = 0; guid != 0 && index < OPPONENT_MEMORY_SLOTS; ++index)
-            if (Slots[index].Guid == guid)
-                return index;
+        for (SeenBar const& slot : Slots)
+            if (guid != 0 && slot.Guid == guid)
+                return &slot;
 
-        return OPPONENT_MEMORY_SLOTS;
-    }
-
-    OpponentMemorySlot const* Find(uint32 guid) const
-    {
-        uint32 const index = IndexOf(guid);
-        return index < OPPONENT_MEMORY_SLOTS ? &Slots[index] : nullptr;
+        return nullptr;
     }
 
     // The enemy's slot: its own, a free one, or the one seen longest ago
-    OpponentMemorySlot& Touch(uint32 guid, uint32 nowMs)
+    SeenBar& Touch(uint32 guid, uint32 nowMs)
     {
-        uint32 index = IndexOf(guid);
-        if (index == OPPONENT_MEMORY_SLOTS)
+        SeenBar* place = &Slots.front();
+        for (SeenBar& slot : Slots)
         {
-            index = 0;
-            for (uint32 other = 1; other < OPPONENT_MEMORY_SLOTS && Slots[index].Guid != 0; ++other)
-                if (Slots[other].Guid == 0 || nowMs - Slots[other].LastSeenMs > nowMs - Slots[index].LastSeenMs)
-                    index = other;
+            if (slot.Guid == guid)
+            {
+                place = &slot;
+                break;
+            }
 
-            Slots[index] = OpponentMemorySlot();
-            Slots[index].Guid = guid;
+            if (place->Guid != 0 && (slot.Guid == 0 || nowMs - slot.LastSeenMs > nowMs - place->LastSeenMs))
+                place = &slot;
         }
 
-        Slots[index].LastSeenMs = nowMs;
-        return Slots[index];
+        if (place->Guid != guid)
+        {
+            *place = SeenBar();
+            place->Guid = guid;
+        }
+
+        place->LastSeenMs = nowMs;
+        return *place;
     }
 
-    static bool SameEnd(uint32 endMs, uint32 otherEndMs, uint32 toleranceMs)
+    // The enemy began this cast, its bar ending at endMs: the same cast again changes nothing
+    void NoteBegan(uint32 guid, uint32 spellId, uint32 castId, uint32 endMs, uint32 nowMs)
     {
-        return (endMs > otherEndMs ? endMs - otherEndMs : otherEndMs - endMs) <= toleranceMs;
-    }
-
-    // The cast in view ends: gone more than toleranceMs before its bar's end and not interrupted (a player sees the
-    // interrupt) it was cancelled
-    static void CloseCast(OpponentMemorySlot& slot, uint32 nowMs, uint32 toleranceMs, bool interrupted)
-    {
-        if (!interrupted && static_cast<int32>(slot.ViewEndMs - nowMs) > static_cast<int32>(toleranceMs) &&
-            slot.CancelsSeen < UINT16_MAX)
-            ++slot.CancelsSeen;
-
-        slot.ViewEndMs = 0;
-        slot.BrokenMs = 0;
-    }
-
-    // A cast in view (its spell and its bar's end): the same cast again changes nothing, a new one first closes the
-    // one in view
-    void NoteCast(uint32 guid, uint32 spellId, uint32 endMs, uint32 nowMs, uint32 toleranceMs, uint32 castId = 0)
-    {
-        OpponentMemorySlot& slot = Touch(guid, nowMs);
-        if (slot.ViewEndMs != 0 && slot.BrokenMs == 0 && slot.SpellId == spellId &&
-            SameEnd(slot.ViewEndMs, endMs, toleranceMs))
+        SeenBar& slot = Touch(guid, nowMs);
+        if (slot.ViewEndMs != 0 && slot.CastId == castId)
             return;
-
-        // Who casts again at once was not interrupted
-        if (slot.ViewEndMs != 0)
-            CloseCast(slot, slot.BrokenMs ? slot.BrokenMs : nowMs, toleranceMs, false);
-
-        slot.CastId = castId;
 
         slot.PrevSpellId = slot.SpellId;
         slot.SpellId = spellId;
+        slot.CastId = castId;
         slot.ViewEndMs = std::max(endMs, 1u);
-        if (slot.CastsSeen < UINT16_MAX)
-            ++slot.CastsSeen;
     }
 
-    // The bar in view, of this cast, went before its end
-    void NoteBroken(uint32 guid, uint32 castId, uint32 nowMs)
+    // The bar in view, of this cast, is gone: run out, cut or broken off
+    void NoteGone(uint32 guid, uint32 castId, uint32 nowMs)
     {
-        uint32 const index = IndexOf(guid);
-        if (index != OPPONENT_MEMORY_SLOTS && Slots[index].ViewEndMs != 0 && Slots[index].CastId == castId)
-            Slots[index].BrokenMs = std::max(nowMs, 1u);
-    }
+        for (SeenBar& slot : Slots)
+        {
+            if (slot.Guid != guid || slot.ViewEndMs == 0 || slot.CastId != castId)
+                continue;
 
-    // The enemy shows no cast any more
-    void NoteCastGone(uint32 guid, uint32 nowMs, uint32 toleranceMs, bool interrupted)
-    {
-        uint32 const index = IndexOf(guid);
-        if (index == OPPONENT_MEMORY_SLOTS || Slots[index].ViewEndMs == 0)
-            return;
-
-        Slots[index].LastSeenMs = nowMs;
-        CloseCast(Slots[index], nowMs, toleranceMs, interrupted);
+            slot.ViewEndMs = 0;
+            slot.LastSeenMs = nowMs;
+        }
     }
 
     // What the bot expected before the enemy's cast of spellId (its bar ending at endMs): the spell of the cast before.
     // The cast in view counts as this one, so asking before or after noting it gives the same answer.
     ReactionExpects Expects(uint32 guid, uint32 spellId, uint32 endMs, uint32 toleranceMs) const
     {
-        OpponentMemorySlot const* slot = Find(guid);
+        SeenBar const* slot = Find(guid);
         if (!slot || spellId == 0)
             return ReactionExpects::Nothing;
 
-        bool const inView =
-            slot->ViewEndMs != 0 && slot->SpellId == spellId && SameEnd(slot->ViewEndMs, endMs, toleranceMs);
+        uint32 const apartMs = endMs > slot->ViewEndMs ? endMs - slot->ViewEndMs : slot->ViewEndMs - endMs;
+        bool const inView = slot->ViewEndMs != 0 && slot->SpellId == spellId && apartMs <= toleranceMs;
         uint32 const expected = inView ? slot->PrevSpellId : slot->SpellId;
         return expected == 0         ? ReactionExpects::Nothing
                : expected == spellId ? ReactionExpects::This
                                      : ReactionExpects::Other;
-    }
-
-    // Cancels seen per casts seen, from minCasts casts on (0 before)
-    float FakeRate(uint32 guid, uint32 minCasts) const
-    {
-        OpponentMemorySlot const* slot = Find(guid);
-        if (!slot || slot->CastsSeen == 0 || slot->CastsSeen < minCasts)
-            return 0.0f;
-
-        return static_cast<float>(slot->CancelsSeen) / slot->CastsSeen;
-    }
-
-    // G5e: the enemy was seen to use a kick
-    void NoteKick(uint32 guid, uint32 spellId, uint32 nowMs)
-    {
-        OpponentMemorySlot& slot = Touch(guid, nowMs);
-        slot.KickSpellId = spellId;
-        slot.KickSeenMs = std::max(nowMs, 1u);
-    }
-
-    // The enemy was seen to use a kick within windowMs
-    bool KickSeenWithin(uint32 guid, uint32 nowMs, uint32 windowMs) const
-    {
-        OpponentMemorySlot const* slot = Find(guid);
-        return slot && slot->KickSeenMs != 0 && nowMs - slot->KickSeenMs <= windowMs;
-    }
-
-    // Any enemy was seen to use a kick within windowMs
-    bool AnyKickSeenWithin(uint32 nowMs, uint32 windowMs) const
-    {
-        for (OpponentMemorySlot const& slot : Slots)
-            if (slot.Guid != 0 && slot.KickSeenMs != 0 && nowMs - slot.KickSeenMs <= windowMs)
-                return true;
-
-        return false;
-    }
-
-    // Forget what is older than its memory: kicks after kickExpireMs
-    void Expire(uint32 nowMs, uint32 kickExpireMs)
-    {
-        for (OpponentMemorySlot& slot : Slots)
-        {
-            if (slot.KickSeenMs != 0 && nowMs - slot.KickSeenMs > kickExpireMs)
-            {
-                slot.KickSpellId = 0;
-                slot.KickSeenMs = 0;
-            }
-        }
     }
 };
 

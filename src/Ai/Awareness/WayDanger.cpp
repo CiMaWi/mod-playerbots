@@ -313,7 +313,7 @@ FootWay FootWayOf(PlayerbotAI* botAI, TravelRoute::Point const& goal)
     snapshot.hasHearthstone = false;
     snapshot.teleports.clear();
     snapshot.allowTransport = false;
-    snapshot.knownTaxi.fill(0);
+    snapshot.NoTaxi();
     snapshot.flyOutland = snapshot.flyNorthrend = false;
     snapshot.flySpeed = 0.0f;
     TravelRoute::Request request{snapshot, goal};

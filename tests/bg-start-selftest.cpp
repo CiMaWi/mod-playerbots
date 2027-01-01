@@ -62,6 +62,16 @@ void TestEye()
           "another map's facts are faults");
 }
 
+void TestGhost()
+{
+    State const state = Read("map av\nbot A 1 73 -496 49 0 ghost\nbot A 2 73 -496 49 0\n");
+    Check(state.Faults.empty() && state.Places.size() == 2 && state.Places[0].Ghost && !state.Places[1].Ghost,
+          "a ghost is read");
+    Check(!Read("map av\nbot A 1 73 -496 49 0 dead\n").Faults.empty() &&
+              !Read("map av\nbot A 1 73 -496 49 0 ghost 1\n").Faults.empty(),
+          "another word there is a fault");
+}
+
 void TestBigMaps()
 {
     State state = Read("map av\nscore A 250\nnode icebloodtower A\nnode icewing B 90\n");
@@ -103,6 +113,7 @@ int main()
     TestArathi();
     TestEye();
     TestBigMaps();
+    TestGhost();
     TestFaults();
     std::printf("bg-start selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

@@ -81,7 +81,7 @@ struct Bot
 
 using DecideFn = Decision (*)(Facts const&, Bot&);
 using CarriedFn = bool (*)(std::uint32_t, float, float, float);
-using RoamFn = bool (*)(std::uint32_t, float);
+using RoamFn = bool (*)(std::uint32_t, float, float, float);
 
 constexpr std::uint32_t NORMAL = TravelWalk::PATH_NORMAL;
 constexpr std::uint32_t INCOMPLETE = TravelWalk::PATH_INCOMPLETE;
@@ -326,10 +326,14 @@ void Listed(Counts& c)
 
 void Roams(RoamFn roam, Counts& c)
 {
-    c.Check(roam(NORMAL, 0.5f), "roam: a carried sample is ordered");
-    c.Check(!roam(INCOMPLETE, GoTo::ROAM_REACH_YARDS + 7.0f), "roam: an incomplete path that ends short drops it");
-    c.Check(!roam(NORMAL | FAR_END, 0.5f), "roam: an end far from a polygon drops it");
-    c.Check(!roam(TravelWalk::PATH_NOPATH, 0.0f), "roam: no path drops it");
+    constexpr float STEP = GoTo::ROAM_STEP_YARDS;
+    c.Check(roam(NORMAL, 0.5f, 20.0f, STEP), "roam: a carried sample is ordered");
+    c.Check(!roam(INCOMPLETE, GoTo::ROAM_REACH_YARDS + 7.0f, 20.0f, STEP),
+            "roam: an incomplete path that ends short drops it");
+    c.Check(!roam(NORMAL | FAR_END, 0.5f, 20.0f, STEP), "roam: an end far from a polygon drops it");
+    c.Check(!roam(TravelWalk::PATH_NOPATH, 0.0f, 20.0f, STEP), "roam: no path drops it");
+    c.Check(!roam(NORMAL, 0.0f, 0.4f, STEP), "roam: a step that ends beside the bot drops it (PF18)");
+    c.Check(roam(NORMAL, 0.0f, 0.4f, 0.0f), "roam: a step to a given spot may be short (the point's hold)");
     // The draw: the first carried sample of eight is ordered; none carried, no order
     struct Sample
     {
@@ -339,7 +343,7 @@ void Roams(RoamFn roam, Counts& c)
     Sample const draws[] = {{NORMAL | FAR_END, 0.5f}, {INCOMPLETE, 20.0f}, {NORMAL, 1.0f}, {NORMAL, 0.2f}};
     int ordered = -1;
     for (int i = 0; i < static_cast<int>(std::size(draws)) && ordered < 0; ++i)
-        if (roam(draws[i].type, draws[i].endYards))
+        if (roam(draws[i].type, draws[i].endYards, 20.0f, STEP))
             ordered = i;
     c.Check(ordered == 2, "roam: the samples not carried are dropped, the next carried one is ordered");
 }
@@ -829,14 +833,19 @@ Decision ApproachAsksTrip(Facts const& facts, Bot& bot)
 }
 
 // The old roam mask: NORMAL, INCOMPLETE or FARFROMPOLY, wherever the path ends
-bool OldRoamMask(std::uint32_t pathType, float)
+bool OldRoamMask(std::uint32_t pathType, float, float, float)
 {
     return (pathType & (NORMAL | INCOMPLETE)) && !(pathType & ~(NORMAL | INCOMPLETE | FAR_END | 0x40u));
 }
 
-bool RoamWithoutReach(std::uint32_t pathType, float)
+bool RoamWithoutReach(std::uint32_t pathType, float, float, float)
 {
     return MeshMove::Classify(pathType) == MeshMove::Class::Carried;
+}
+
+bool RoamOnTheSpot(std::uint32_t pathType, float endYards, float, float)
+{
+    return GoTo::RoamCarried(pathType, endYards, 0.0f, 0.0f);
 }
 
 // The old far walk's mask on the follower's order: FARFROMPOLY accepted, a short local end taken
@@ -2005,6 +2014,7 @@ int main()
     RoamMutant const roamMutants[] = {
         {"mutant killed: FARFROMPOLY accepted in the roam mask (a dropped sample ordered anyway)", OldRoamMask},
         {"mutant killed: a roam sample whose path ends short ordered anyway", RoamWithoutReach},
+        {"mutant killed: a roam step that ends beside the bot ordered", RoamOnTheSpot},
     };
     for (RoamMutant const& mutant : roamMutants)
     {

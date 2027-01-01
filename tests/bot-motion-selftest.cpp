@@ -17,6 +17,8 @@
 #define BOT_MOTION_RULES_MUTANTS
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
@@ -72,6 +74,8 @@ struct Engine
     bool splineRuns = false;
     std::uint32_t leftMs = 0;
     Place splineEnd;
+    float velocity = 7.0f;
+    float beyond = 0.0f;
     bool walks = false;
     bool arc = false;
     Place place;
@@ -133,6 +137,8 @@ struct Door
         look.splineRuns = engine.splineRuns;
         look.leftMs = engine.leftMs;
         look.splineEnd = engine.splineEnd;
+        look.velocity = engine.velocity;
+        look.beyond = engine.beyond;
         look.walks = engine.walks;
         look.place = engine.place;
         look.layer = layer;
@@ -565,9 +571,9 @@ bool Waits(Door const& door, MovementPriority priority)
     return BM::WaitsForLast(door.record, door.hold, priority, door.Look(), door.nowMs);
 }
 
-bool LaunchWaits(Door const& door, MovementPriority priority, bool renews = false)
+bool LaunchWaits(Door const& door, MovementPriority priority)
 {
-    return BM::LaunchWaits(door.record, door.hold, priority, door.Look(), door.nowMs, BOUND_MS, renews);
+    return BM::LaunchWaits(door.record, door.hold, priority, door.Look(), door.nowMs, BOUND_MS);
 }
 
 void SetsHold()
@@ -606,7 +612,7 @@ void WaitsByHand()
         door.nowMs = at + 10;
         Check(Waits(door, WANDER) && Waits(door, NORMAL) && !Waits(door, COMBAT),
               "a walk keeps an equal and a lower order waiting");
-        Check(LaunchWaits(door, NORMAL) && !LaunchWaits(door, NORMAL, true), "a renewal passes the caller's own walk");
+        Check(LaunchWaits(door, NORMAL), "a launch waits from the walk's start on");
         door.nowMs = at + BOUND_MS - 1;
         Check(LaunchWaits(door, NORMAL), "a launch waits for a walk that moves");
         door.nowMs = at + BOUND_MS;
@@ -633,10 +639,6 @@ void WaitsByHand()
     given.Ask(Walk(9.0f, COMBAT));
     Check(Waits(given, COMBAT), "the next walk keeps others waiting again");
 
-    Door higher;
-    higher.Ask(Walk(30.0f, COMBAT));
-    Check(LaunchWaits(higher, NORMAL, true), "a renewal does not pass a higher order");
-
     Door steps;
     Order step = Walk(30.0f);
     step.leadMs = 100;
@@ -650,7 +652,7 @@ void WaitsByHand()
     Door held;
     held.hold = BM::SetHold(held.hold, 1000, COMBAT, held.nowMs);
     Check(Waits(held, NORMAL) && Waits(held, COMBAT) && !Waits(held, FORCED), "a hold keeps equal and lower orders");
-    Check(LaunchWaits(held, COMBAT, true), "a renewal does not pass a hold");
+    Check(LaunchWaits(held, COMBAT) && !LaunchWaits(held, FORCED), "a launch waits for a hold as well");
 
     for (Word const word : {Word::Follow, Word::Chase})
     {
@@ -776,10 +778,15 @@ void StopsInTheAir()
     Check(!Updates(ground), "a stop on the ground keeps nothing for a later landing");
 }
 
-// A walk of 40 yards in 6 s over a take-off at 10 and a landing at 14
+// A walk of 40 yards at 5 yd/s over a take-off at 10 and a landing at 14
 void WholeWays()
 {
-    constexpr std::uint32_t WAY_MS = 6000;
+    std::array<Place, 6> const way{{{0.0f}, {9.0f}, {9.5f}, {10.0f}, {14.0f}, {40.0f}}};
+    auto const ends = [&way](Door& door, float x)
+    {
+        door.engine.splineEnd = Place{x, 0.0f, 0.0f};
+        door.engine.beyond = BM::YardsBeyond(way, door.engine.splineEnd);
+    };
     for (std::uint32_t const at : {std::uint32_t{1000}, std::uint32_t{0xFFFFF000}})
     {
         Door door;
@@ -787,19 +794,34 @@ void WholeWays()
         Order order = Walk(42.0f);
         order.distance = 1.0f;
         order.leadMs = 100;
-        BM::Launch launch{door.engine.Give(), 0, at, Place{10.0f, 0.0f, 0.0f}};
-        BM::TakeWay(launch, BM::Way{launch.order, Place{40.0f, 0.0f, 0.0f}, WAY_MS});
+        BM::Launch const launch{door.engine.Give(), 0, at, way.back()};
         BM::Note(door.record, order, "test", Answer::Made, BM::Look{}, launch);
         door.engine.walks = true;
-        door.engine.splineEnd = Place{10.0f, 0.0f, 0.0f};
+        door.engine.velocity = 5.0f;
+        ends(door, 10.0f);
         door.engine.leftMs = 50;
-        door.nowMs = at + 1400;
+        door.nowMs = at + 1950;
         Check(Waits(door, NORMAL), "just before a take-off the walk keeps an equal order waiting");
         BM::Hold const hold = BM::HoldForWalk(door.record, door.hold, door.Look(), door.nowMs, 60000);
-        Check(hold.ms == WAY_MS - 1400, "a follow leaves the whole way's rest to who waited");
-        door.nowMs = at + WAY_MS + 500;
-        Check(BM::LeftMs(door.record, door.Look(), door.nowMs) == 50, "a walk that is late has its spline left");
+        Check(hold.ms == 6050, "a follow leaves the whole way's rest to who waited");
+        Check(std::fabs(BM::LeftYards(door.Look()) - 30.25f) < 0.01f, "... and its yards are those before the bot");
+        door.nowMs = at + 1950 + 3000;
+        Check(BM::HoldForWalk(door.record, door.hold, door.Look(), door.nowMs, 60000).ms == hold.ms,
+              "a halt takes nothing off the way's rest");
 
+        // In the air, and turned to its way at the take-off
+        ends(door, 14.0f);
+        door.engine.leftMs = 400;
+        Check(std::fabs(BM::LeftYards(door.Look()) - 28.0f) < 0.01f, "an arc has the way behind its landing left");
+        ends(door, 0.0f);
+        door.engine.leftMs = 0;
+        Check(std::fabs(BM::LeftYards(door.Look()) - 40.0f) < 0.01f, "a turn at the way's start has all of it left");
+        ends(door, 20.0f);
+        door.engine.leftMs = 50;
+        Check(BM::LeftYards(door.Look()) < 0.0f && BM::LeftMs(door.Look()) == 50 && Waits(door, NORMAL),
+              "a spline to no point of the way does not tell the rest, nor ends the walk");
+
+        ends(door, 10.0f);
         Door fails = door;
         fails.engine.place = Place{10.0f, 0.0f, 0.0f};
         fails.engine.EndActive();
@@ -807,31 +829,15 @@ void WholeWays()
               "a walk that ends at its take-off is not done");
 
         door.nowMs = at + 3000;
-        door.engine.splineEnd = Place{40.0f, 0.0f, 0.0f};
+        ends(door, 40.0f);
         door.engine.leftMs = 2500;
-        Check(BM::LeftMs(door.record, door.Look(), door.nowMs) == 2500, "the last piece's time is the way's");
+        Check(BM::LeftMs(door.Look()) == 2500, "the last piece's time is the way's");
         door.engine.leftMs = 50;
         Check(!Waits(door, NORMAL), "just before the way's end an equal order passes");
         door.engine.place = Place{40.0f, 0.0f, 0.0f};
         door.engine.EndActive();
         Check(door.Settle() == End::EndedShort && door.record.wayDone, "a walk that jumped is done at its way's end");
     }
-
-    BM::Launch other{7, 0, 1000, Place{10.0f, 0.0f, 0.0f}};
-    BM::TakeWay(other, BM::Way{6, Place{40.0f, 0.0f, 0.0f}, WAY_MS});
-    Check(other.wayEnd.x == 10.0f && !other.wayMs, "the way of an older order is not this one's");
-    BM::Launch bare{0, 3, 1000, Place{10.0f, 0.0f, 0.0f}};
-    BM::TakeWay(bare, BM::Way{});
-    Check(bare.wayEnd.x == 10.0f, "a bare spline has no way at hand");
-
-    // A walk that searched its own way: only the first spline is known, and it goes on as before
-    Door own;
-    Order order = Walk(40.0f);
-    order.leadMs = 100;
-    own.Ask(order);
-    own.engine.splineEnd = Place{25.0f, 0.0f, 0.0f};
-    own.engine.leftMs = 50;
-    Check(!Waits(own, NORMAL), "a walk whose way is not known goes by its spline");
 }
 
 void FollowsOnce()
@@ -1003,7 +1009,6 @@ void WaitStreams(int streams)
                 Check(Waits(door, asks) == (held || lower || equal), "waits: for a hold and for the last walk alone");
                 Check(LaunchWaits(door, asks) == (held || lower || (equal && now < launched + BOUND_MS)),
                       "waits: a launch waits no longer than the bound for an equal walk");
-                Check(LaunchWaits(door, asks, true) == (held || lower), "waits: a renewal passes its own walk alone");
             }
         }
     }
@@ -1478,8 +1483,6 @@ constexpr char const* MUTANTS[] = {"identity by the spline id alone",
                                    "the layer's move keeps an action waiting",
                                    "a launch waits past the bound",
                                    "the bound is an absolute time",
-                                   "a renewal passes a hold",
-                                   "a renewal passes a higher order",
                                    "a repeat's window ends at an absolute time",
                                    "a repeat without a move",
                                    "a walk that was given up keeps others waiting",
@@ -1498,8 +1501,8 @@ constexpr char const* MUTANTS[] = {"identity by the spline id alone",
                                    "a kept stop waits until no arc flies",
                                    "a kept stop is done in the air",
                                    "a way ends with its first piece",
-                                   "a way's rest never shrinks",
-                                   "an order takes an older one's way"};
+                                   "the first point near a spline's end is its end",
+                                   "a spline that left the way is the whole way"};
 static_assert(std::size(MUTANTS) + 1 == static_cast<std::size_t>(BM::Mutant::Count), "a name for each wrong rule");
 }  // namespace
 

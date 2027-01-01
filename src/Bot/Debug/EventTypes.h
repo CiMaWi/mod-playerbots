@@ -101,6 +101,7 @@ enum class EventType : uint8_t
     QuestReady,
     QuestStall,  // questing WQ38: a quest worked on orders 10 minutes without a credit
     Record,
+    RefusedMove,  // a move the core refused (pathing PF10a): src far|speed|floor, id the spell, amount the entry
     Resurrect,
     ResumeNotStarted,
     Retreat,  // a bot's retreat from creatures took or ended its flight (awareness AW17)
@@ -264,6 +265,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::QuestReady, "QuestReady", ROW_ONLY},
     {EventType::QuestStall, "QuestStall", ROW_ONLY},
     {EventType::Record, "Record", ROW_ONLY},
+    {EventType::RefusedMove, "RefusedMove", ROW_ONLY},
     {EventType::Resurrect, "Resurrect", RECORD_ROW},
     {EventType::ResumeNotStarted, "ResumeNotStarted", ROW_ONLY},
     {EventType::Retreat, "Retreat", ROW_ONLY},

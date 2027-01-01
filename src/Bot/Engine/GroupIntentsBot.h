@@ -51,7 +51,7 @@ struct Seen
     struct Mate
     {
         ObjectGuid enemy;
-        bool human = false;
+        ObjectGuid person;  // the mate if it is a person, whose enemy can be none
         bool burst = false;
     };
     std::array<Mate, MAXRAIDSIZE> mates;
@@ -60,7 +60,6 @@ struct Seen
 
     uint32 MatesOn(ObjectGuid enemy) const;
     bool BurstOn(ObjectGuid enemy) const;
-    bool HumanOn(ObjectGuid enemy) const;  // a person fights it
 };
 
 Seen Read(PlayerbotAI* botAI);

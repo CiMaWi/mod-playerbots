@@ -112,7 +112,13 @@ enum class Mutant : std::uint8_t
     KeptAtAPlayer,
     WaitsBesideStruck,
     WayNotJudged,
-    QuestionNotJudged
+    QuestionNotJudged,
+    OpenRouteGivenUp,
+    OpenThroughShut,
+    OpenNoClock,
+    OpenThoughStruck,
+    OpenNotWatched,
+    OpenRouteNotJudged
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -121,7 +127,7 @@ inline std::uint8_t outside = 0;
 
 enum class Answer : std::uint8_t
 {
-    Nothing,  // no creature is near the route: the bot walks it
+    Nothing,  // no creature is near the route, or none shuts it and no way was found: the bot walks it
     Round,
     Fight,
     Wait,
@@ -233,7 +239,8 @@ struct WalkState
     float pastMark = WayRoundRules::NO_WAY;   // the yards when its clock began
     std::uint32_t pastMs = 0;
 
-    // The fight on the route without a way (AX.16) has no cost: its clock measures the yards of the route left
+    // The route itself, walked where the search has no way: to a fight (AX.16) or open (awareness-8 BA8). It has no
+    // cost: its clock measures the yards of the route left
     float routeMark = WayRoundRules::NO_WAY;  // the yards when its clock began
     std::uint32_t routeMs = 0;
 
@@ -505,8 +512,9 @@ inline bool MayMeet(WayRoundRules::Input const& in, WayRoundRules::Circle const&
 }
 
 // Bit i: the judgement on circle i is read by the coming step, or may be by a later one while the marks hold, `leftMs`
-// from now: on the route, where a pull is asked about, on the way that is walked, or all of them for a question whose
-// time comes. The question a look brings forward has the rest judged first (Asks::JudgeAll)
+// from now: on the route, where a pull is asked about, and on all of it where the bot walks it open, on the way that is
+// walked, or all of them for a question whose time comes. The question a look brings forward has the rest judged first
+// (Asks::JudgeAll)
 inline std::uint32_t Reads(WalkState const& state, WalkIn const& in, std::uint32_t leftMs)
 {
     if (!state.begun || !SameWalk(state, in.way.goal, in.unit))
@@ -527,6 +535,11 @@ inline std::uint32_t Reads(WalkState const& state, WalkIn const& in, std::uint32
     WayRoundRules::Way const& way = state.found.way;
     std::size_t const ahead = walks ? std::max<std::size_t>({state.ahead, NextOn(way, in.way.bot), 1}) : 0;
     std::span const route(in.way.route, in.way.routeCount);
+    bool open = state.on && state.answer == Answer::Nothing;
+#ifdef WALK_CHOICE_RULES_MUTANTS
+    open = open && !Is(Mutant::OpenRouteNotJudged);
+#endif
+    float const routeYards = open ? WayRoundRules::NO_WAY : in.way.numbers.sightYards + slack;
     std::uint32_t reads = 0;
     for (std::size_t c = 0; c < in.way.circleCount; ++c)
     {
@@ -535,8 +548,8 @@ inline std::uint32_t Reads(WalkState const& state, WalkIn const& in, std::uint32
         bool const enters = walks && circle.id != passes && WayRoundRules::InSight(in.way, circle) &&
                             WayRoundRules::EdgeAt(circle, in.way.bot, 0.0f) >= 0.0f;
         if ((fights && circle.id == fights) ||
-            (!route.empty() && MayMeet(in.way, circle, route[0], route, 1, in.way.numbers.sightYards + slack,
-                                       WayRoundRules::MEET_YARDS + slack)) ||
+            (!route.empty() &&
+             MayMeet(in.way, circle, route[0], route, 1, routeYards, WayRoundRules::MEET_YARDS + slack)) ||
             (enters && MayMeet(in.way, circle, in.way.bot, std::span(way.points).first(way.count), ahead,
                                passes ? PAST_YARDS : WayRoundRules::NO_WAY, BESIDE_YARDS)))
             reads |= 1u << c;
@@ -709,6 +722,9 @@ private:
     // It fights on the route itself, where the search has no way
     bool FightsWithoutWay() const { return _s.answer == Answer::Fight && !Found(_s.found); }
 
+    // The search has no way, and nothing shuts the route: the source stays on and asks on
+    bool WalksOpenRoute() const { return _s.on && _s.answer == Answer::Nothing; }
+
     void Clocks()
     {
         if (_s.begun && !SameWalk(_s, _in.goal, _given.unit))
@@ -739,7 +755,7 @@ private:
             _s.pastMs += passed;
             _s.pastLeast = std::min(_s.pastLeast, RouteLeft());
         }
-        else if (FightsWithoutWay())
+        else if (FightsWithoutWay() || WalksOpenRoute())
             _s.routeMs += passed;
         else
         {
@@ -895,7 +911,11 @@ private:
         if (Is(Mutant::AskedByTheClockOnly))
             return;
 #endif
-        if (SeenNow() || (Walks() && Closed()))
+        bool closed = WalksOpenRoute() ? !RouteClear() : Walks() && Closed();
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        closed = closed && !(Is(Mutant::OpenNotWatched) && WalksOpenRoute());
+#endif
+        if (SeenNow() || closed)
             _s.askMs = 0;
     }
 
@@ -1032,7 +1052,7 @@ private:
             _s.tried = _s.answer;
         if (_s.answer == Answer::RunPast && !_s.pastMs)
             _s.pastMark = std::min(_s.pastMark, left);
-        if (FightsWithoutWay() && !_s.routeMs)
+        if ((FightsWithoutWay() || WalksOpenRoute()) && !_s.routeMs)
             _s.routeMark = std::min(_s.routeMark, left);
         GoStraight(strikes);
     }
@@ -1209,8 +1229,8 @@ private:
                 _s.struck |= Bit(Answer::RunPast);
     }
 
-    // A fight on the route without a way is struck when it got no 10 yd on in 20 s; returns the strike. It falls with
-    // the ways' (Progress)
+    // The route walked without a way, to a fight or open, is struck when it got no 10 yd on in 20 s; returns the
+    // strike. It falls with the ways' (Progress), the open route's also once the bot is 10 yd on
     std::uint8_t RouteGoes(float left)
     {
         bool const goesOn = left <= _s.routeMark - PROGRESS_YARDS;
@@ -1222,7 +1242,16 @@ private:
         if (Is(Mutant::RouteNoClock))
             return 0;
 #endif
-        return goesOn ? std::uint8_t{0} : Bit(Answer::Fight);
+        if (goesOn)
+        {
+            _s.struck &= static_cast<std::uint8_t>(~Bit(Answer::Nothing));
+            return 0;
+        }
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        if (Is(Mutant::OpenNoClock) && WalksOpenRoute())
+            return 0;
+#endif
+        return Bit(WalksOpenRoute() ? Answer::Nothing : Answer::Fight);
     }
 
     // This wait has no bound: no clock runs in it (AV.32)
@@ -1439,6 +1468,8 @@ private:
             return Take(Answer::RunPast, Why::Passes, past);
         if (_given.unit && !found)
             return WaitForUnit();
+        if (!found && RouteOpen())
+            return Take(Answer::Nothing, Why::Clear, 0);
         Why why = mover && !beside ? Why::WaitedAll : found ? Why::Struck : Why::StaysPut;
         if (why == Why::StaysPut && !_s.found.shuts && !GroundAhead())
             why = Why::Ground;
@@ -1629,6 +1660,32 @@ private:
     {
         WayRoundRules::Way const way = RouteWay();
         return GroundTo(way.points[NextOn(way, _in.bot)]);
+    }
+
+    // No circle the bot knows shuts the route or waits on it for a fight, the ground leads on, and nothing was tried
+    // here in vain. One it never saw or only noted shuts nothing: it walks on until it sees the place (awareness-8
+    // BA.2)
+    bool RouteOpen() const
+    {
+        std::uint8_t struck = _s.struck & (Bit(Answer::Nothing) | Bit(Answer::Round) | Bit(Answer::Fight));
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        if (Is(Mutant::OpenRouteGivenUp))
+            return false;
+        if (Is(Mutant::OpenThroughShut))
+            return GroundAhead();
+        if (Is(Mutant::OpenThoughStruck))
+            struck = 0;
+#endif
+        if (struck || _s.found.shuts)
+            return false;
+        return RouteClear() && GroundAhead();
+    }
+
+    // No circle of a creature the bot knows lies on the route, shut or to fight
+    bool RouteClear() const
+    {
+        Entered const entered = EnteredBy(_in, RouteWay(), 1, 0);
+        return !entered.shut && !entered.fight;
     }
 
     // As the search asks its way: no farther than GROUND_AHEAD_YARDS

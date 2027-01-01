@@ -464,6 +464,45 @@ void Examples()
     Check(locks.LeftOfAll(0, start + 3 * MS) == 0, "no school, no lock");
 }
 
+// A kick seen used takes its kicker out for the window, whichever tool rows are interrupts too
+void Kicks()
+{
+    constexpr std::uint32_t WINDOW_MS = 8 * MS;
+    std::uint32_t const start = 1000 * MS;
+    std::size_t kicks = 0;
+    for (std::size_t tool = 0; tool < TOOLS.size(); ++tool)
+    {
+        ToolRow const& row = TOOLS[tool];
+        kicks += IsKick(row.spell);
+        Check(!IsKick(row.spell) || ((row.kinds & Interrupt) && !(row.kinds & (Stun | Closer))),
+              "kick " + std::to_string(row.spell) + ": an interrupt that neither stuns nor charges");
+        Record record;
+        NoteTool(record, static_cast<std::uint8_t>(tool), start);
+        Check(KickedWithin(&record, start + 100, WINDOW_MS) == IsKick(row.spell),
+              "tool " + std::to_string(row.spell) + ": counts as a kick seen used or not");
+    }
+    Check(kicks == 9, "kicks: all nine are tools of the table");
+
+    Memory memory;
+    Record& rogue = Touch(memory, Enemy{30, Rogue, Orc, 80}, start);
+    Touch(memory, Enemy{31, Rogue, Orc, 80}, start);
+    NoteTool(rogue, ToolOf(1766), start);
+    auto const kicked = [&](std::uint64_t guid, std::uint32_t nowMs)
+    { return KickedWithin(Find(memory, guid, nowMs), nowMs, WINDOW_MS); };
+    Check(kicked(30, start + WINDOW_MS) && !kicked(30, start + WINDOW_MS + 1), "kicks: out of mind after the window");
+    Check(!kicked(31, start + 100) && !kicked(32, start + 100), "kicks: another enemy's kick is not this one's");
+    NoteTool(rogue, ToolOf(14185), start + MS);
+    Check(kicked(30, start + 2 * MS), "kicks: Preparation gives Kick back by a glyph alone");
+    auto const isKick = [](Use const& use) { return use.tool == ToolOf(1766); };
+    Use& kick = *std::find_if(rogue.uses.begin(), rogue.uses.end(), isKick);
+    kick.state = UseState::Vague;
+    Check(kicked(30, start + 2 * MS), "kicks: one whose clock is vague was still seen");
+    kick.state = UseState::Forgotten;
+    Check(!kicked(30, start + 2 * MS), "kicks: a forgotten one counts no more");
+    NoteTool(rogue, ToolOf(1766), 0xFFFFFFFF - MS);
+    Check(KickedWithin(&rogue, MS, WINDOW_MS), "kicks: the clock's wrap changes nothing");
+}
+
 void Styles()
 {
     Record record;
@@ -556,6 +595,7 @@ int main(int argc, char** argv)
     Histories();
     SamePicture();
     Examples();
+    Kicks();
     Styles();
     Shields();
     std::cout << "enemy-picture: " << passed << " passed, " << failed << " failed\n";

@@ -7,16 +7,19 @@
 #ifndef _PLAYERBOT_MATCHTRACERULES_H
 #define _PLAYERBOT_MATCHTRACERULES_H
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <string_view>
 
 #include "GroupClaims.h"
 
-// The match trace's rows for occasions, claims and stopped casts (PvP test bench VT18c), free of core objects so
-// tests/match-trace-selftest.cpp proves them offline: their JSON, their size bounds, and who stopped a cast.
+// The match trace's rows for places, casts, occasions, claims and stopped casts (PvP test bench VT18c, pvp repairs
+// VX12a), free of core objects so tests/match-trace-selftest.cpp proves them offline: their JSON, their size bounds,
+// the trace's caps and who stopped a cast.
 namespace MatchTraceRules
 {
 // The longest occasion name the size bound allows (MatchTrace.cpp asserts it for all of them)
@@ -26,6 +29,99 @@ constexpr std::size_t OCCASION_BYTES = 56 + MAX_OCCASION_NAME;
 constexpr std::size_t CLAIM_BYTES = 96;
 constexpr std::size_t INTERRUPT_BYTES = 88;
 constexpr std::size_t TEAM_BYTES = 120;
+
+constexpr std::size_t PLACE_BYTES = 144;
+constexpr std::size_t CAST_BYTES = 96;
+
+// A match asked for by trace=1 is sampled finely, one that the every-Nth rule picks is not
+constexpr std::uint32_t PlaceIntervalMs(bool forced) { return forced ? 100 : 1000; }
+
+// Places have a bound of their own, so a long match keeps them and its events: ten players every 100 ms for 30 minutes
+constexpr std::uint32_t MAX_PLACES = 10 * 10 * 30 * 60;
+// Rows only deaths may use once the others have reached the caps
+constexpr std::uint32_t MAX_DEATH_RESERVE = 16;
+
+enum class RowClass : std::uint8_t
+{
+    Event,
+    Place,
+    Death
+};
+
+// Which rows a trace still takes. The caps of events and bytes count everything but places; places have their own.
+// Once any bound has cut the trace only deaths are kept.
+class Budget
+{
+public:
+    Budget(std::uint32_t maxEvents, std::size_t maxBytes, std::uint32_t maxPlaces, std::size_t baseBytes,
+           std::size_t deathBytes)
+        : _maxEvents(maxEvents),
+          _maxBytes(maxBytes),
+          _maxPlaces(maxPlaces),
+          _reserve(std::min(MAX_DEATH_RESERVE, maxEvents / 4)),
+          _reserveBytes(_reserve * deathBytes),
+          _bytes(baseBytes)
+    {
+    }
+
+    bool Take(RowClass type, std::size_t bytes)
+    {
+        bool const death = type == RowClass::Death;
+        char const* reason = nullptr;
+        if (_reason && !death)
+            reason = _reason;
+        else if (type == RowClass::Place)
+            reason = _places >= _maxPlaces ? "places" : nullptr;
+        else if (_events >= (death ? _maxEvents : _maxEvents - _reserve))
+            reason = "events";
+        else if (_bytes + bytes > (death ? _maxBytes : _maxBytes - _reserveBytes))
+            reason = "bytes";
+
+        if (reason)
+        {
+            ++_dropped;
+            if (!_reason)
+                _reason = reason;
+
+            return false;
+        }
+
+        if (type == RowClass::Place)
+        {
+            ++_places;
+            _placeBytes += bytes;
+        }
+        else
+        {
+            ++_events;
+            _bytes += bytes;
+        }
+
+        return true;
+    }
+
+    bool Cut() const { return _reason != nullptr; }
+    char const* Reason() const { return _reason ? _reason : ""; }
+    std::uint32_t Dropped() const { return _dropped; }
+    std::uint32_t Events() const { return _events; }
+    std::uint32_t Places() const { return _places; }
+    // The estimated bytes of the line without its places, and of the places
+    std::size_t Bytes() const { return _bytes; }
+    std::size_t PlaceBytes() const { return _placeBytes; }
+
+private:
+    std::uint32_t _maxEvents;
+    std::size_t _maxBytes;
+    std::uint32_t _maxPlaces;
+    std::uint32_t _reserve;
+    std::size_t _reserveBytes;
+    std::size_t _bytes;
+    std::size_t _placeBytes = 0;
+    std::uint32_t _events = 0;
+    std::uint32_t _places = 0;
+    std::uint32_t _dropped = 0;
+    char const* _reason = nullptr;
+};
 
 // What a claim row says: the claims of presses (GroupClaims::Kind without None), then the goals (GroupClaims::Intent)
 constexpr std::array<char const*, 8> CLAIM_NAMES = {"interrupt", "control", "dispel",  "taunt",
@@ -48,6 +144,38 @@ inline std::string RowStart(std::uint32_t ms, std::string_view kind, std::uint64
 inline std::string OccasionJson(std::uint32_t ms, std::uint64_t unit, std::string_view name)
 {
     return RowStart(ms, "occasion", unit) + ",\"kind\":\"" + std::string(name) + "\"}";
+}
+
+// What one player is doing at one moment
+struct Place
+{
+    float x;
+    float y;
+    float z;
+    float o;
+    std::uint8_t health;   // %
+    std::uint8_t mana;     // %, 0 without a mana bar
+    std::uint64_t target;  // a player's guid counter, 0 for another unit or none
+    std::uint32_t moveFlags;
+    bool moving;
+};
+
+inline std::string PlaceJson(std::uint32_t ms, std::uint64_t unit, Place const& place)
+{
+    char coords[128];
+    std::snprintf(coords, sizeof(coords), ",\"x\":%.2f,\"y\":%.2f,\"z\":%.2f,\"o\":%.3f", place.x, place.y, place.z,
+                  place.o);
+    return RowStart(ms, "pos", unit) + coords + ",\"hp\":" + std::to_string(place.health) +
+           ",\"mp\":" + std::to_string(place.mana) + ",\"tg\":" + std::to_string(place.target) +
+           ",\"mov\":" + (place.moving ? "1" : "0") + ",\"mf\":" + std::to_string(place.moveFlags) + "}";
+}
+
+// A cast's start (with its cast time in ms) or finish
+inline std::string CastJson(std::uint32_t ms, std::uint64_t unit, bool start, std::uint32_t spell, std::uint64_t target,
+                            std::uint32_t castMs)
+{
+    return RowStart(ms, start ? "cast_start" : "cast_finish", unit) + ",\"spell\":" + std::to_string(spell) +
+           ",\"tgt\":" + std::to_string(target) + (start ? ",\"ct\":" + std::to_string(castMs) : "") + "}";
 }
 
 // tgt: a player's guid counter, 0 for another unit or none; spell: the press's, left out for a goal

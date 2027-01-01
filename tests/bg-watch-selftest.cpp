@@ -72,6 +72,10 @@ void TestWave()
     Check(!ReleasesNow(1s, 900ms), "a wave it cannot reach any more: the usual wait");
     Check(ReleasesNow(6s, 20s), "the usual wait is over");
     Check(!ReleasesNow(5s, std::nullopt) && ReleasesNow(6s, std::nullopt), "without a clock the usual wait");
+    Check(!AsksGraveyardAgain(true, false, 615.0f), "a ghost with a guide in reach stays");
+    Check(!AsksGraveyardAgain(false, true, 615.0f), "a teleport runs already");
+    Check(!AsksGraveyardAgain(false, false, AT_GRAVEYARD_YARDS), "it stands at its own graveyard");
+    Check(AsksGraveyardAgain(false, false, 615.0f), "no guide and far off: it asks again");
 }
 }  // namespace
 

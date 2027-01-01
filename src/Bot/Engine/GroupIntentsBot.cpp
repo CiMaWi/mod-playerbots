@@ -45,8 +45,8 @@ Unit* GroupIntents::EnemyPlayerOf(Player* reader, Player* player)
 
     auto const fights = [reader, player](Unit* unit)
     {
-        return unit && unit->IsPlayer() && ReachRule::InReach(reader, unit) && unit->IsAlive() && !player->IsInSameRaidWith(unit->ToPlayer()) &&
-               player->IsValidAttackTarget(unit);
+        return unit && unit->IsPlayer() && ReachRule::InReach(reader, unit) && unit->IsAlive() &&
+               !player->IsInSameRaidWith(unit->ToPlayer()) && player->IsValidAttackTarget(unit);
     };
     if (Unit* const selected = player->GetSelectedUnit(); fights(selected))
         return selected;
@@ -141,12 +141,6 @@ bool GroupIntents::Seen::BurstOn(ObjectGuid enemy) const
                        [enemy](Mate const& mate) { return mate.burst && mate.enemy == enemy; });
 }
 
-bool GroupIntents::Seen::HumanOn(ObjectGuid enemy) const
-{
-    return std::any_of(mates.begin(), mates.begin() + count,
-                       [enemy](Mate const& mate) { return mate.human && mate.enemy == enemy; });
-}
-
 GroupIntents::Seen GroupIntents::Read(PlayerbotAI* botAI)
 {
     using GroupClaims::Intent;
@@ -167,8 +161,8 @@ GroupIntents::Seen GroupIntents::Read(PlayerbotAI* botAI)
             continue;
         if (human)
         {
-            if (Unit* const enemy = EnemyPlayerOf(bot, member))
-                seen.mates[seen.count++] = {enemy->GetGUID(), true, false};
+            Unit* const enemy = EnemyPlayerOf(bot, member);
+            seen.mates[seen.count++] = {enemy ? enemy->GetGUID() : ObjectGuid::Empty, member->GetGUID(), false};
             continue;
         }
 
@@ -182,7 +176,7 @@ GroupIntents::Seen GroupIntents::Read(PlayerbotAI* botAI)
             continue;
         GroupClaims::Goal const* const burst = store.IntentOf(Intent::Burst, nowMs);
         seen.mates[seen.count++] = {
-            ObjectGuid(target->unit), false,
+            ObjectGuid(target->unit), ObjectGuid::Empty,
             burst && burst->unit == target->unit &&
                 !GroupClaims::MissesGoal(reader, mate, Intent::Burst, *burst, missPercent, exempt)};
     }

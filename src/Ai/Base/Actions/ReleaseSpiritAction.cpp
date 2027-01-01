@@ -226,19 +226,27 @@ bool AutoReleaseSpiritAction::HandleBattlegroundSpiritHealer()
     Battlefield* const war =
         bot->InBattleground() ? nullptr : sBattlefieldMgr->GetBattlefieldToZoneId(bot->GetZoneId());
     GraveyardStruct const* const own = war ? war->GetClosestGraveyard(bot) : nullptr;
-    constexpr float atGraveyard = 60.0f;
 
     for (auto const& guid : npcs)
     {
         Unit* unit = botAI->GetUnit(guid);
         if (unit && unit->IsFriendlyTo(bot) && unit->IsSpiritGuide() &&
-            (!own || unit->GetDistance2d(own->x, own->y) < atGraveyard) &&
+            (!own || unit->GetDistance2d(own->x, own->y) < BgSide::AT_GRAVEYARD_YARDS) &&
             (!spiritHealer || bot->GetDistance(unit) < bot->GetDistance(spiritHealer)))
             spiritHealer = unit;  // nearest: the list is not sorted
     }
 
     if (!spiritHealer)
-        return false;
+    {
+        Battleground* const bg = bot->GetBattleground();
+        GraveyardStruct const* const yard = war ? own : bg ? bg->GetClosestGraveyard(bot) : nullptr;
+        if (!yard || !BgSide::AsksGraveyardAgain(false, bot->IsBeingTeleported(), bot->GetDistance2d(yard->x, yard->y)))
+            return false;
+
+        bot->RepopAtGraveyard();
+        RESET_AI_VALUE(WorldPosition, "current position");
+        return true;
+    }
 
     if (bot->GetDistance(spiritHealer) >= INTERACTION_DISTANCE)
     {

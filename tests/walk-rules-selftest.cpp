@@ -14,6 +14,7 @@
 #define WALK_RULES_MUTANTS
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -168,32 +169,42 @@ void GetsOn(std::uint32_t seed)
     }
 }
 
+// What else a walk meets: a halt that keeps its order, and water that it leaves
+struct Course
+{
+    std::uint32_t haltFromMs = 0;
+    std::uint32_t haltMs = 0;
+    float water = 0.0f;  // it swims up to here
+};
+
 // A loot walk of 90 yards at 7 yd/s, with a take-off at 30, a landing at 34 and 5 yards from its end to the goal. Its
-// owner reads it as WalkWatch does. `rose`: the yards left were more than at the look before
+// owner reads it as WalkWatch does
 struct JumpedWalk
 {
     Result result = Result::UnderWay;
     float first = 0.0f;
     float last = 0.0f;
-    bool rose = false;
+    bool rose = false;  // the yards left were more than at the look before
+    bool off = false;   // ... or not those that the bot had before it
 };
 
-JumpedWalk WalkOverJump(std::uint32_t start)
+JumpedWalk WalkOverJump(std::uint32_t start, Course const& course = {})
 {
     namespace BM = BotMotionRules;
-    constexpr float SPEED = 7.0f;
+    constexpr float RUN = 7.0f;
+    constexpr float SWIM = 4.7f;
     constexpr float TAKE_OFF = 30.0f;
     constexpr float LANDING = 34.0f;
     constexpr float WAY = 90.0f;
     constexpr float BEYOND = 5.0f;
     constexpr std::uint32_t STEP_MS = 100;
-    auto const msOf = [](float yards) { return static_cast<std::uint32_t>(yards / SPEED * 1000.0f); };
+    auto const msOf = [](float yards, float speed) { return static_cast<std::uint32_t>(yards / speed * 1000.0f); };
 
     BM::Order order;
     order.owner = BM::Owner::Action;
     order.place = {WAY + BEYOND, 0.0f, 0.0f};
-    BM::Launch launch{7, 0, start, {TAKE_OFF, 0.0f, 0.0f}};
-    BM::TakeWay(launch, {7, {WAY, 0.0f, 0.0f}, msOf(WAY)});
+    std::array<BM::Place, 4> const way{{{0.0f}, {TAKE_OFF}, {LANDING}, {WAY}}};
+    BM::Launch const launch{7, 0, start, way.back()};
     BM::MoveRecord record;
     BM::Note(record, order, "move to loot", BM::Answer::Made, BM::Look{}, launch);
 
@@ -203,27 +214,32 @@ JumpedWalk WalkOverJump(std::uint32_t start)
     seen.ordered = WAY + BEYOND;
     WR::WalkRecord walk = WR::Begin(seen.goal, Kind::Loot, start);
     JumpedWalk run;
-    for (std::uint32_t ms = 0; ms < msOf(WAY) && run.result == Result::UnderWay; ms += STEP_MS)
+    float at = 0.0f;
+    for (std::uint32_t ms = 0; at < WAY && run.result == Result::UnderWay; ms += STEP_MS)
     {
-        float const at = ms / 1000.0f * SPEED;
+        bool const halted = ms - course.haltFromMs < course.haltMs;
+        float const speed = at < course.water ? SWIM : RUN;
         float const pieceEnd = at < TAKE_OFF ? TAKE_OFF : at < LANDING ? LANDING : WAY;
         BM::Look look;
         look.arc = at >= TAKE_OFF && at < LANDING;
         look.slot = 7;
         look.controlled = look.arc ? 8 : 0;
         look.running = look.arc ? 8 : 7;
-        look.splineRuns = true;
-        look.walks = true;
-        look.leftMs = msOf(pieceEnd - at);
+        look.splineRuns = !halted;
+        look.walks = !halted;
+        look.leftMs = halted ? 0 : msOf(pieceEnd - at, speed);
         look.splineEnd = {pieceEnd, 0.0f, 0.0f};
+        look.velocity = speed;
+        look.beyond = halted ? 0.0f : BM::YardsBeyond(way, look.splineEnd);
         look.place = {at, 0.0f, 0.0f};
         BM::Settle(record, look);
         BM::Moves now;
         now.runs = BM::Runs(record, look);
-        now.leftMs = BM::LeftMs(record, look, start + ms);
+        now.yards = BM::LeftYards(look);
         Check(now.runs, "the order runs on over its jump");
 
-        seen.left = WR::YardsLeft(now, SPEED, BEYOND);
+        if (!halted)
+            seen.left = WR::YardsLeft(now, BEYOND);
         seen.end = record.end;
         seen.moved = at;
         seen.jumping = look.arc;
@@ -231,8 +247,11 @@ JumpedWalk WalkOverJump(std::uint32_t start)
             run.first = seen.left;
         else if (seen.left > run.last + 0.1f)
             run.rose = true;
+        run.off = run.off || (!halted && std::fabs(seen.left - (WAY + BEYOND - at)) > 0.1f);
         run.last = seen.left;
         run.result = WR::Look(walk, seen, start + ms);
+        if (!halted)
+            at += STEP_MS / 1000.0f * speed;
     }
     return run;
 }
@@ -245,10 +264,17 @@ void WaysWithJump()
         Check(std::fabs(good.first - 95.0f) < 0.1f, "a way with a jump counts whole, and the rest beyond it");
         Check(!good.rose && good.last < 6.0f, "its yards only fall, over the landing too");
         Check(good.result == Result::UnderWay, "a walk that jumped is not stalled");
+        Check(!good.off, "... and are at each look those that the bot has before it");
+        JumpedWalk const halted = WalkOverJump(start, {.haltFromMs = 2000, .haltMs = 3000});
+        Check(!halted.off && !halted.rose && halted.result == Result::UnderWay, "a halt takes no yards off the way");
+        JumpedWalk const swum = WalkOverJump(start, {.water = 20.0f});
+        Check(!swum.off && !swum.rose && swum.result == Result::UnderWay,
+              "out of the water the way is as long as in it");
         BotMotionRules::mutant = BotMotionRules::Mutant::FirstPieceIsWay;
         JumpedWalk const bad = WalkOverJump(start);
         BotMotionRules::mutant = BotMotionRules::Mutant::None;
-        Check(bad.rose && bad.result == Result::Stalled, "... as it is where only the present piece is read");
+        Check(bad.rose && bad.result == Result::Stalled,
+              "a walk of which only the present piece is read is stalled at its landing");
     }
 }
 

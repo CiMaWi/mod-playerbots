@@ -38,10 +38,11 @@ constexpr float PERIOD_FACTOR = 2.0f;
 constexpr std::uint32_t MIN_PERIOD_MS = 30 * 1000;  // the period assumed before a scan read it is at least this
 // Stored crossings (WT70c, WT.53): plain tuning values (WT.40)
 constexpr float DOCK_REACH_YARDS = 1.0f;  // the bot stands on a row's dock point within this
-// PA170 (design case 3): a follower poses at its bot master's boarding stop from this near (straight yards from the
-// stop's first boarding row's dock point; further away it follows or travels), and the bot leader counts a follower
-// at the dock within FOLLOWER_DOCK_YARDS of one of the stop's boarding rows' dock points
+// PA170 (design case 3): a follower poses at its bot master's boarding stop from this near (ground yards from the
+// stop's first boarding row's dock point, and on that point's level; further away it follows or travels), and the
+// bot leader counts a follower at the dock within FOLLOWER_DOCK_YARDS of one of the stop's boarding rows' dock points
 constexpr float FOLLOWER_NEAR_YARDS = 100.0f;
+constexpr float FOLLOWER_LEVEL_YARDS = 10.0f;  // a lift's docks differ in height alone: this much is the same level
 constexpr float FOLLOWER_DOCK_YARDS = 4.0f;
 // A player master's reach of a stop (PA170 design §5): within this of one of its dock points it is read as boarding
 // there (step 1), or, off its vessel at another stop, as having stepped off there (step 2)
@@ -530,13 +531,17 @@ inline bool CrossOpen(Trip const& trip) { return trip.crossing.begunMs || trip.c
 // or the other way (Leave). What the glue read this tick: the record of the stop the vessel stands at (StopStoodAt;
 // null under way or at a place without a record) and its index, the vessel's progress in its period, the bot's world
 // point and, aboard, its offset, and the passenger check's verdict on the issued crossing
-// A point near a stop (PA170): on its map, within FOLLOWER_NEAR_YARDS of its first boarding row's dock point
+// A point near a stop (PA170): on its map, within FOLLOWER_NEAR_YARDS of its first boarding row's dock point over
+// the ground and within FOLLOWER_LEVEL_YARDS of its height
 inline bool NearStop(TravelCrossing::Stop const& stop, TravelRoute::Point const& at)
 {
     if (!stop.boardCount || at.mapId != stop.mapId)
         return false;
     TravelCrossing::Spot const& dock = stop.board[0].dock;
-    return TravelRoute::Distance(at, TravelRoute::Point{stop.mapId, dock.x, dock.y, dock.z}) <= FOLLOWER_NEAR_YARDS;
+    float const dx = at.x - dock.x;
+    float const dy = at.y - dock.y;
+    return dx * dx + dy * dy <= FOLLOWER_NEAR_YARDS * FOLLOWER_NEAR_YARDS &&
+           std::fabs(at.z - dock.z) <= FOLLOWER_LEVEL_YARDS;
 }
 
 // A point within `yards` of one of a stop's dock points of one direction's rows (PA170)

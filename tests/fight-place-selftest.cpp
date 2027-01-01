@@ -15,9 +15,10 @@
 // while it gains (one after another unit, one that casts, a row that needs distance, a step of I-FP10) for a ranged bot
 // or a healer whose row is allowed (AU60a), I-FP10 a step from an enemy that cannot keep up begins, goes and ends as
 // awareness-4 INTERFACE.md §8 says: its next cast ends before the enemy is back (AU60c), I-FP9 a cast refused for a
-// step between two casts (the default keep-out, the shift, the Back row) leaves no hold, for at most STEP_FIRST_MS from
-// the first refused after the bot's last cast, and every other refusal holds as FP5 says (AU12b, awareness-4
-// INTERFACE.md §1, its invariant 13). I-FP11 a path does not switch the harmful areas off: a bot in one leaves it, a
+// step between two casts (the default keep-out, the shift, the Back row, a stance) or out of a danger (awareness-8 BA6)
+// leaves no hold, for at most STEP_FIRST_MS from the first refused after the bot's last cast, and every other refusal
+// holds as FP5 says (AU12b, awareness-4 INTERFACE.md §1, its invariant 13); while such a step runs a class action does
+// not stop the bot. I-FP11 a path does not switch the harmful areas off: a bot in one leaves it, a
 // path that comes into one waits at its edge, and after EDGE_WAIT_MS the bot crosses once (VP2). Invariant 0 is a
 // case's own expectation. Then generated fights (part b): seeded fights of every role, played forward in 0.2 s steps
 // with the target moving and turning, casts, harmful areas, free creatures, creatures fighting the group, foreign moves
@@ -2192,9 +2193,9 @@ void StepFirst()
     using SR::Move;
     auto const between = [](std::uint8_t rank)
     {
-        return rank == RankValue(Rank::DefaultKeepOut) || rank == RankValue(Rank::FightShift) ||
-               rank == RankValue(Rank::FightBack) || rank == RankValue(Rank::StandHide) ||
-               rank == RankValue(Rank::StandNear);
+        return rank == RankValue(Rank::FightDanger) || rank == RankValue(Rank::DefaultKeepOut) ||
+               rank == RankValue(Rank::FightShift) || rank == RankValue(Rank::FightBack) ||
+               rank == RankValue(Rank::StandHide) || rank == RankValue(Rank::StandNear);
     };
     for (std::uint8_t rank = 0; rank < RankValue(Rank::Count); ++rank)
         for (Move const move : {Move::Go, Move::Stand})
@@ -2203,9 +2204,15 @@ void StepFirst()
                 FP::CastWait wait;
                 bool const first = FP::StepGoesFirst(wait, move, broken, rank, 1000);
                 Check(9, first == (move == Move::Go && broken && between(rank)),
-                      "only a step for the default keep-out, the shift, the Back row or a stance goes before a cast");
+                      "only a step out of a danger, for the default keep-out, the shift, the Back row or a stance goes "
+                      "before a cast");
                 Check(9, wait.waits == first, "... and only its refusal starts the casts' clock");
             }
+    // awareness-8 BA6: a class action asks to stop the bot (AttackAction::Attack) while it steps out of a danger
+    std::uint8_t const danger = RankValue(Rank::FightDanger);
+    Check(9, FP::StepsBetweenCasts(Move::Go, true, danger), "a class action stops the bot on its way out of a danger");
+    Check(9, !FP::StepsBetweenCasts(Move::Stand, false, 0), "... or cannot once it is out");
+    Check(9, !FP::StepsBetweenCasts(Move::Stand, true, danger), "... or cannot while the layer finds no way out");
     std::uint8_t const shift = RankValue(Rank::FightShift);
     FP::CastWait wait;
     Check(9, FP::StepGoesFirst(wait, Move::Go, true, shift, 1000), "the first cast refused waits");
@@ -2540,7 +2547,8 @@ void KiteExamples()
         int const row = Find(s, Rank::FightBack, SR::Kind::FartherThan);
         Check(10, std::fabs((row >= 0 ? s.entries[row].range : 0.0f) - yards) < 0.01f, "a held enemy in a hard fight");
     }
-    // ... once: a bot that came nearer again by itself, as to its place near cover, does not start over while he is held
+    // ... once: a bot that came nearer again by itself, as to its place near cover, does not start over while he is
+    // held
     for (bool const moved : {false, true})
     {
         Fight held = Base(FP::Role::Ranged, 30.0f, 8.0f, 0.0f);
@@ -3261,7 +3269,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 66> MUTANTS{{
+constexpr std::array<MutantRow, 67> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -3287,6 +3295,7 @@ constexpr std::array<MutantRow, 66> MUTANTS{{
     {FP::Mutant::RefusalAlwaysHolds, "holds the bot after every refused cast", 9},
     {FP::Mutant::StepFirstForever, "lets a step keep the casts back without end", 9},
     {FP::Mutant::StepFirstAnyRow, "lets a step for any row go before a cast", 9},
+    {FP::Mutant::DangerStepStops, "lets a class action stop a step out of a danger", 9},
     {FP::Mutant::StepEndRestarts, "restarts the casts' clock at a step's end", 9},
     {FP::Mutant::BackTrustsRoot, "counts on a root to hold through the cast", 10},
     {FP::Mutant::BackWalksAlone, "reckons a step as if the enemy did not follow", 10},

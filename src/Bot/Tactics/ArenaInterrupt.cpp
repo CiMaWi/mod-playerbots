@@ -29,7 +29,7 @@ bool SeenHealing(PlayerbotAI* botAI, Unit* unit)
         return spellId != 0 && ArenaInterrupt::Classify(InterruptSpellFactsOf(sSpellMgr->GetSpellInfo(spellId))) ==
                                    ArenaInterrupt::Kind::Heal;
     };
-    OpponentMemorySlot const* const slot = botAI->GetTactics().GetOpponentMemory().Find(unit->GetGUID().GetCounter());
+    SeenBar const* const slot = botAI->GetTactics().GetSeenBars().Find(unit->GetGUID().GetCounter());
     return slot && (healSpell(slot->SpellId) || healSpell(slot->PrevSpellId));
 }
 

@@ -408,6 +408,7 @@ private:
             needs = &*ownNeeds;
         }
         stock = UpkeepNeeds::PlanShopping(*needs, *index, *snapshot, vendor->GetEntry());
+        UpkeepNeeds::DropRefused(stock, BankMail::RefusedNow(botAI));
         return stock.size();
     }
 
@@ -429,6 +430,7 @@ private:
         needs = &*ownNeeds;
         stock = UpkeepNeeds::PlanShopping(*needs, *index, *own, vendor->GetEntry());
         std::erase_if(stock, [](UpkeepNeeds::ShopLine const& each) { return each.kind != Planner::UpkeepStock::Ammo; });
+        UpkeepNeeds::DropRefused(stock, BankMail::RefusedNow(botAI));
         return stock.size();
     }
 

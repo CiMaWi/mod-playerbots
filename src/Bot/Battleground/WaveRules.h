@@ -31,6 +31,16 @@ constexpr bool ReleasesNow(std::chrono::milliseconds dead, std::optional<std::ch
     return untilWave && dead >= RELEASE_NOTICES && *untilWave >= RELEASE_REACHES &&
            *untilWave < RELEASE_DELAY - dead + RELEASE_TO_QUEUE;
 }
+
+// A spirit guide stands at its graveyard: this near to the graveyard is at it
+constexpr float AT_GRAVEYARD_YARDS = 60.0f;
+
+// The core moves only the ghosts that already wait with a guide when a place falls. A later ghost finds no guide, so it
+// asks for the graveyard of its side again
+constexpr bool AsksGraveyardAgain(bool guideInReach, bool teleporting, float yardsToOwn)
+{
+    return !guideInReach && !teleporting && yardsToOwn > AT_GRAVEYARD_YARDS;
+}
 }  // namespace BgSide
 
 #endif

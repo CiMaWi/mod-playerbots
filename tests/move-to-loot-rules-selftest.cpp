@@ -52,10 +52,13 @@ int main()
 
     // A chest or a node gives way to a wait or a fight for the way (PQ9); a corpse never does (PX4)
     {
-        Check(GivesWay(false, true, false), "a chest: the layer waits for the way: given up");
-        Check(GivesWay(false, false, true), "a chest: the layer attacked for the way: given up");
-        Check(!GivesWay(false, false, false), "a chest: a free way, or one round a creature, is walked");
-        Check(!GivesWay(true, true, false) && !GivesWay(true, false, true), "a corpse is fetched through both");
+        Check(GivesWay(false, true, false, false), "a chest: the layer waits for the way: given up");
+        Check(GivesWay(false, false, false, true), "a chest: the layer attacked for the way: given up");
+        Check(!GivesWay(false, false, false, false), "a chest: a free way, or one round a creature, is walked");
+        Check(!GivesWay(false, true, true, false), "a chest: the way search cut short is no answer yet: kept");
+        Check(GivesWay(false, true, true, true), "a chest: attacked for while the search goes on: given up");
+        Check(!GivesWay(true, true, false, false) && !GivesWay(true, false, false, true),
+              "a corpse is fetched through both");
     }
 
     // The bound (PN41): beyond max(loot distance, reach) a target is dropped before any path search

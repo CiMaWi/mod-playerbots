@@ -166,7 +166,9 @@ void CheckTable(WalkIn const& in, WalkState const& state, WalkOut const& out, Wa
     switch (out.answer)
     {
         case Answer::Nothing:
-            Check(1, false, "a question without an answer");
+            Check(4, !Found(said) && !said.shuts && !cutShort && !in.unit, "the route is walked though it is shut");
+            Check(2, !(struck & (Bit(Answer::Nothing) | Bit(Answer::Round) | Bit(Answer::Fight))),
+                  "a route tried in vain is walked again", static_cast<float>(struck));
             break;
         case Answer::Round:
             Check(1, Found(said) && out.why == Why::Free && !out.creature && out.cost < NO_WAY,
@@ -194,6 +196,8 @@ void CheckTable(WalkIn const& in, WalkState const& state, WalkOut const& out, Wa
             Check(4, !cutShort, "given up on a search cut short", static_cast<float>(witness.cutShort));
             Check(4, !mover || waitedOut || (Found(said) && !in.unit), "given up while a wait could open a way");
             Check(4, out.noPast != NoPast::None && out.noPast != NoPast::Unasked, "given up while a run past holds");
+            Check(4, out.why != Why::StaysPut || said.shuts || struck || out.noPast != NoPast::Clear,
+                  "given up though nothing shuts the route");
             break;
     }
 }
@@ -3084,12 +3088,206 @@ void AtItsEnd()
     Check(4, WayRouteRules::Over(route, in.way.circles, in.way.circleCount, false), "a walk at its end begins again");
 }
 
+// A walk along the x axis by the real search among creatures that do not move (awareness-8 BA8)
+struct Led
+{
+    bool arrived = false;
+    bool gaveUp = false;
+    bool open = false;  // it walked the route itself
+    WalkOut last;
+    std::uint32_t shuts = 0;
+    float aside = 0.0f;      // the farthest it went from the route
+    float nearest = NO_WAY;  // to a known shut circle
+    Spot end;
+};
+
+// hides: bit i, the bot does not see creature i
+Led LeadOn(Trip& trip, std::uint32_t hides = 0)
+{
+    Led led;
+    for (std::uint32_t ms = 1; ms < 120000; ms += TICK_MS)
+    {
+        trip.Ground();
+        WalkIn in = trip.In(ms);
+        in.hidden |= hides;
+        led.last = WalkChoiceRules::Step(trip.state, in, trip);
+        for (std::size_t c = 0; c < trip.circles.size(); ++c)
+            if (trip.circles[c].entry == Entry::Shut && !(in.hidden >> c & 1u))
+                led.nearest = std::min(led.nearest, WayRoundRules::EdgeAt(trip.circles[c], trip.bot, 0.0f));
+        led.aside = std::max(led.aside, std::abs(trip.bot.y));
+        led.end = trip.bot;
+        led.gaveUp = led.last.answer == Answer::GiveUp;
+        led.arrived = Yards(trip.bot, trip.path.back()) <= THERE_YARDS;
+        led.shuts = trip.said.shuts;
+        if (led.gaveUp || led.arrived)
+            break;
+        led.open = led.open || (led.last.answer == Answer::Nothing && trip.state.on);
+        Spot aim = led.last.aim;
+        if (led.last.answer == Answer::Nothing)
+            aim = *std::find_if(trip.route.begin(), trip.route.end() - 1,
+                                [&](Spot const& at) { return Yards(at, trip.bot) > 0.5f; });
+        float const left = Yards(trip.bot, aim);
+        if (led.last.answer != Answer::Wait && left > 0.0f)
+            trip.bot = Between(trip.bot, aim, std::min(1.0f, SPEED * TICK_MS / 1000.0f / left));
+    }
+    return led;
+}
+
+// No give-up without a creature or ground that shuts the way (awareness-8 BA8, BA.2)
+void OpenRoute()
+{
+    place = "an open route";
+    world = 0;
+    auto const trip = [](std::initializer_list<Circle> circles)
+    {
+        Trip made;
+        made.path = {Spot{}, Spot{50.0f, 0.0f, 0.0f}};
+        for (Circle const& circle : circles)
+        {
+            Creature& creature = made.creatures.emplace_back();
+            creature.circle = circle;
+            creature.circle.id = made.creatures.size();
+        }
+        return made;
+    };
+    auto const at = [](float x, float y, float radius, float z = 0.0f, Entry entry = Entry::Shut)
+    {
+        Circle circle = ReachAt(x, y, radius);
+        circle.at.z = z;
+        circle.bandYards = 6.0f;
+        circle.entry = entry;
+        return circle;
+    };
+    {
+        // The creature on a floor above the walk's end, outside its height band
+        Trip above = trip({at(50.0f, 4.0f, 15.0f, 12.0f)});
+        Led const led = LeadOn(above);
+        Check(4, led.arrived && led.aside < 1.0f, "a creature on another floor ends a walk",
+              static_cast<float>(led.last.why), static_cast<float>(led.last.noPast));
+    }
+    ++world;
+    {
+        // On the floor above, inside the band and out of sight: the bot sets out under it
+        Trip above = trip({at(50.0f, 4.0f, 15.0f, 5.0f)});
+        above.bot = above.path.front() = {38.0f, 0.0f, 0.0f};
+        Led const led = LeadOn(above, 1);
+        Check(4, led.arrived, "a creature out of sight over the walk's end ends the walk",
+              static_cast<float>(led.last.why), static_cast<float>(led.last.noPast));
+    }
+    ++world;
+    {
+        // The note of an earlier give-up over the walk's end: the bot stands where it gave up
+        Trip noted = trip({at(50.0f, 4.0f, 15.0f, 0.0f, Entry::Unseen)});
+        noted.bot = noted.path.front() = {33.0f, 0.0f, 0.0f};
+        Led const led = LeadOn(noted);
+        Check(4, led.arrived, "a note alone ends the walk", static_cast<float>(led.last.why),
+              static_cast<float>(led.last.noPast));
+    }
+    ++world;
+    {
+        // The same, and a creature on the way with room beside it
+        Trip noted = trip({at(50.0f, 4.0f, 10.0f, 0.0f, Entry::Unseen), at(24.0f, 2.0f, 10.0f)});
+        Led const led = LeadOn(noted);
+        Check(4, led.arrived && led.nearest >= 0.0f, "a note over the end hides the way round another creature",
+              static_cast<float>(led.last.why), led.nearest);
+    }
+    ++world;
+    {
+        // A creature that does shut the end still ends the walk, outside its circle
+        Trip shut = trip({at(50.0f, 4.0f, 15.0f)});
+        Led const led = LeadOn(shut);
+        Check(4, led.gaveUp && led.last.why == Why::StaysPut && led.shuts && !led.open && led.nearest >= 0.0f,
+              "a shut end does not end the walk", static_cast<float>(led.last.why), led.nearest);
+    }
+    ++world;
+    {
+        // The search finds no way, for the ground ends farther on than the next look asks
+        Trip wall = trip({at(46.0f, 12.0f, 10.0f)});
+        wall.path.back().x = 58.0f;
+        wall.walls = {{{50.0f, -200.0f, 0.0f}, {50.0f, 200.0f, 0.0f}}};
+        Led const led = LeadOn(wall);
+        Check(4, led.open && led.gaveUp && led.last.why == Why::Ground,
+              "a wall farther on ends the walk before its place", static_cast<float>(led.last.why), led.end.x);
+    }
+    ++world;
+    {
+        // Where the bot gets no yard on along it, the open route is struck and the walk ends; 10 yd on it is open again
+        Hand stands(Entry::Shut, false);
+        stands.told.shutWhenStruck = false;
+        stands.told.result = Result::None;
+        stands.circle.at.y = 17.0f;
+        stands.Step();
+        bool const open = stands.out.answer == Answer::Nothing && stands.state.on;
+        std::uint32_t const passed = stands.While(Answer::Nothing);
+        Check(2,
+              open && stands.out.answer == Answer::GiveUp && passed >= PROGRESS_MS &&
+                  passed <= PROGRESS_MS + WayRoundRules::ASK_MS + WATCH_MS + TICK_MS,
+              "an open route the bot stands on has no end", static_cast<float>(passed));
+        stands.Goes(10000);
+        Check(2, stands.out.answer == Answer::GiveUp && (stands.out.struck & Bit(Answer::Nothing)),
+              "an open route is walked again where it was tried in vain", static_cast<float>(stands.out.struck));
+        stands.route[0].x = 12.0f;
+        stands.Goes(WayRoundRules::ASK_MS + TICK_MS);
+        Check(4, stands.out.answer == Answer::Nothing, "an open route stays struck 10 yd on",
+              static_cast<float>(stands.out.answer));
+    }
+    ++world;
+    {
+        // A creature the bot knew beside its open route comes onto it: asked at the next look, as on any way
+        Hand comes(Entry::Shut, false);
+        comes.told.shutWhenStruck = false;
+        comes.told.result = Result::None;
+        comes.circle.at.y = 17.0f;
+        comes.Step();
+        bool const open = comes.out.answer == Answer::Nothing && comes.state.on;
+        comes.circle.at.y = 0.0f;
+        comes.told.shuts = 1;
+        std::uint32_t const passed = comes.While(Answer::Nothing);
+        Check(4, open && passed <= WATCH_MS + TICK_MS, "a creature that comes onto an open route is seen late",
+              static_cast<float>(passed));
+    }
+    ++world;
+    {
+        // The open route is read to its end: here it bends, 90 yd along it a creature in sight stands beside it
+        std::array<Spot, 3> const bent{Spot{}, Spot{40.0f, 0.0f, 0.0f}, Spot{40.0f, 50.0f, 0.0f}};
+        Hand far(Entry::Shut, false);
+        far.told.shutWhenStruck = false;
+        far.told.result = Result::None;
+        far.circle.at.y = -17.0f;
+        far.in.way.goal = bent.back();
+        far.in.way.route = bent.data();
+        far.in.way.routeCount = bent.size();
+        far.Step();
+        bool const open = far.out.answer == Answer::Nothing && far.state.on;
+        far.circle.at = {24.5f, 50.0f, 0.0f};
+        Check(6, open && (Reads(far.state, far.in, WATCH_MS) & 1u), "a creature far along an open route is not judged");
+    }
+    ++world;
+    {
+        // Four searches out of their limits, and nothing on the route: it is walked. A shut circle there is not
+        for (bool const shut : {false, true})
+        {
+            Hand hand(Entry::Shut, false);
+            hand.told.shutWhenStruck = false;
+            hand.told.result = Result::Bounds;
+            hand.told.shuts = shut ? 1 : 0;
+            hand.circle.at.y = shut ? 0.0f : 17.0f;
+            hand.Step();
+            hand.While(Answer::Wait);
+            Check(4, hand.out.answer == (shut ? Answer::GiveUp : Answer::Nothing) && hand.out.cutShort == 4,
+                  "four searches cut short on an open route", static_cast<float>(hand.out.answer),
+                  static_cast<float>(hand.out.why));
+        }
+    }
+}
+
 void All(int worlds)
 {
     Dice dice{std::mt19937(seed)};
     outside = 0;
     ByHand();
     AtItsEnd();
+    OpenRoute();
     RunsPast();
     HoldsInside();
     Pursuits();
@@ -4298,9 +4496,10 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 51> MUTANTS{{
+constexpr std::array<MutantRow, 57> MUTANTS{{
     {Mutant::WayNotJudged, "leaves out the circles on the way it walks", 6},
     {Mutant::QuestionNotJudged, "asks among circles it did not judge", 6},
+    {Mutant::OpenRouteNotJudged, "leaves out the circles far along a route it walks open", 6},
     {Mutant::RowNamesTheNearest, "names the nearest circle where a farther one shut the way", 1},
     {Mutant::SearchesTwice, "searches twice in one look", 1},
     {Mutant::NothingStruck, "strikes no answer", 2},
@@ -4350,6 +4549,11 @@ constexpr std::array<MutantRow, 51> MUTANTS{{
     {Mutant::KeptIsProgress, "counts a kept look as progress", 2},
     {Mutant::KeptWithoutEnd, "keeps its way look after look without end", 4},
     {Mutant::KeptThoughStruck, "keeps a struck way", 1},
+    {Mutant::OpenRouteGivenUp, "gives up a route that nothing shuts", 4},
+    {Mutant::OpenThroughShut, "ignores a shut circle at the bot's own height", 4},
+    {Mutant::OpenNoClock, "keeps no clock of an open route", 2},
+    {Mutant::OpenThoughStruck, "walks an open route again that it tried in vain", 2},
+    {Mutant::OpenNotWatched, "looks at no creature that comes onto an open route", 4},
 }};
 
 // The players' wrong rules: caught by Players
@@ -4449,7 +4653,7 @@ int main(int argc, char** argv)
     {
         tally = {};
         mutant = row.mutant;
-        All(WORLDS / 4);
+        All(row.invariant == 6 ? WORLDS : WORLDS / 4);  // a question among unjudged circles differs in few worlds
         mutant = Mutant::None;
         bool const caught = tally.failed[row.invariant] > 0;
         std::printf("mutant \"%s\": %s by C%d (%ld)\n", row.rule, caught ? "caught" : "NOT caught", row.invariant,

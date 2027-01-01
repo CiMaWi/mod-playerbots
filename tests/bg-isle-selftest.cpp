@@ -289,10 +289,20 @@ void TestHunters()
     field.OursIsOpen = true;
     Check(!Find(Isle::Tasks(state, field), TaskKind::HuntEngine, Isle::THEIR_ENGINE), "not once our gate fell");
 }
+
+void TestWayOut()
+{
+    std::vector<Isle::WayOut> const ways = {{{100, 0}, {900, 500, 600, 650, 350}},
+                                            {{0, 50}, {1000, 430, 750, 650, 490}}};
+    Check(Isle::BestWayOut(ways, {0, 0}, {776, -804}) == 0, "the far portal, when it leads out towards the goal");
+    Check(Isle::BestWayOut(ways, {0, 0}, {251, -1159}) == 1, "the near one for a place on its side");
+    Check(Isle::BestWayOut(ways, {0, 0}, {1091, -764}) == 0, "before their gate as to the place nearest to it");
+}
 }  // namespace
 
 int main()
 {
+    TestWayOut();
     TestHunters();
     TestGunners();
     TestDriversKeep();

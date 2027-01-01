@@ -414,6 +414,7 @@ private:
     bool DoorRefused(HeldTrip& data, uint32 targetMap, uint8 state);
     bool UseStaticPortal(HeldTrip& data);
     bool TalkFlightMaster(HeldTrip& data);
+    bool TalkToFly(HeldTrip& data);
     bool UseHearth(HeldTrip& data);
     // The class teleport leg's cast (TravelLegs::TeleportRefusalWord: a refusal fails the leg)
     bool CastTeleport(HeldTrip& data);

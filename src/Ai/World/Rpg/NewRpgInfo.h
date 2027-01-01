@@ -16,6 +16,7 @@
 
 #include "Define.h"
 #include "ErrandTypes.h"
+#include "FishStandTypes.h"
 #include "GatherMemoryState.h"
 #include "GatherRateTypes.h"
 #include "ObjectGuid.h"
@@ -292,8 +293,10 @@ struct NewRpgInfo
         uint32 casts{0};
         uint32 catches{0};
         uint32 missesInARow{0};
-        uint32 refusedCasts{0};       // casts refused at this stand
-        uint32 probes{0};             // stand points tried
+        uint32 refusedCasts{0};  // casts refused at this stand
+        uint32 probes{0};        // stand points tried
+        // The stands that did not hold: not taken again (FishStand.h)
+        std::vector<Fish::Stand> refused{};
         uint32 watchMs{0};            // the last tick that watched the cast (a test bot's trace)
         uint32 watchGapMs{0};         // the cast's longest gap between two watching ticks (a test bot's trace)
         float chance{1.0f};           // the bot's catch chance at this water (FishRules.h)
@@ -337,6 +340,10 @@ struct NewRpgInfo
         bool clearing{false};
         uint32 waitFirstMs{0};
         uint32 waitUntilMs{0};
+        // The refused casts (EF6a): the last refusal's UpkeepNeeds::TameWhy since the last cast (0 none; one row per
+        // change), and the beasts the stop asks no more
+        uint8 refusedWhy{0};
+        GuidVector passedOver;
     };
     // What the current stop's visits have done so far
     struct ErrandWork

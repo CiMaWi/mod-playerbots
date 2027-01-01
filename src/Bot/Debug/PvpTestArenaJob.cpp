@@ -694,8 +694,9 @@ bool PvpTestArenaJob::StartArena(std::string& error)
 // Class, race, level, spec and gear score of the bots while all of them are online
 void PvpTestArenaJob::CaptureRoster()
 {
-    // G0e: trace=1 traces the bots from here (before they enter the arena) until the match ends or is torn down
-    bool const trace = _params.Trace && NaturalTrace::Selected(_record.MatchId);
+    // trace=1: an arena leaves its match trace (MatchLog::Claim). A battleground has none, so the natural tracer
+    // follows its bots, from before they enter until the tear-down.
+    bool const naturalTrace = _params.Trace && IsForcedGround(_params.Map);
     uint32 traced = 0;
     for (size_t index = 0; index < _record.Sides.size(); ++index)
     {
@@ -725,12 +726,12 @@ void PvpTestArenaJob::CaptureRoster()
                 botAI->SetPvpTestCounting(true);
             }
 
-            if (trace && NaturalTrace::Begin(player, _record.MatchId, index == 0 ? 'A' : 'B', "harness"))
+            if (naturalTrace && NaturalTrace::Begin(player, _record.MatchId, index == 0 ? 'A' : 'B', "harness"))
                 ++traced;
         }
     }
 
-    if (_params.Trace)
+    if (naturalTrace)
         LOG_INFO("playerbots", "PVPTEST arena {} vs {}: natural trace of match {}: {} bots traced", _sideA.Label,
                  _sideB.Label, _record.MatchId, traced);
 }
@@ -878,7 +879,7 @@ void PvpTestArenaJob::UpdateStart(Battleground* bg)
 
     if (BgStart::HasSettled(state, bg))
     {
-        BgStart::Finish(state, bg);
+        BgStart::Finish(state, rosters, bg);
         _record.Start = BgStart::Describe(bg);
     }
 }

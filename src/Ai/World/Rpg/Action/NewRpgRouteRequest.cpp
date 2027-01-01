@@ -6,6 +6,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -42,6 +43,21 @@ using namespace NewRpgInternal;
 
 namespace
 {
+// The route decision's second row (trip `way`), its first has no room left: the chosen route's yards on foot, the
+// swum ones of them and the goal, which no other row holds. Without a route the yards are 0
+void LogPlannedWay(Player* bot, HeldTrip const& data, TravelRoute::Result const& route, std::string_view reason)
+{
+    TravelRoute::FootYards const foot = TravelRoute::FootYardsOf(TravelGraph::Instance(), route.legs);
+    WorldLogFormat::Alternatives alternatives{{"swum", foot.swum},
+                                              {"goal_map", static_cast<float>(data.dest.GetMapId())},
+                                              {"goal_x", data.dest.GetPositionX()},
+                                              {"goal_y", data.dest.GetPositionY()}};
+    if (bot->GetMapId() == data.dest.GetMapId())
+        alternatives.Add({"direct", bot->GetExactDist(data.dest.GetPositionX(), data.dest.GetPositionY(),
+                                                      data.dest.GetPositionZ())});
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "way", reason, foot.yards, alternatives, data.tripId);
+}
+
 // The world log's route decision (only when it is on): the leg chain without no-op walks (an air link's leg is
 // air:<from node id>-<to node id>), why it was searched, its seconds; weighed against a straight walk at run speed
 // (when the chain is not one walk on the same map) and its leg count. The route service returns one route, so no
@@ -78,6 +94,7 @@ void LogRouteDecision(Player* bot, HeldTrip const& data, TravelRoute::Result con
                                                                           : "search";
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Route, legs ? chain.View() : "here", reason,
                        route.totalSeconds, alternatives, data.tripId);
+    LogPlannedWay(bot, data, route, reason);
 }
 
 // The Travel row of a start's rescue (PA160): the off-mesh recovery it took
@@ -134,9 +151,24 @@ static void EndsByWalk(Player* bot, TravelRoute::Request& request)
             TravelGraphNode const& at = graph.GetNode(node);
             points.emplace_back(at.x, at.y, at.z);
         }
-        PathGenerator::WalkEnds const walked =
-            PathGenerator::NearestByWalk(map, G3D::Vector3(end.x, end.y, end.z), points, TravelRoute::END_NODES,
-                                         TravelRoute::END_REACH_YARDS, isStart, !isStart);
+        auto const ask = [&](float z)
+        {
+            return PathGenerator::NearestByWalk(map, G3D::Vector3(end.x, end.y, z), points, TravelRoute::END_NODES,
+                                                TravelRoute::END_REACH_YARDS, isStart, !isStart);
+        };
+        PathGenerator::WalkEnds walked = ask(end.z);
+        float swimYards = 0.0f;
+        // Under water on a floor that joins no node: once more from the surface (an unknown answer keeps the first)
+        float const surface = bot->GetLiquidData().Level;
+        if (std::optional<float> const up = TravelRoute::SwimUpYards(isStart, walked.known && walked.ends.empty(),
+                                                                     bot->IsInWater(), end.z, surface))
+            if (PathGenerator::WalkEnds above = ask(surface); above.known && !above.ends.empty())
+            {
+                walked = std::move(above);
+                swimYards = *up;
+                LOG_DEBUG("playerbots", "[Route] {} start nodes asked from the surface, {:.0f} yd up", bot->GetName(),
+                          swimYards);
+            }
         if (!walked.known)
             continue;
         TravelRoute::EndChoice& choice = isStart ? request.startEnd : request.goalEnd;
@@ -144,9 +176,10 @@ static void EndsByWalk(Player* bot, TravelRoute::Request& request)
         std::string told;
         for (PathGenerator::WalkEnd const& reached : walked.ends)
         {
-            choice.nodes.push_back({nodes[reached.index], reached.mapYards});
+            float const yards = reached.mapYards + swimYards;
+            choice.nodes.push_back({nodes[reached.index], yards});
             told += " " + std::to_string(graph.GetNode(nodes[reached.index]).id) + ":" +
-                    std::to_string(static_cast<int>(reached.mapYards));
+                    std::to_string(static_cast<int>(yards));
         }
         TravelGraphNode const& nearest = graph.GetNode(nodes.front());
         LOG_DEBUG("playerbots",
@@ -210,7 +243,7 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
     }
     snapshot.allowTransport = true;
     if (!TestConstraints::TaxiAllowed(botAI->testConstraints))
-        snapshot.knownTaxi.fill(0);
+        snapshot.NoTaxi();
     if (!TestConstraints::OwnFlyingAllowed(botAI->testConstraints))  // nofly: a taxi is the bot's only flying
         snapshot.flyOutland = snapshot.flyNorthrend = false;
     // PA.53: a follower goes after a flying master below, as one that cannot fly
@@ -356,13 +389,13 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
         LOG_DEBUG("playerbots",
                   "[Route] {} has no route: {} from ({}, {:.0f}, {:.0f}, {:.0f}) to ({}, {:.0f}, {:.0f}, {:.0f}), "
                   "replans {}; start nodes {}, goal nodes {}, expanded {}, refused walks {}, places {}, links {}, "
-                  "takeoffs {}, flying {}, hearth {}, teleport {}, no takeoff here {}",
+                  "takeoffs {}, flying {}, hearth {}, teleport {}, talk flight {}, no takeoff here {}",
                   bot->GetName(), TravelRoute::FailureWord(route.failure), bot->GetMapId(), bot->GetPositionX(),
                   bot->GetPositionY(), bot->GetPositionZ(), data.dest.GetMapId(), data.dest.GetPositionX(),
                   data.dest.GetPositionY(), data.dest.GetPositionZ(), data.trip.replans, counts.startNodes,
                   counts.goalNodes, route.expandedNodes, counts.refusedWalks, counts.refusedPlaces, counts.refusedLinks,
                   counts.refusedTakeoffs, counts.flyingRefused, counts.hearthRefused, counts.teleportRefused,
-                  counts.noTakeoffHere);
+                  counts.talkFlightRefused, counts.noTakeoffHere);
         // Seconds until the first of the refused links the search met opens; 0: it met none (planner-8 PQ14)
         float const opensS =
             route.linkOpensMs
@@ -375,6 +408,8 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
                             {"refused", static_cast<float>(TravelRoute::RefusedCount(counts))},
                             {"opens_s", opensS}},
                            data.tripId);
+        if (WorldLog::Active())
+            LogPlannedWay(bot, data, route, "none");
         // AV5a: where creatures shut the way, a start without a walk is theirs, not a spot the bot is stuck at
         if (route.failure == TravelRoute::Failure::NoStartNode && !data.trip.wayBlocked)
             return StartRefused(data, data.startJoinsNone);

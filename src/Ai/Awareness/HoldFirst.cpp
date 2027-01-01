@@ -154,7 +154,7 @@ void PromiseHold(PlayerbotAI* botAI, std::uint64_t targetGuid)
 bool HoldPending(PlayerbotAI* botAI)
 {
     Store const* const store = botAI ? botAI->awareness.get() : nullptr;
-    return store && store->promise && StateNow(botAI, store->promise) == State::Pending;
+    return store && store->promise && HoldFirstRules::ComesFirst(StateNow(botAI, store->promise));
 }
 
 bool HoldBars(PlayerbotAI* botAI, std::uint32_t spell, Unit const* target)

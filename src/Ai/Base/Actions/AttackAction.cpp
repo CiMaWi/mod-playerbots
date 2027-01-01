@@ -80,6 +80,14 @@ bool AttackAction::EnterFight(Unit* target)
     return Attack(target, true, false);
 }
 
+bool AttackAction::StepUp(Unit* target)
+{
+    _stepsUp = true;
+    bool const took = EnterFight(target);
+    _stepsUp = false;
+    return took;
+}
+
 bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immediate)
 {
     if (!target)
@@ -143,8 +151,10 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
 
     // The door asks invalid target's one function for every attack, ordered or not (CF.84, CF.88, CF.89: I-C10), so
     // it admits no unit the value drops a tick later: an order exempts its unit only from the control clause and the
-    // drop's mark (CombatTarget::Ordered). It asks the sight too (Steering::SeesToAct): no second one here
-    if (CombatTarget::InvalidCause(botAI, target))
+    // drop's mark (CombatTarget::Ordered). It asks the sight too (Steering::SeesToAct): no second one here. A step up
+    // passes what a held target does, so the door still admits nothing the value drops
+    CombatTarget::Cause const cause = CombatTarget::InvalidCause(botAI, target);
+    if (cause && (!_stepsUp || CombatTarget::DropsHeld(cause, false)))
         return false;
 
     // Infantry attacks are not allowed from vehicles drivers.

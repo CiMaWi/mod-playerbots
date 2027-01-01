@@ -3432,9 +3432,9 @@ void LoneDanger()
           "lone danger: dry for the bot alone, not joined into a party's memory (mutant: JoinMemory takes `lone`)");
 }
 
-// Awareness-7 AZ13 (AZ.6): what killed or refused a bot on a quest closes every node of that quest that holds it. A
-// camp of three nodes with one creature that no quest's need names, a fourth node of the same quest without it, and
-// another quest at the camp
+// Awareness-7 AZ13, awareness-8 BA12 (BA.3): a creature that killed or refused a bot again and again closes every node
+// that holds it and the nodes it shut, for every quest. A camp of three nodes with one creature that no quest's need
+// names, a fourth node of the same quest without it, and another quest at the camp
 void CreatureMemory()
 {
     constexpr std::uint8_t LEVEL = 10;
@@ -3478,9 +3478,9 @@ void CreatureMemory()
     {
         std::vector<std::uint32_t> const quests{QUEST};
         std::vector<std::uint32_t> const creatures{GUARD};
-        std::vector<QuestCreature> written;
+        std::vector<GoalApply::Marked> written;
         for (std::uint32_t i = 0; i < orders; ++i)
-            written = GoalApply::NoteShutBy(goals, quests, creatures, when(AT));
+            written = GoalApply::NoteShutBy(goals, quests, 1, creatures, when(AT));
         return written;
     };
     // The nodes at which the route works the quest's kills
@@ -3512,49 +3512,97 @@ void CreatureMemory()
     { return !nodes.empty() && nodes.front() < OPEN_NODE; };
     using Nodes = std::vector<std::uint32_t>;
 
+    GoalApply::BotGoals const clean;
     GoalApply::BotGoals twice;
     bool const notYet = refused(twice, 2).empty();
     Check(notYet && inCamp(worked(lone(bot(11, twice, {Slot(QUEST)})), QUEST)),
           "creature memory: two refusals leave the camp open");
 
     GoalApply::BotGoals goals;
-    bool const written = refused(goals, 3) == std::vector<QuestCreature>{{QUEST, GUARD}};
+    bool const written = refused(goals, 3) == std::vector<GoalApply::Marked>{{GUARD, false}};
     Goals::RoutePlan const closed = lone(bot(11, goals, {Slot(QUEST)}));
     Check(written && worked(closed, QUEST) == Nodes{OPEN_NODE},
-          "creature memory: the third refusal closes the quest's three nodes beside the creature, not the fourth (" +
+          "creature memory: the third refusal closes the three nodes beside the creature, not the fourth (" +
               OrdersText(closed) + ")");
     Goals::RoutePlan const other = lone(bot(11, goals, {Slot(QUEST), Slot(OTHER)}));
-    Check(inCamp(worked(other, OTHER)) && worked(other, QUEST) == Nodes{OPEN_NODE},
-          "creature memory: another quest at the same creature stays open (" + OrdersText(other) + ")");
+    Check(worked(other, OTHER).empty() && worked(other, QUEST) == Nodes{OPEN_NODE},
+          "creature memory: they are closed for another quest too (" + OrdersText(other) + ")");
     Check(inCamp(worked(lone(bot(11, goals, {Slot(QUEST)}, AT + 1, LEVEL + 1)), QUEST)) &&
               inCamp(worked(lone(bot(11, goals, {Slot(QUEST)}, AT + FIRST_PAUSE)), QUEST)) &&
               !inCamp(worked(lone(bot(11, goals, {Slot(QUEST)}, AT + FIRST_PAUSE - 1)), QUEST)),
           "creature memory: a level gained opens the camp, and so does the end of the pause");
     GoalApply::BotGoals credited = goals;
-    FailureBook::Credit(credited.failures, OTHER, AT + 1);
+    auto const holds = [&world](std::uint32_t node)
+    {
+        return [&world, node](std::uint32_t creature)
+        {
+            std::uint32_t const one[] = {creature};
+            return NodeRoute::HoldsCreature(*world.targets, node, one);
+        };
+    };
+    GoalApply::NoteNodeSuccess(credited, OPEN_NODE, {}, LEVEL, AT + 1, holds(OPEN_NODE));
     bool const foreign = worked(lone(bot(11, credited, {Slot(QUEST)})), QUEST) == Nodes{OPEN_NODE};
-    FailureBook::Credit(credited.failures, QUEST, AT + 1);
+    GoalApply::NoteNodeSuccess(credited, 3, {}, LEVEL, AT + 1, holds(3));  // the mark names node 1 alone
     Check(foreign && inCamp(worked(lone(bot(11, credited, {Slot(QUEST)})), QUEST)),
-          "creature memory: a credit of the quest opens the camp, another quest's does not");
+          "creature memory: a credit at a node beside the creature opens the camp, one at the open node does not");
+
+    // BA12: a creature no node holds stands before the places of two quests. The three orders it shut close their nodes
+    // for both quests, and a fourth closes its own at once
+    {
+        constexpr std::uint32_t BLOCKER = FIRST_CREATURE + 9;
+        GoalApply::BotGoals before;
+        auto const shuts = [&](std::uint32_t quest, std::uint32_t node, std::uint32_t ms)
+        {
+            std::vector<std::uint32_t> const quests{quest};
+            std::vector<std::uint32_t> const creatures{BLOCKER};
+            return GoalApply::NoteShutBy(before, quests, node, creatures, when(ms));
+        };
+        std::vector<QuestSlot> const two = {Slot(QUEST), Slot(OTHER)};
+        bool const count = shuts(QUEST, 1, AT).empty() && shuts(OTHER, 2, AT).empty() &&
+                           inCamp(worked(lone(bot(11, before, two)), QUEST)) &&
+                           shuts(QUEST, 3, AT) == std::vector<GoalApply::Marked>{{BLOCKER, false}};
+        Goals::RoutePlan const three = lone(bot(11, before, two));
+        Check(
+            count && worked(three, QUEST) == Nodes{OPEN_NODE} && worked(three, OTHER).empty(),
+            "creature before places: three orders of two quests close all three nodes for both, a node elsewhere stays "
+            "open (" +
+                OrdersText(three) + ")");
+        std::vector<Bot> const party = {bot(11, clean, two), bot(12, before, two)};
+        GroupRoute::Plan const shared = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, party));
+        Check(worked(shared.route, QUEST) == Nodes{OPEN_NODE} && worked(shared.route, OTHER).empty(),
+              "creature before places: one member's mark closes them for the group (" + OrdersText(shared.route) + ")");
+        std::uint32_t const later = AT + FIRST_PAUSE / 2;
+        std::uint64_t const oldKey = QuestGroupKey::InputsKey(party[1].snapshot, party[1].situation, nullptr);
+        bool const joins = shuts(QUEST, OPEN_NODE, later) == std::vector<GoalApply::Marked>{{BLOCKER, true}} &&
+                           shuts(QUEST, 5, later) == std::vector<GoalApply::Marked>{{BLOCKER, true}};
+        Bot const joinedBot = bot(12, before, two);
+        Check(joins && lone(bot(11, before, two, later)).orders.empty() &&
+                  QuestGroupKey::InputsKey(joinedBot.snapshot, joinedBot.situation, nullptr) != oldKey,
+              "creature before places: a fourth node shut while the mark holds is closed at once, also for the group");
+        QuestSlot ready = Slot(QUEST, 40);
+        ready.state = QuestPlan::SLOT_COMPLETE;
+        Check(!lone(bot(11, before, {ready}, later)).orders.empty(),
+              "creature before places: the hand-in at a node the mark names stays open");
+        Check(!lone(bot(11, before, two, AT + FIRST_PAUSE)).orders.empty(),
+              "creature before places: the mark ends when it did, the later nodes with it (mutant: the end moves with "
+              "each node)");
+    }
 
     // A quest without any node left gives no stop: the bot works the other one, and a finished one is handed in
     GoalApply::BotGoals nothingLeft = goals;
     std::vector<std::uint32_t> const quests{QUEST};
     for (std::uint32_t i = 0; i < 2; ++i)
-        GoalApply::NoteKilledBy(nothingLeft, quests, PREY, when(AT));
-    Goals::RoutePlan const next = lone(bot(11, nothingLeft, {Slot(QUEST), Slot(OTHER)}));
-    Check(lone(bot(11, nothingLeft, {Slot(QUEST)})).orders.empty() && worked(next, QUEST).empty() &&
-              inCamp(worked(next, OTHER)),
-          "creature memory: a quest with no open node gives no stop, the bot works another (" + OrdersText(next) + ")");
+        GoalApply::NoteKilledBy(nothingLeft, quests, OPEN_NODE, PREY, when(AT));
+    Check(lone(bot(11, nothingLeft, {Slot(QUEST)})).orders.empty(),
+          "creature memory: a quest with no open node gives no stop");
     QuestSlot done = Slot(QUEST, 40);
     done.state = QuestPlan::SLOT_COMPLETE;
-    std::vector<QuestCreature> const atEnder{{QUEST, FIRST_NPC}};
+    std::vector<std::uint32_t> const atEnder{FIRST_NPC};
     Bot handsIn = bot(11, nothingLeft, {done});
     handsIn.situation.remembered.creatures = atEnder;
     Check(!lone(handsIn).orders.empty(), "creature memory: a hand-in beside the creature stays open");
 
     // In a group one member's entry counts for all
-    GoalApply::BotGoals const clean;
     std::vector<QuestSlot> const log = {Slot(QUEST)};
     auto const group = [&](GoalApply::BotGoals const& second)
     {
@@ -3567,11 +3615,11 @@ void CreatureMemory()
           "creature memory: a group in which one member holds the entry works the open node (" +
               OrdersText(kept.route) + ")");
     NodeMemory joined;
-    GroupRoute::Detail::JoinMemory(joined, NodeMemory{{}, {}, {}, {}, {}, {}, {{9, 5}, {9, 7}}});
-    GroupRoute::Detail::JoinMemory(joined, NodeMemory{{}, {}, {}, {}, {}, {}, {{8, 7}, {9, 5}}});
+    GroupRoute::Detail::JoinMemory(joined, NodeMemory{{1}, {}, {}, {}, {}, {}, {5, 7}});
+    GroupRoute::Detail::JoinMemory(joined, NodeMemory{{2, 1}, {}, {}, {}, {}, {}, {3, 5}});
     GroupRoute::Detail::SortMemory(joined);
-    Check(joined.creatures == std::vector<QuestCreature>{{8, 7}, {9, 5}, {9, 7}},
-          "creature memory: the members' entries are joined, each once");
+    Check(joined.creatures == std::vector<std::uint32_t>{3, 5, 7} && joined.dry == Nodes{1, 2},
+          "creature memory: the members' marks are joined, each once");
     Check(QuestGroupKey::DangerKey(bot(11, goals, log).situation) !=
               QuestGroupKey::DangerKey(bot(11, clean, log).situation),
           "creature memory: a new entry marks the group's plan old");

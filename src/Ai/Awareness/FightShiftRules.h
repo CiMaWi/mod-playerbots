@@ -77,6 +77,7 @@ constexpr float SEARCH_MOVED_YARDS = 1.0f;
 constexpr std::uint32_t SEARCH_REST_MS = 1000;
 constexpr std::uint32_t TESTS_MAX = 12;      // ground and sight asks after which a call starts no further candidate
 constexpr std::uint32_t GAP_TESTS_MAX = 48;  // ... at the step after the bot's own cast, the one gap it may get
+constexpr std::uint32_t LEAD_DUE_MS = 2500;  // so long a melee bot's casts wait for a lead: a search takes up to 1.9 s
 constexpr std::size_t LEAD_ENEMIES_MAX = 8;
 
 constexpr std::size_t RINGS = 5;
@@ -117,7 +118,9 @@ enum class Mutant : std::uint8_t
     GapCutShort,
     PullNotAwaited,
     PullJoinIgnored,
-    ShooterAwaits
+    ShooterAwaits,
+    CastsThoughDue,
+    DueForEver
 };
 
 #ifdef FIGHT_SHIFT_RULES_MUTANTS
@@ -236,6 +239,34 @@ constexpr char const* Word(End end)
     }
 }
 
+// What holds the next lead back, for its row
+enum class Held : std::uint8_t
+{
+    None,      // no cause
+    Order,     // it flees, cannot be ordered or cannot move
+    Foreign,   // another move has the bot
+    Casting,   // its own cast
+    Rests,     // the search found nothing and rests
+    Searches,  // it is not over
+    Chaser,    // an enemy that would not follow, or none on the bot
+    Spent,     // the fight had its leads
+    Count
+};
+constexpr char const* Word(Held held)
+{
+    constexpr std::array<char const*, static_cast<std::size_t>(Held::Count)> WORDS{
+        "none", "order", "foreign", "casting", "rests", "searches", "chaser", "spent"};
+    return WORDS[static_cast<std::size_t>(held)];
+}
+
+// How long each has held it since the last step without a cause
+struct Holdup
+{
+    Held last = Held::None;
+    std::uint32_t lastMs = 0;
+    std::array<std::uint32_t, static_cast<std::size_t>(Held::Count)> ms{};
+};
+
 struct Lead
 {
     bool runs = false;
@@ -253,6 +284,8 @@ struct Lead
     std::uint32_t comesMs = 0;  // ... and so long there for its enemy to come up
     std::array<std::uint64_t, LEAD_ENEMIES_MAX> enemies{};
     std::uint8_t enemyCount = 0;
+    Held heldBy = Held::None;  // what held it back the longest, and how long
+    std::uint32_t heldMs = 0;
 };
 
 // A search for a point, over several steps while its asks run out
@@ -272,7 +305,33 @@ struct State
     std::array<std::uint64_t, SHIFTS_PER_FIGHT> causes{};
     Lead lead;
     Search search;
+    bool due = false;         // the last look found a cause, and an enemy to lead
+    std::uint32_t dueMs = 0;  // ... for the first time since the fight's begin or its last lead; 0: never
+    Holdup holdup;
 };
+
+inline void NoteHeld(State& state, Held held, std::uint32_t nowMs)
+{
+    Holdup& holdup = state.holdup;
+    if (held == Held::None)
+    {
+        holdup = Holdup{};
+        return;
+    }
+    if (holdup.last != Held::None)
+        holdup.ms[static_cast<std::size_t>(holdup.last)] += nowMs - holdup.lastMs;
+    holdup.last = held;
+    holdup.lastMs = nowMs;
+}
+
+// A lead has a cause and its search is not given up: a melee bot begins no cast now, which would hold the lead back to
+// its end (awareness-8 BA10). LEAD_DUE_MS at most for each lead
+inline bool LeadDue(State const& state, std::uint32_t nowMs)
+{
+    if (Wrong(Mutant::CastsThoughDue))
+        return false;
+    return state.due && !state.lead.runs && (nowMs - state.dueMs < LEAD_DUE_MS || Wrong(Mutant::DueForEver));
+}
 
 struct Result
 {
@@ -751,6 +810,17 @@ inline bool Idle(Facts const& f, State const& state)
     return !begins && (!f.ranged || f.hasFightRow);
 }
 
+// What holds a step without a look at the units back (Idle)
+inline Held IdleHeld(Facts const& f, State const& state)
+{
+    return f.flees || !f.canOrder             ? Held::Order
+           : f.foreignHas                     ? Held::Foreign
+           : f.casting                        ? Held::Casting
+           : state.shifts >= SHIFTS_PER_FIGHT ? Held::Spent
+           : f.speed <= 0.0f                  ? Held::Order
+                                              : Held::Rests;
+}
+
 // Begins a lead when everything holds
 template <typename Asks>
 void Begin(Facts const& f, Asks const& asks, Result& r)
@@ -762,9 +832,18 @@ void Begin(Facts const& f, Asks const& asks, Result& r)
                         (search.spent && SteeringRules::Ended(search.restMs, f.nowMs))))
         search = Search{};
     Enemies enemies;
-    if (search.spent || (state.shifts >= SHIFTS_PER_FIGHT && !Wrong(Mutant::ShiftsUncounted)) ||
-        (f.casting && !Wrong(Mutant::BeginsCasting)) || f.speed <= 0.0f || !Leadable(f, enemies))
+    Held const held = state.shifts >= SHIFTS_PER_FIGHT && !Wrong(Mutant::ShiftsUncounted) ? Held::Spent
+                      : f.speed <= 0.0f                                                   ? Held::Order
+                      : f.casting && !Wrong(Mutant::BeginsCasting)                        ? Held::Casting
+                      : search.spent                                                      ? Held::Rests
+                      : !Leadable(f, enemies)                                             ? Held::Chaser
+                                                                                          : Held::None;
+    if (held != Held::None)
+    {
+        NoteHeld(state, held, f.nowMs);
+        state.due = state.due && (held == Held::Casting || held == Held::Rests);
         return;
+    }
     Cause kind = Cause::None;
     std::uint32_t causeTests = 0;
     std::size_t const cause = FindCause(f, asks, state, enemies, kind, causeTests);
@@ -772,6 +851,8 @@ void Begin(Facts const& f, Asks const& asks, Result& r)
     {
         r.tests = causeTests;
         search = Search{};
+        state.due = false;
+        NoteHeld(state, Held::None, f.nowMs);
         if (causeTests > TESTS_MAX)
         {
             search.open = search.spent = true;
@@ -788,15 +869,25 @@ void Begin(Facts const& f, Asks const& asks, Result& r)
         search.angle = std::atan2(f.y - f.units[cause].y, f.x - f.units[cause].x);
         r.firstStep = true;
     }
+    state.due = true;
+    if (!state.dueMs)
+        state.dueMs = std::max(f.nowMs, 1u);
     Point at;
     Pass pass = Pass::None;
     bool const found = SearchPoint(f, asks, state, enemies, at, pass, r.tests);
     r.tests += causeTests;
+    NoteHeld(state, search.spent ? Held::Rests : Held::Searches, f.nowMs);
     if (!found)
         return;
     search.open = false;
+    state.due = false;
+    state.dueMs = 0;
     Lead& lead = state.lead;
     lead = Lead{};
+    auto const most = std::max_element(state.holdup.ms.begin(), state.holdup.ms.end());
+    lead.heldMs = *most;
+    lead.heldBy = *most ? static_cast<Held>(most - state.holdup.ms.begin()) : Held::None;
+    state.holdup = Holdup{};
     lead.runs = true;
     lead.cause = kind;
     lead.pass = pass;
@@ -1005,6 +1096,8 @@ Result Step(Facts const& f, State const& kept, Asks const& asks, Entry* out, std
         return r;
     if (f.foreignHas)
     {
+        if (!lead.runs)
+            NoteHeld(r.state, Held::Foreign, f.nowMs);
         lead.yielded = lead.waits = lead.runs;
         return r;
     }

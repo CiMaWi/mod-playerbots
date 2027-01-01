@@ -51,6 +51,7 @@
 #include "EncounterBook.h"
 #include "EnemyHarms.h"
 #include "EnemyPicture.h"
+#include "EventLog.h"
 #include "FlightMap.h"
 #include "FriendMgr.h"
 #include "GatherLive.h"
@@ -102,6 +103,7 @@
 #include "QuestFailRecord.h"
 #include "QuestGroupBoard.h"
 #include "RandomPlayerbotMgr.h"
+#include "RefusedMove.h"
 #include "RouteCheck.h"
 #include "RouteService.h"
 #include "Scene.h"
@@ -235,6 +237,16 @@ void RecordCalculatePath(PathGenerator::PathCall const& call)
     if (PerformanceData* data =
             KeptCallerRow(callerTwoPointRows[std::size_t(call.caller)], "two points by", call.caller))
         data->Record(0);
+}
+
+// From RefusedMove::Hook, on the refusing thread: a row under the bot that is the unit or owns it (id the spell,
+// amount the creature's entry, 0 for the bot itself), for the night check (pathing PF10a)
+void RecordRefusedMove(RefusedMove::Kind kind, Unit& unit, uint32 spellId)
+{
+    static constexpr char const* WORDS[] = {"far", "speed", "floor"};
+
+    if (Player* const owner = unit.GetCharmerOrOwnerPlayerOrPlayerItself())
+        EventLog::Emit(owner, EventLog::EventType::RefusedMove, WORDS[std::size_t(kind)], spellId, unit.GetEntry());
 }
 
 // Acore::JumpArc::AskTimeHook: what a choice of an arc took, as the PerfMonitor row of its name: "jump arc" (the arc of
@@ -514,7 +526,7 @@ public:
     // The caster's map thread, every cast of every player: each part filters first
     void OnPlayerSpellCast(Player* player, Spell* spell, bool /*skipCheck*/) override
     {
-        // G5e: a kick seen used (the kick memory of the bots that see it, tactics.kicksBaited)
+        // G5e: a kick used near the bots that fake casts (tactics.kickSeen, tactics.kicksBaited)
         NoteFakeKickCast(player, spell);
         // awareness-4 AU60d: a kiting step's cast went off (Steer `kite end`)
         Steering::NoteCastDone(player, spell);
@@ -1116,6 +1128,7 @@ public:
         PathGenerator::CornerSearchHook = &RecordCornerSearch;
         BotMotion::SetSwimLimitsHook();
         Acore::JumpArc::AskTimeHook = &RecordJumpAsk;
+        RefusedMove::Hook = &RecordRefusedMove;
         RegisterBotLinkCensus();
         // The stores' forgets of a deleted bot (BotStores::Delete), in order; the roster's comes last (OnStartup)
         BotStores::RegisterForget("random bots", [](uint32 guid) { sRandomPlayerbotMgr.ForgetBot(guid); });

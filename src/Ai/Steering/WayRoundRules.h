@@ -100,7 +100,8 @@ enum class Mutant : std::uint8_t
     GuessThroughThePlayer,
     AnswersLeftWithTheFloor,
     RimAnywhere,
-    NoStepOffTheWall
+    NoStepOffTheWall,
+    UnseenBarsTheEnd
 };
 inline Mutant mutant = Mutant::None;
 inline bool keptShort = false;  // a kept answer that fell short was used: the caller's ground was not asked
@@ -387,9 +388,10 @@ struct Answer
     std::uint8_t questions = 0;
 };
 
-// True when a circle and `margin` lie on the first `within` yards of the route; the walk source starts with MEET_YARDS
-// within the sight and ends without LEAVE_YARDS on all of it. among: bit i for circle i
-inline bool Meets(Input const& in, float margin, float within, std::uint32_t among = 0xFFFFFFFFu)
+// Shows `visit` the spots along the first `within` yards of the route and the seconds until each, a yard apart at most,
+// until it says true; whether it did
+template <typename Visit>
+bool AnySpot(Input const& in, float within, Visit const& visit)
 {
     float yards = 0.0f;
     for (std::size_t i = 0; i + 1 < in.routeCount && yards < within; ++i)
@@ -402,14 +404,39 @@ inline bool Meets(Input const& in, float margin, float within, std::uint32_t amo
             float const along = yards + length * share;
             if (along > within)
                 break;
-            Spot const spot = Between(in.route[i], in.route[i + 1], share);
-            for (std::size_t c = 0; c < std::min(in.circleCount, CIRCLES_MAX); ++c)
-                if ((among >> c & 1u) && EdgeAt(in.circles[c], spot, along / in.speed) < margin)
-                    return true;
+            if (visit(Between(in.route[i], in.route[i + 1], share), along / in.speed))
+                return true;
         }
         yards += length;
     }
     return false;
+}
+
+// True when a circle and `margin` lie on the first `within` yards of the route; the walk source starts with MEET_YARDS
+// within the sight and ends without LEAVE_YARDS on all of it. among: bit i for circle i
+inline bool Meets(Input const& in, float margin, float within, std::uint32_t among = 0xFFFFFFFFu)
+{
+    return AnySpot(in, within,
+                   [&](Spot const& spot, float seconds)
+                   {
+                       for (std::size_t c = 0; c < std::min(in.circleCount, CIRCLES_MAX); ++c)
+                           if ((among >> c & 1u) && EdgeAt(in.circles[c], spot, seconds) < margin)
+                               return true;
+                       return false;
+                   });
+}
+
+// How near the whole route comes to a circle's edge, for a log row; NO_WAY where it passes at another height
+inline float LeastEdge(Input const& in, Circle const& circle)
+{
+    float least = NO_WAY;
+    AnySpot(in, NO_WAY,
+            [&](Spot const& spot, float seconds)
+            {
+                least = std::min(least, EdgeAt(circle, spot, seconds));
+                return false;
+            });
+    return least;
 }
 
 // Out of sight, a circle is no part of the question
@@ -899,7 +926,8 @@ private:
         return shuts;
     }
 
-    // How far a place where the way may end lies outside every circle. walkEnd: the walk's own end, which may lie in
+    // How far a place where the way may end lies outside every circle but those not seen, which only have their price:
+    // a bot that sets out in one would find no end (awareness-8 BA.2). walkEnd: the walk's own end, which may lie in
     // the circle of one creature to fight, or within CELL_MARGIN_YARDS of it (AV.28)
     float EndEdge(Scratch::Sample const& sample, float yards, bool walkEnd) const
     {
@@ -909,6 +937,12 @@ private:
         for (std::uint32_t left = _active; left; left &= left - 1)
         {
             Circle const& circle = _in.circles[Lowest(left)];
+            bool unseen = circle.entry == Entry::Unseen;
+#ifdef WAY_ROUND_RULES_MUTANTS
+            unseen = unseen && !Is(Mutant::UnseenBarsTheEnd);
+#endif
+            if (unseen)
+                continue;
             float const one = EdgeAt(circle, sample.at, yards / _in.speed);
             bool const spared = walkEnd && circle.entry == Entry::Fight && one < CELL_MARGIN_YARDS;
             fights += spared;

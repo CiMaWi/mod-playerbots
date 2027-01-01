@@ -10,13 +10,13 @@
 // (TravelPlaces.h); i) a trip's replans after
 // stuck walks (TravelLegRules.h) on that graph; n) replans after walks off the graph the navmesh refused (WT56) at
 // Thunder Bluff's foot and near a road node, and a source check that the planner holds no slope or climb rule; and
-// w) a crossing through wait points on a hand-made graph; x) the two ends of every ride on one map (WT70g); y) no walk
-// leg holds a wait point's link and no transport leg is without a ride (WT70g-d and its review); z) an end at a node
-// joins the graph there alone at no cost (NodeEnds, with a mutant per rule); q) the search without a goal
-// (TravelRoute::CostsFrom, questing QS20) held against the trip's search node by node, on hand-made graphs and on the
-// shipped graph from the starts of a logged seed.
-// Usage: route-rules-selftest [module root] [dbc dir] [graph dir] [full] (defaults: the current directory,
-// C:/Games/AzerothCore/Server/data/dbc, the shipped graph; full: q) holds every node of every start, minutes)
+// w) a crossing through wait points on a hand-made graph; water) the water's price on a hand-made graph; x) the two
+// ends of every ride on one map (WT70g); y) no walk leg holds a wait point's link and no transport leg is without a
+// ride (WT70g-d and its review); z) an end at a node joins the graph there alone at no cost (NodeEnds, with a mutant
+// per rule); q) the search without a goal (TravelRoute::CostsFrom, questing QS20) held against the trip's search node
+// by node, on hand-made graphs and on the shipped graph from the starts of a logged seed. Usage: route-rules-selftest
+// [module root] [dbc dir] [graph dir] [full] (defaults: the current directory, C:/Games/AzerothCore/Server/data/dbc,
+// the shipped graph; full: q) holds every node of every start, minutes)
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -274,7 +274,7 @@ std::uint32_t NoWalkReplanSelftest(TravelGraph const& graph, std::filesystem::pa
 
     // Thunder Bluff: the mesa's top is its own mesh
     Point const bluffFoot{1, -1290.7f, 172.0f, 67.4f};
-    Point const bluffTop{1, -1274.74f, 121.51f, 134.98f};
+    Point const bluffTop{1, -1283.0f, 108.0f, 132.5f};
     auto const onTop = [&](Point const& at)
     { return at.mapId == 1 && at.z > 120.0f && std::hypot(at.x - bluffTop.x, at.y - bluffTop.y) < 150.0f; };
     auto const below = [&](Point const& at)
@@ -288,7 +288,7 @@ std::uint32_t NoWalkReplanSelftest(TravelGraph const& graph, std::filesystem::pa
     climb.goal = bluffTop;
     Loop const mesa = loop(climb, [&](TravelLegs::Waypoint const& from, TravelLegs::Waypoint const& to)
                            { return (onTop(from.at) && below(to.at)) || (below(from.at) && onTop(to.at)); });
-    check(mesa.proposedDirect, "Thunder Bluff: the planner does not propose the 86 yd direct walk from the foot");
+    check(mesa.proposedDirect, "Thunder Bluff: the planner does not propose the 92 yd direct walk from the foot");
     check(!mesa.refused.empty() && !mesa.repeated && !mesa.outcome.empty(),
           "Thunder Bluff: a refused walk was planned again, or the refusals did not end within MAX_REPLANS");
     notes.push_back("n) Thunder Bluff foot -> mesa, refused:" + mesa.story + ", then " + mesa.outcome);
@@ -2484,7 +2484,7 @@ std::uint32_t RoadPriceSelftest(std::vector<std::string>& failures)
                               graph.GetNode(link.to).kind == TravelNodeKind::Road;
             bool const join = !road && (graph.GetNode(link.from).kind == TravelNodeKind::Road ||
                                         graph.GetNode(link.to).kind == TravelNodeKind::Road);
-            float const discount = TravelRoute::RoadDiscount(graph, link, RUN, RUN);
+            float const discount = TravelRoute::RoadDiscount(graph, link, RUN);
             roadLinks += road;
             joins += join;
             priced =
@@ -2562,13 +2562,202 @@ std::uint32_t RoadPriceSelftest(std::vector<std::string>& failures)
     return checks;
 }
 
+// water) The water's price (pathing-supervised PS.13), on one map: S - A, over a river to B, on to G, and off G an
+//    islet I that only a swim reaches. A and B are joined by a ford of 100 yd with 30 swum (220 yd at the price of 5,
+//    16 s) and by a dry way round, in some cases by a ride too. R1 and R2 are road nodes joined by a link that swims
+std::uint32_t WaterPriceSelftest(std::vector<std::string>& failures)
+{
+    std::uint32_t checks = 0;
+    auto const check = [&](bool ok, std::string const& what)
+    {
+        ++checks;
+        if (!ok)
+            failures.push_back("water) " + what);
+    };
+    enum : std::uint32_t
+    {
+        S,
+        A,
+        B,
+        G,
+        D,
+        I,
+        R1,
+        R2
+    };
+    constexpr float RUN = 7.0f;
+    constexpr float SWIM = 4.72f;
+    constexpr float FORD_SECONDS = 70.0f / RUN + 30.0f / SWIM;
+    constexpr float ENDS_SECONDS = 200.0f / RUN;  // S - A and B - G
+    constexpr std::uint32_t TRIGGER = 2;          // TravelLinkType::Portal
+    constexpr std::uint32_t CLICKED = 6;          // TravelLinkType::StaticPortal
+    auto const build = [&](TravelGraph& graph, float roundYards, std::uint32_t rideType = 0, float rideSeconds = 0.0f)
+    {
+        std::array<TravelRoute::Point, 8> const at{{{0, 0.0f, 0.0f, 0.0f},
+                                                    {0, 100.0f, 0.0f, 0.0f},
+                                                    {0, 200.0f, 0.0f, 0.0f},
+                                                    {0, 300.0f, 0.0f, 0.0f},
+                                                    {0, 150.0f, 40.0f, 0.0f},
+                                                    {0, 500.0f, 0.0f, 0.0f},
+                                                    {0, 0.0f, 3000.0f, 0.0f},
+                                                    {0, 100.0f, 3000.0f, 0.0f}}};
+        TravelGraphBuilder builder;
+        for (std::uint32_t node = S; node <= R2; ++node)
+            builder.AddNode(node, "n" + std::to_string(node), 0, at[node].x, at[node].y, at[node].z, -1,
+                            node >= R1 ? "road" : "");
+        auto const link = [&builder](std::uint32_t from, std::uint32_t to, float yards, float swum,
+                                     std::uint32_t type = 1, float seconds = 0.0f)
+        {
+            for (auto const& [a, b] : {std::pair{from, to}, std::pair{to, from}})
+            {
+                TravelGraphBuilder::LinkRow row;
+                row.fromId = a;
+                row.toId = b;
+                row.type = type;
+                row.object = type == 1 ? 0 : 1;
+                row.distance = yards;
+                row.swim = swum;
+                row.extraCost = seconds;
+                builder.AddLink(row);
+            }
+        };
+        link(S, A, 100.0f, 0.0f);
+        link(A, B, 100.0f, 30.0f);
+        link(B, G, 100.0f, 0.0f);
+        link(A, D, roundYards / 2.0f, 0.0f);
+        link(D, B, roundYards / 2.0f, 0.0f);
+        link(G, I, 200.0f, 200.0f);
+        link(R1, R2, 100.0f, 40.0f);
+        if (rideType)
+            link(A, B, 0.1f, 0.0f, rideType, rideSeconds);
+        std::string error;
+        builder.EndLinks(error);
+        builder.AddPoint(S, A, 0, 0, 0.0f, 0.0f, 0.0f);
+        builder.Finish(graph, error);
+        graph.Publish(0, 0);
+        check(error.empty() && graph.IsReady(), "the river's graph builds: " + error);
+    };
+    TravelRoute::Request request;
+    request.snapshot.runSpeed = RUN;
+    request.snapshot.swimSpeed = SWIM;
+    request.snapshot.position = {0, 0.0f, 0.0f, 0.0f};
+    request.goal = {0, 300.0f, 0.0f, 0.0f};
+    TravelRoute::Params const priced;
+    TravelRoute::Params dijkstra;
+    dijkstra.heuristic = false;
+    TravelRoute::Params timed;
+    timed.waterPrice = 0.0f;
+    // The route's seconds are `between` and the two ends' walks, with the heuristic and without
+    auto const takes = [&](TravelGraph const& graph, TravelRoute::Params const& params, float between, bool rides,
+                           std::string const& what)
+    {
+        TravelRoute::Result const route = TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, params);
+        bool const rode = std::any_of(route.legs.begin(), route.legs.end(), [](TravelRoute::Leg const& leg)
+                                      { return leg.type != TravelRoute::LegType::Walk; });
+        check(route.ok && std::fabs(route.totalSeconds - (ENDS_SECONDS + between)) < 0.05f && rode == rides,
+              what + ": " + std::to_string(route.totalSeconds) + " s, not " + std::to_string(ENDS_SECONDS + between) +
+                  (rode ? ", rides" : ", walks"));
+    };
+
+    TravelGraph shortRound;
+    build(shortRound, 210.0f);
+    takes(shortRound, priced, 210.0f / RUN, false, "a dry way of 210 yd is walked before a ford of 220 at the price");
+    takes(shortRound, dijkstra, 210.0f / RUN, false, "the same without the heuristic");
+    takes(shortRound, timed, FORD_SECONDS, false, "without the price the quicker ford is swum");
+    TravelGraph longRound;
+    build(longRound, 230.0f);
+    takes(longRound, priced, FORD_SECONDS, false, "a ford of 220 yd at the price is swum before 230 dry, at its time");
+    takes(longRound, dijkstra, FORD_SECONDS, false, "the same without the heuristic");
+
+    // A ride quicker than the dry way (30 s) and slower than the ford (16 s) is not taken; one quicker than the ford is
+    TravelGraph slowRide;
+    build(slowRide, 210.0f, CLICKED, 20.0f);
+    takes(slowRide, priced, 210.0f / RUN, false, "no ride wins by the water's price alone");
+    TravelGraph quickRide;
+    build(quickRide, 210.0f, CLICKED, 10.0f);
+    takes(quickRide, priced, 10.0f, true, "a ride quicker than the ford is taken");
+    TravelGraph trigger;
+    build(trigger, 210.0f, TRIGGER, 20.0f);
+    takes(trigger, priced, 20.0f, true, "an area trigger is walked through as a dry way");
+
+    // What the trip's log row says of a found route: its yards on foot and the swum ones, a ride's not among them
+    auto const walks = [&](TravelGraph const& graph, float yards, float swum, std::string const& what)
+    {
+        TravelRoute::Result const route = TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, priced);
+        TravelRoute::FootYards const foot = TravelRoute::FootYardsOf(graph, route.legs);
+        check(std::fabs(foot.yards - yards) < 0.01f && std::fabs(foot.swum - swum) < 0.01f,
+              what + ": " + std::to_string(foot.yards) + " yd on foot, " + std::to_string(foot.swum) + " swum");
+    };
+    walks(shortRound, 410.0f, 0.0f, "the dry way round");
+    walks(longRound, 300.0f, 30.0f, "over the ford");
+    walks(quickRide, 200.0f, 0.0f, "by the ride");
+    request.snapshot.position.y = -30.0f;
+    walks(longRound, std::hypot(300.0f, 30.0f), 0.0f, "from beside S, straight to the goal's node");
+    request.snapshot.position.y = 0.0f;
+    check(TravelRoute::FootYardsOf(shortRound, {}).yards == 0.0f, "no route has no yards");
+
+    // The islet: its swim is the only way. Without a goal its choice (S - G and 1000 yd) lies beyond a bound of 150 s,
+    // its seconds do not
+    TravelRoute::NodeCosts const near =
+        TravelRoute::CostsFrom(shortRound, request, TravelRoute::StuckEdges{}, priced, 150.0f);
+    TravelRoute::NodeCosts const far =
+        TravelRoute::CostsFrom(shortRound, request, TravelRoute::StuckEdges{}, priced, 1800.0f);
+    std::uint32_t const islet = shortRound.IndexOfId(I);
+    float const toG = ENDS_SECONDS + 210.0f / RUN;
+    request.goal = {0, 500.0f, 0.0f, 0.0f};
+    takes(shortRound, priced, 210.0f / RUN + 200.0f / SWIM, false, "an islet that only a swim reaches");
+    check(std::fabs(far.seconds[shortRound.IndexOfId(G)] - toG) < 0.05f &&
+              std::fabs(far.seconds[islet] - (toG + 200.0f / SWIM)) < 0.05f &&
+              near.seconds[islet] == TravelRoute::UNREACHED && near.seconds[shortRound.IndexOfId(G)] == far.seconds[G],
+          "without a goal: G " + std::to_string(far.seconds[shortRound.IndexOfId(G)]) + " s, the islet " +
+              std::to_string(far.seconds[islet]) + " s, within 150 s " + std::to_string(near.seconds[islet]));
+
+    // The two prices of one link: a road's discount leaves its swum yards out; a swim is never cheaper than its time
+    for (TravelGraphLink const& link : shortRound.LinksOf(shortRound.IndexOfId(R1)))
+    {
+        float const discount = TravelRoute::RoadDiscount(shortRound, link, RUN);
+        float const surcharge = TravelRoute::WaterSurcharge(link, RUN, SWIM, TravelRoute::WATER_PRICE);
+        check(std::fabs(discount - (1.0f - TravelRoute::ROAD_PRICE) * 60.0f / RUN) < 0.001f &&
+                  std::fabs(TravelRoute::WalkSeconds(link, RUN, SWIM) - discount + surcharge -
+                            (TravelRoute::ROAD_PRICE * 60.0f + TravelRoute::WATER_PRICE * 40.0f) / RUN) < 0.001f &&
+                  TravelRoute::WaterSurcharge(link, SWIM * TravelRoute::WATER_PRICE * 2.0f, SWIM,
+                                              TravelRoute::WATER_PRICE) == 0.0f,
+              "a road that swims: discount " + std::to_string(discount) + " s, surcharge " + std::to_string(surcharge));
+    }
+    return checks;
+}
+
+// Whether a node's seconds without a goal differ from its trip's for the water's price alone (CostsFrom's note): the
+// one search to it with every ride has those seconds and takes a ride the quickest route does not
+bool RidesForWater(TravelGraph const& graph, TravelRoute::Request const& trip, TravelRoute::Params const& params,
+                   float seconds)
+{
+    auto const search = [&](float waterPrice, TravelRoute::WayTaken& taken)
+    {
+        TravelRoute::Params with = params;
+        with.waterPrice = waterPrice;
+        return TravelRoute::GraphSearch(graph, trip, TravelRoute::StuckEdges{}, with, TravelRoute::FlyClosures{}, true,
+                                        nullptr, nullptr, &taken);
+    };
+    TravelRoute::WayTaken priced;
+    TravelRoute::WayTaken quickest;
+    TravelRoute::Result const route = search(params.waterPrice, priced);
+    search(0.0f, quickest);
+    return route.ok && std::fabs(route.totalSeconds - seconds) <= 0.001f * seconds &&
+           std::any_of(
+               priced.rides.begin(), priced.rides.end(), [&quickest](TravelRoute::Ride const& ride)
+               { return std::find(quickest.rides.begin(), quickest.rides.end(), ride) == quickest.rides.end(); });
+}
+
 // q) The search without a goal (TravelRoute::CostsFrom, questing QS20) held against the trip's search, node by node,
 //    on hand-made graphs and on the shipped graph from COSTS_STARTS starts of a logged seed:
 //    q1) a bot that does not fly: every node it prices that is no wait stop and lies beyond DIRECT_YARDS of the start
 //        and of the bind point has Search's seconds to that node's point (heuristic off); from a start the retry
-//        served Search is never above and may be below; the bounded search is the whole one cut at the bound; the
-//        nodes it does not price are counted by cause. Of two nodes at one point a trip ends at the first: Search
-//        is held to that node's seconds, and the line prints how far the other's own lie from them
+//        served a trip's goal joins the nodes beside its own too: with its goal joined at the node alone Search has the
+//        node's seconds, and with all of them never a dearer choice, though it may take more seconds (water and roads
+//        count by their prices); the bounded search is the whole one cut at the bound; the nodes it does not price are
+//        counted by cause. Of two nodes at one point a trip ends at the first: Search is held to that node's seconds,
+//        and the line prints how far the other's own lie from them
 //    q2) a bot that may fly (no flight maps, a purse no fare exhausts) from starts on Outland and Northrend: never
 //        below Search from a start the retry did not serve; the two prices' ratio is a reading
 //    q3) the time of one CostsFrom beside COSTS_TIMED_TRIPS Search calls, a reading
@@ -2606,6 +2795,11 @@ struct CostsTally
     // and the nodes they left unsettled (NOT_SEARCHED)
     std::uint64_t wantedCut{0};
     std::uint64_t unsettled{0};
+    std::uint64_t ridesForWater{0};  // priced over a ride that a trip takes no part of (RidesForWater)
+    std::uint64_t waterBeyond{0};    // not priced: its seconds are within the bound, its choice with its swims is not
+    std::uint64_t waterApart{0};     // of them: the search to the node takes other seconds, so its way is unknown
+    std::uint64_t slowForWater{0};   // q2: priced below its trip, which takes no ride for the water alone
+    std::uint64_t slowBeside{0};   // q1, from a retried start: its trip ends by a node beside it, for a cheaper choice
     std::uint64_t searchBelow{0};  // from those: nodes Search reaches cheaper
     std::uint64_t searchAbove{0};  // q2, from those: nodes a flyer's Search reaches dearer
     std::string firstAbove;
@@ -2667,6 +2861,11 @@ struct CostsTally
         retriedStarts += other.retriedStarts;
         wantedCut += other.wantedCut;
         unsettled += other.unsettled;
+        ridesForWater += other.ridesForWater;
+        waterBeyond += other.waterBeyond;
+        waterApart += other.waterApart;
+        slowForWater += other.slowForWater;
+        slowBeside += other.slowBeside;
         searchBelow += other.searchBelow;
         if (!searchAbove)
             firstAbove = other.firstAbove;
@@ -2683,6 +2882,26 @@ struct CostsTally
         }
     }
 };
+
+// What the choice counted for a found route: its seconds, its links' swims at the water's price and its roads' dry
+// yards at theirs (WaterSurcharge, RoadDiscount)
+float ChoiceSeconds(TravelGraph const& graph, TravelRoute::Snapshot const& bot, TravelRoute::Params const& params,
+                    TravelRoute::Result const& route)
+{
+    float const runSpeed = std::max(bot.runSpeed, 1.0f);
+    float const swimSpeed = std::max(bot.swimSpeed, 1.0f);
+    float choice = route.totalSeconds;
+    for (TravelRoute::Leg const& leg : route.legs)
+        for (std::size_t i = 1; leg.type == TravelRoute::LegType::Walk && i < leg.nodes.size(); ++i)
+            for (TravelGraphLink const& link : graph.LinksOf(leg.nodes[i - 1]))
+                if (link.to == leg.nodes[i] && link.type == TravelLinkType::Walk)
+                {
+                    choice += TravelRoute::WaterSurcharge(link, runSpeed, swimSpeed, params.waterPrice) -
+                              TravelRoute::RoadDiscount(graph, link, runSpeed);
+                    break;
+                }
+    return choice;
+}
 
 // The node a trip to a node's own point ends at (GraphSearch's goal join with no walk or place refused): the nearest
 // that is no wait stop, another node than the asked one where two stand at one point
@@ -2707,6 +2926,8 @@ void HoldWalker(TravelGraph const& graph, TravelRoute::Request const& request, s
 {
     TravelRoute::Params dijkstra;
     dijkstra.heuristic = false;
+    TravelRoute::Params quickest = dijkstra;
+    quickest.waterPrice = 0.0f;
     TravelRoute::Snapshot const& bot = request.snapshot;
     TravelRoute::NodeCosts const costs =
         TravelRoute::CostsFrom(graph, request, TravelRoute::StuckEdges{}, dijkstra, COSTS_BOUND_SECONDS);
@@ -2759,7 +2980,22 @@ void HoldWalker(TravelGraph const& graph, TravelRoute::Request const& request, s
         TravelRoute::Point const point{at.mapId, at.x, at.y, at.z};
         float const priced = costs.seconds[node];
         float const unbound = whole.seconds[node];
-        if (priced != (unbound <= COSTS_BOUND_SECONDS ? unbound : TravelRoute::UNREACHED))
+        if (priced == TravelRoute::UNREACHED && unbound <= COSTS_BOUND_SECONDS)
+        {
+            ++tally.waterBeyond;
+            // The same search with the node as its goal: its way is the node's where it takes the node's seconds
+            TravelRoute::Request toNode = request;
+            toNode.goal = point;
+            TravelRoute::Result const way = TravelRoute::GraphSearch(graph, toNode, TravelRoute::StuckEdges{}, dijkstra,
+                                                                     TravelRoute::FlyClosures{});
+            float const choice = ChoiceSeconds(graph, bot, dijkstra, way);
+            if (!way.ok || std::fabs(way.totalSeconds - unbound) > 0.01f)
+                ++tally.waterApart;
+            else if (choice <= COSTS_BOUND_SECONDS)
+                tally.Break("water", label + ", node " + std::to_string(at.id) + ": no price, though its choice of " +
+                                         std::to_string(choice) + " s lies within the bound");
+        }
+        else if (priced != (unbound <= COSTS_BOUND_SECONDS ? unbound : TravelRoute::UNREACHED))
             tally.Break("cut", label + ", node " + std::to_string(at.id) + ": " + std::to_string(priced) +
                                    " s within the bound, " + std::to_string(unbound) + " s without one");
         std::uint32_t const joined = at.waitStop ? node : TripNodeAt(graph, point);
@@ -2797,8 +3033,29 @@ void HoldWalker(TravelGraph const& graph, TravelRoute::Request const& request, s
         float const search = route.ok ? route.totalSeconds : TravelRoute::UNREACHED;
         if (costs.retried)
         {
+            TravelRoute::Request alone = trip;
+            alone.goalEnd = {true, {{node, 0.0f}}};
+            TravelRoute::Result const own = TravelRoute::Search(graph, alone, TravelRoute::StuckEdges{}, dijkstra);
+            float const ownSeconds = own.ok ? own.totalSeconds : TravelRoute::UNREACHED;
+            if (std::fabs(ownSeconds - priced) > 0.01f)
+            {
+                if (RidesForWater(graph, alone, dijkstra, priced))
+                    ++tally.ridesForWater;
+                else
+                    tally.Break("differs", CostsLine(label + ", joined alone", at, priced, ownSeconds));
+            }
+            auto const choice = [&](TravelRoute::Request const& asked)
+            {
+                return ChoiceSeconds(graph, bot, quickest,
+                                     TravelRoute::Search(graph, asked, TravelRoute::StuckEdges{}, quickest));
+            };
             if (search > priced)
-                tally.Break("above", CostsLine(label, at, priced, search));
+            {
+                if (route.ok && choice(trip) <= choice(alone) + 0.01f)
+                    ++tally.slowBeside;
+                else
+                    tally.Break("above", CostsLine(label, at, priced, search));
+            }
             else if (search < priced)
                 ++tally.searchBelow;
             continue;
@@ -2808,16 +3065,23 @@ void HoldWalker(TravelGraph const& graph, TravelRoute::Request const& request, s
             tally.firstApart = label + ", node " + std::to_string(at.id) + " at " + std::to_string(priced) +
                                " s stands at node " + std::to_string(graph.GetNode(joined).id) +
                                "'s point, where a trip ends at " + std::to_string(whole.seconds[joined]) + " s";
-        if (search != whole.seconds[joined])
+        if (search != whole.seconds[joined] && RidesForWater(graph, trip, dijkstra, whole.seconds[joined]))
+            ++tally.ridesForWater;
+        else if (search != whole.seconds[joined])
             tally.Break("differs", CostsLine(label, at, whole.seconds[joined], search));
     }
 }
 
-// q2) for one start; the float slack is selftest f)'s between A* and Dijkstra
+// q2) for one start; the float slack is selftest f)'s between A* and Dijkstra. With the water's price a trip may take
+// more seconds than its node has here: it takes no ride for the water alone (TripSearch). What the trip counts without
+// the price is then still no more than the node's seconds
 void HoldFlyer(TravelGraph const& graph, TravelRoute::Request const& request, std::string const& label,
-               CostsTally& tally, std::uint32_t every = 1, std::uint32_t phase = 0)
+               CostsTally& tally, float waterPrice, std::uint32_t every = 1, std::uint32_t phase = 0)
 {
-    TravelRoute::Params const production;
+    TravelRoute::Params production;
+    production.waterPrice = waterPrice;
+    TravelRoute::Params quickest;
+    quickest.waterPrice = 0.0f;
     TravelRoute::NodeCosts const costs =
         TravelRoute::CostsFrom(graph, request, TravelRoute::StuckEdges{}, production, COSTS_BOUND_SECONDS);
     std::uint32_t const nodeCount = static_cast<std::uint32_t>(graph.NodeCount());
@@ -2853,9 +3117,13 @@ void HoldFlyer(TravelGraph const& graph, TravelRoute::Request const& request, st
         }
         ++tally.compared;
         tally.twins += joined != node ? 1 : 0;
-        if (priced + 0.001f * priced + 0.05f < search)
+        if (float const most = priced + 0.001f * priced + 0.05f; most < search)
         {
-            if (!costs.retried)
+            if (waterPrice > 0.0f && route.ok &&
+                ChoiceSeconds(graph, trip.snapshot, quickest,
+                              TravelRoute::Search(graph, trip, TravelRoute::StuckEdges{}, quickest)) <= most)
+                ++tally.slowForWater;
+            else if (!costs.retried)
                 tally.Break("below", CostsLine(label, at, priced, search));
             else if (!tally.searchAbove++)
                 tally.firstAbove = CostsLine(label, at, priced, search);
@@ -3241,7 +3509,7 @@ std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vecto
                            : std::to_string(found->second.first) + " nodes, first " + found->second.second));
         }
     };
-    std::vector<std::string> const walkerRules{"cut", "differs", "above", "wanted"};
+    std::vector<std::string> const walkerRules{"cut", "differs", "above", "wanted", "water"};
     auto const costsOf = [](TravelGraph const& on, TravelRoute::Request const& request, float bound)
     { return TravelRoute::CostsFrom(on, request, TravelRoute::StuckEdges{}, {}, bound); };
     auto const price = [&costsOf](TravelGraph const& on, TravelRoute::Request const& request, std::uint32_t id)
@@ -3357,7 +3625,7 @@ std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vecto
     flyer.snapshot.flyNorthrend = true;
     flyer.snapshot.flySpeed = 7.0f * 3.8f;
     CostsTally madeFlown;
-    HoldFlyer(air, flyer, "x's coast", madeFlown);
+    HoldFlyer(air, flyer, "x's coast", madeFlown, 0.0f);
     check(madeFlown.compared > 5 && !madeFlown.ratios.empty() &&
               *std::max_element(madeFlown.ratios.begin(), madeFlown.ratios.end()) > 1.0f && madeFlown.onlySearch == 3,
           "x's coast flown: " + std::to_string(madeFlown.compared) + " nodes compared, only Search reaches " +
@@ -3366,11 +3634,11 @@ std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vecto
     // on the first try (500 yd at 17.5 yd/s and the overhead) and is kept; the retry's walk by N takes 415 yd at 14
     TravelRoute::Request pocket = flyer;
     pocket.snapshot.position = {TravelRoute::FLY_MAP_NORTHREND, 3000.0f, 0.0f, 100.0f};
-    HoldFlyer(air, pocket, "x's T", madeFlown);
+    HoldFlyer(air, pocket, "x's T", madeFlown, 0.0f);
     pocket.snapshot.runSpeed = 14.0f;
     pocket.snapshot.flySpeed = 7.0f * 2.5f;
     CostsTally slow;
-    HoldFlyer(air, pocket, "x's T, a slow flyer", slow);
+    HoldFlyer(air, pocket, "x's T, a slow flyer", slow, 0.0f);
     check(slow.retriedStarts == 1 && slow.searchAbove == 1 && slow.broken.empty(),
           "a slow flyer at the dead start T: " + std::to_string(slow.retriedStarts) + " retried, Search above at " +
               std::to_string(slow.searchAbove) + " (" + slow.firstAbove + ")");
@@ -3500,6 +3768,7 @@ std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vecto
     // q1 and q2 on the shipped graph. A tight purse must shape prices, or the fare case shows nothing
     std::vector<CostsTally> walked(COSTS_STARTS);
     std::vector<CostsTally> flown(COSTS_STARTS);
+    std::vector<CostsTally> flownPriced(COSTS_STARTS);
     std::vector<std::uint32_t> fareShaped(COSTS_STARTS, 0);
     std::uint32_t const every = everyNode ? 1 : COSTS_EVERY;
     std::string const share =
@@ -3512,7 +3781,8 @@ std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vecto
             std::uint32_t const i = task / 2;
             if (task % 2)
             {
-                HoldFlyer(graph, flyers[i], flyerLabels[i], flown[i], every, i);
+                HoldFlyer(graph, flyers[i], flyerLabels[i], flown[i], 0.0f, every, i);
+                HoldFlyer(graph, flyers[i], flyerLabels[i], flownPriced[i], TravelRoute::WATER_PRICE, every, i);
                 return;
             }
             HoldWalker(graph, starts[i], labels[i], walked[i], every, i);
@@ -3532,15 +3802,18 @@ std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vecto
     double const heldSeconds = micros(held) / 1000000.0;
     CostsTally walkers;
     CostsTally fliers;
+    CostsTally fliersPriced;
     std::uint64_t shaped = 0;
     for (std::uint32_t i = 0; i < COSTS_STARTS; ++i)
     {
         walkers.Add(walked[i]);
         fliers.Add(flown[i]);
+        fliersPriced.Add(flownPriced[i]);
         shaped += fareShaped[i];
     }
     kept(walkers, "q1) shipped graph:", walkerRules);
     kept(fliers, "q2) shipped graph:", {"below"});
+    kept(fliersPriced, "q2) shipped graph, the water's price:", {"below"});
     check(walkers.compared > 1000 && shaped > 0, "q1) shipped graph: " + std::to_string(walkers.compared) +
                                                      " nodes compared, a tight purse shaped " + std::to_string(shaped) +
                                                      " prices");
@@ -3560,10 +3833,13 @@ std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vecto
         share + ": " + std::to_string(walkers.compared) + " priced nodes held against Search (heuristic off), " +
         std::to_string(walkers.Broken("differs")) + " differ; " + std::to_string(walkers.retriedStarts) +
         " starts served by the retry (Search below at " + std::to_string(walkers.searchBelow) + " nodes, above at " +
-        std::to_string(walkers.Broken("above")) + "); left out " + std::to_string(walkers.waitStops) +
-        " wait stops and " + std::to_string(walkers.near) +
+        std::to_string(walkers.slowBeside) + " for a cheaper choice and at " + std::to_string(walkers.Broken("above")) +
+        " without); left out " + std::to_string(walkers.waitStops) + " wait stops and " + std::to_string(walkers.near) +
         " within 100 yd of the start or the bind point; not priced: " + std::to_string(walkers.beyond) +
-        " beyond the bound, " + std::to_string(walkers.noRoute) + " no route, " + std::to_string(walkers.retryAlone) +
+        " beyond the bound, " + std::to_string(walkers.waterBeyond) + " beyond it for their swims alone (" +
+        std::to_string(walkers.waterApart) + " of them at no trip's seconds), " +
+        std::to_string(walkers.ridesForWater) + " priced over a ride their trip does not take, " +
+        std::to_string(walkers.noRoute) + " no route, " + std::to_string(walkers.retryAlone) +
         " by Search's retry alone; " + std::to_string(walkers.twins) + " compared by a node at the same point (" +
         std::to_string(walkers.twinsApart) + " of them priced apart from it" +
         (walkers.twinsApart ? ", first " + walkers.firstApart : std::string()) + "); of every node of a start " +
@@ -3587,9 +3863,11 @@ std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vecto
         " flyers on maps 530 and 571, no flight maps, bound 30 min, " + share + ": " + std::to_string(fliers.compared) +
         " priced nodes held against Search (A*), CostsFrom below at " + std::to_string(fliers.Broken("below")) +
         "; CostsFrom / Search " + ratios(fliers.ratios) + ", on the start's map " + ratios(fliers.ownRatios) + "; " +
-        std::to_string(fliers.onlySearch) + " nodes of the start's map only Search reaches within the bound; " +
-        std::to_string(fliers.retriedStarts) + " starts served by the retry (Search above at " +
-        std::to_string(fliers.searchAbove) + " nodes" +
+        std::to_string(fliers.onlySearch) +
+        " nodes of the start's map only Search reaches within the bound; with the water's price " +
+        std::to_string(fliersPriced.compared) + " held, " + std::to_string(fliersPriced.slowForWater) +
+        " below their trips, which take no ride for the water alone; " + std::to_string(fliers.retriedStarts) +
+        " starts served by the retry (Search above at " + std::to_string(fliers.searchAbove) + " nodes" +
         (fliers.searchAbove ? ", first " + fliers.firstAbove : std::string()) + "); " + std::to_string(deadFlyNodes) +
         " of the two maps' " + std::to_string(flyNodes[0].size() + flyNodes[1].size()) + " nodes have no link out");
     // Logic cost LG19: a search's working memory is its thread's own (TravelRoute::SearchMemory). The same searches on
@@ -3798,6 +4076,7 @@ int main(int argc, char** argv)
     checks += timed("portal", PortalGateSelftest(failures));
     checks += timed("shutin", ShutInSelftest(failures));
     checks += timed("road", RoadPriceSelftest(failures));
+    checks += timed("water", WaterPriceSelftest(failures));
     checks += timed("roundabout", RoundaboutSelftest(failures));
     checks += timed("costs", CostsSelftest(graph, everyNode, failures, notes));
     auto const selftestMs =

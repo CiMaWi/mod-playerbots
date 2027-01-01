@@ -156,6 +156,7 @@ struct Query
     Store search;
     float walk = FightCoverRules::SEARCH_WALK_YARDS;  // no place farther than this
     bool healers = true;                              // enemy healers are hidden from too
+    bool slices = true;                               // FightCoverRules::Begin's, for higher enemies
     bool floored = false;                             // the floor for that walk is whole
     std::array<FightCoverRules::Sweep, HIDDEN_ENEMIES> sweeps;
     std::array<std::uint64_t, HIDDEN_ENEMIES> enemies{};
@@ -178,8 +179,9 @@ enum class Answer : std::uint8_t
 // Whether the next Ask needs a Begin: no question runs, it was another one, nobody asked for a second, or the bot has
 // left its floor
 bool Over(Player* bot, Query const& query, float walk, bool healers, std::uint32_t nowMs);
-// `enemies`: the perceived enemy players to hide from, the nearest first
-void Begin(Player* bot, Query& query, std::span<std::uint64_t const> enemies, float walk, bool healers,
+// `enemies`: the perceived enemy players to hide from, the nearest first; `slices` false: the bot is under fire, and a
+// higher enemy costs no more rays than a level one (some short shadows are missed)
+void Begin(Player* bot, Query& query, std::span<std::uint64_t const> enemies, float walk, bool healers, bool slices,
            std::uint32_t nowMs);
 // Asks on with at most RAYS_STEP rays, counted in `rays`. An enemy that is gone or no longer perceived drops out: from
 // then on it is the memory's, whose discs no place may lie in

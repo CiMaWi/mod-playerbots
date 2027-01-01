@@ -77,6 +77,13 @@ namespace
 {
 uint32 constexpr HEARTHSTONE_CAST_SPELL = 8690;  // the stone's spell (NewRpgRoute.cpp's HEARTHSTONE_SPELL)
 float constexpr SNAP_LIFT_YARDS = 0.5f;          // the short move ends this far over the floor
+
+// Whether the bot stands at a live off_mesh spot: a recovery that left it there is not asked again while it lives
+bool AtLiveOffMeshSpot(Player* bot, PlayerbotAI* botAI)
+{
+    WorldTravel::SightPoint const here{bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    return FailedAttempts::StartRefusedBy(botAI->GetTravel().Failures(), here, getMSTime(), false) == "off_mesh";
+}
 }  // namespace
 
 bool NewRpgBaseAction::BotOffMesh()
@@ -375,8 +382,7 @@ WorldTravel::StuckCause NewRpgBaseAction::GiveUpWalk(WorldPosition const& dest)
 {
     // At a live off_mesh spot a recovery did not take: one Stuck off_mesh per spot and expiry, so two in a row at one
     // spot mean that a recovery did not take. Off the mesh the destination is not to blame
-    WorldTravel::SightPoint const here{bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
-    if (FailedAttempts::StartRefusedBy(botAI->GetTravel().Failures(), here, getMSTime(), false) == "off_mesh")
+    if (AtLiveOffMeshSpot(bot, botAI))
         return WorldTravel::StuckCause::OffMesh;
     WorldTravel::StuckCause const cause = ClassifyGiveUp(dest);
     if (cause == WorldTravel::StuckCause::OffMesh)
@@ -389,6 +395,16 @@ bool NewRpgBaseAction::MoveRandomNear(float moveStep, MovementPriority priority,
     if (IsWaitingForLastMove(priority))
         return false;
 
+    // From a place off the mesh no sample is carried: first the way back that trips take, asked once while its entry in
+    // the record of failed attempts lives
+    if (BotOffMesh())
+    {
+        if (AtLiveOffMeshSpot(bot, botAI))
+            return false;
+        RecoverOffMesh();
+        return true;
+    }
+
     float const x = bot->GetPositionX();
     float const y = bot->GetPositionY();
     float const z = bot->GetPositionZ();
@@ -398,16 +414,28 @@ bool NewRpgBaseAction::MoveRandomNear(float moveStep, MovementPriority priority,
     {
         float const distance = (0.4f + rand_norm() * 0.6f) * moveStep;
         float const angle = static_cast<float>(rand_norm()) * 2.0f * static_cast<float>(M_PI);
-        if (OrderRoamSample(x + distance * std::cos(angle), y + distance * std::sin(angle), z, priority))
+        if (OrderRoamSample(x + distance * std::cos(angle), y + distance * std::sin(angle), z, priority,
+                            RoamKind::Wander))
             return true;
     }
     return false;
 }
 
-bool NewRpgBaseAction::OrderRoamSample(float x, float y, float z, MovementPriority priority)
+bool NewRpgBaseAction::OrderRoamSample(float x, float y, float z, MovementPriority priority, RoamKind kind)
 {
     Map* const map = bot->GetMap();
-    if (!map->CanReachPositionAndGetValidCoords(bot, x, y, z))
+    // Judged from the floor its walk starts on: a bot that stands on a thing over that floor (a canopy, a crate) would
+    // find every sample too steep below it
+    float fromX = bot->GetPositionX();
+    float fromY = bot->GetPositionY();
+    float fromZ = bot->GetPositionZ();
+    if (!bot->IsInWater() && !bot->IsFlying() && !bot->GetTransport())
+        NavMeshSnap::Nearest(map, fromX, fromY, fromZ, WorldTravel::OFF_MESH_ACROSS_YARDS,
+                             WorldTravel::OFF_MESH_VERTICAL_YARDS);
+    // No slope check for a wander: it compares the two ends' heights with the body's, so a short bot would never step
+    // off a counter. The ray on the mesh and the path below judge the way
+    bool const wanders = kind == RoamKind::Wander;
+    if (!map->CanReachPositionAndGetValidCoords(bot, fromX, fromY, fromZ, x, y, z, true, !wanders))
         return false;
     if (map->IsInWater(bot->GetPhaseMask(), x, y, z, bot->GetCollisionHeight()))
         return false;
@@ -417,7 +445,8 @@ bool NewRpgBaseAction::OrderRoamSample(float x, float y, float z, MovementPriori
     G3D::Vector3 const& end = path.GetActualEndPosition();
     uint32 const type = path.GetPathType();
     float const endYards = std::sqrt((end.x - x) * (end.x - x) + (end.y - y) * (end.y - y) + (end.z - z) * (end.z - z));
-    if (!::GoTo::RoamCarried(type, endYards))
+    float const leastYards = wanders ? ::GoTo::ROAM_STEP_YARDS : 0.0f;
+    if (!::GoTo::RoamCarried(type, endYards, bot->GetExactDist2d(x, y), leastYards))
         return false;
     return MoveCounted(bot->GetMapId(), x, y, z, MeshMove::Kind::Other, path, priority);
 }

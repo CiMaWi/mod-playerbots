@@ -17,7 +17,6 @@
 #include "BotMotion.h"
 #include "BotTravel.h"
 #include "HeldTrip.h"
-#include "MoveSpline.h"
 #include "NewRpgInternal.h"
 #include "ObjectGuid.h"
 #include "Player.h"
@@ -169,9 +168,9 @@ bool Measure(Watch& watch, PlayerbotAI* botAI, Player const& bot, Walk const& wa
     if (!watch.launch || order.launch != watch.launch)
         return false;
 
-    // An order that does not run leaves the yards as they were last read
-    if (now.runs && now.own && now.walks)
-        watch.left = WalkRules::YardsLeft(now, bot.movespline->Velocity(), watch.rest);
+    // An order that does not run, or whose way is not known now, leaves the yards as they were last read
+    if (now.runs && now.own && now.walks && now.yards >= 0.0f)
+        watch.left = WalkRules::YardsLeft(now, watch.rest);
     else if (order.end == End::Arrived || order.wayDone)
         watch.left = std::max(0.0f, watch.rest);
     else

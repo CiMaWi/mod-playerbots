@@ -227,6 +227,10 @@ constexpr Set SIMBUFFS = Bit(75);
 // class-combat-5 KG6: the bot has full ability (no reaction delay, no overlooks), one bot and not the server setting
 // (bit 76)
 constexpr Set FULLABILITY = Bit(76);
+// awareness-8 BA1b: a flight from creatures does not look round for a free way, the old arm (bit 77)
+constexpr Set NOWAY = Bit(77);
+// the engine rule answers no shooter behind closed ground (awareness-8 BA3, the old arm)
+constexpr Set STANDSHOT = Bit(78);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -400,6 +404,11 @@ constexpr Row ROWS[] = {
      "instance entry (mod-dungeon-clear ApplyEntryDefaults): simulated flask and food effects from its next entry on; "
      "nothing to apply"},
     {"fullability", Kind::Other, FULLABILITY, "BotSkill::Full: the bot has full ability; nothing to apply"},
+    {"noway", Kind::Other, NOWAY,
+     "a flight's entries (awareness-8 BA1b LookRound): the flight looks for no free way; nothing to apply"},
+    {"standshot", Kind::Other, STANDSHOT,
+     "engine rule (awareness-8 BA3 ShotFromClosed): a melee bot shot from ground it may not enter stands there; "
+     "nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -504,6 +513,10 @@ inline bool HearthAllowed(Set set) { return !(set & HEARTH); }
 inline bool LeaveJudged(Set set) { return !(set & LEAVEHOLD); }
 // the retreat from creatures takes a flight only while this holds (awareness AW17: `noretreat`, the stay arm)
 inline bool Retreats(Set set) { return !(set & NORETREAT); }
+// a flight looks round for a free way only while this holds (awareness-8 BA1b: `noway`, the old arm)
+inline bool LooksForWay(Set set) { return !(set & NOWAY); }
+// a melee bot answers a shooter behind closed ground only while this holds (awareness-8 BA3: `standshot`, the old arm)
+inline bool AnswersShot(Set set) { return !(set & STANDSHOT); }
 // the rpg quest pick accepts and the quest log upkeep drops only while this holds (a turn-in stays allowed)
 inline bool QuestChoicesAllowed(Set set) { return !(set & NOQUEST); }
 // the dungeon's take list (DungeonQuests.cpp ListOf) is computed while the bot may take a quest, or under takequest
@@ -770,11 +783,11 @@ bool HasTrip(Order const& order)
 }
 
 // The bot's AI update takes its order at once (TravelOrders::TakeAndApply); only an order that moves the bot (a trip,
-// a stop, aboard) waits until the bot is out of combat, a constraint change never waits
+// a stop, aboard, a talk flight) waits until the bot is out of combat, a constraint change never waits
 template <typename Order>
 bool TakeNow(Order const& order, bool inCombat)
 {
-    return !inCombat || (!HasTrip(order) && !order.aboard);
+    return !inCombat || (!HasTrip(order) && !order.aboard && !order.talkFlight);
 }
 
 // Whether the part of an order that is not a constraint change needs the new rpg strategy: a trip, aboard or flush
@@ -825,6 +838,8 @@ void Merge(Order& pending, Order&& incoming)
         pending.sight = incoming.sight;
         pending.sightObject = incoming.sightObject;
     }
+    if (incoming.talkFlight)
+        pending.talkFlight = incoming.talkFlight;
     if (incoming.forget)  // applied before the memory below, which is posted later
     {
         pending.forget = true;

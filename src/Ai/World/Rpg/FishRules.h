@@ -232,13 +232,17 @@ struct Trip
     double chance{1.0};  // the catch chance of this water for the bot
 };
 
+// Whether the bags, filled to this share (0 to 1), leave room to fish: asked before a trip is offered and at every
+// tick of one (economy-3 EF13)
+inline bool RoomToFish(double bagShare) { return bagShare < BAG_FULL_SHARE; }
+
 // A trip ends in a fight, at full bags, after its time at the water, or when the place gives nothing (PLAN 3.12), in
 // that order
 inline TripEnd Ends(Trip const& trip)
 {
     if (trip.inCombat)
         return TripEnd::Fight;
-    if (trip.bagShare >= BAG_FULL_SHARE)
+    if (!RoomToFish(trip.bagShare))
         return TripEnd::BagsFull;
     if (trip.cast && trip.minutes >= trip.planMinutes)
         return TripEnd::TimeUp;

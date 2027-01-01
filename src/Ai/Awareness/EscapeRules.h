@@ -392,6 +392,12 @@ enum class FlightMutant : std::uint8_t
     SpotFromTake,   // the distance measured from the take
     SpotWayWalked,  // the way walked counted in place of the distance
     SpotAgain,      // the fight may have another flight after it
+    // awareness-8 BA1a's wrong rules of a flight's free way (FreeWay)
+    WayChasersShut,    // the chasers' own circles shut a way
+    WayGroundUnasked,  // the ground not asked
+    WayHomeForgotten,  // a way may lead to the chasers' homes
+    WayLookUnspaced,   // awareness-8 BA1b: the next look needs no time after the last
+    WayAnyHeight,      // awareness-8 BA1b: a creature far above or below a way shuts it
 };
 inline FlightMutant flightMutant = FlightMutant::None;
 #endif
@@ -1350,12 +1356,27 @@ constexpr bool ShedByWater(FlightChasers const& chasers)
     return any;
 }
 
-// Whether a place in water serves the flight from `here`: it leads away from the chasers' homes, as the layer's filter
-// asks (AS.40), and the bot is nearer to it than any of them
+// The sum of the directions from the homes of the chasers that fight the bot to `here`: what leads within 90 degrees of
+// it leads away from them, as the layer's filter asks (AS.40)
+inline Spot AwayFromHomes(FlightChasers const& chasers, Spot here)
+{
+    Spot away;
+    for (std::size_t i = 0; i < chasers.count; ++i)
+    {
+        FlightChaser const& chaser = chasers.units[i];
+        float const home = PlanarDistance(chaser.homeX, chaser.homeY, here.x, here.y);
+        if (!chaser.fightsBot || home <= 0.0f)
+            continue;
+        away.x += (here.x - chaser.homeX) / home;
+        away.y += (here.y - chaser.homeY) / home;
+    }
+    return away;
+}
+
+// Whether a place in water serves the flight from `here`: it leads away from the chasers' homes, and the bot is nearer
+// to it than any of them
 inline bool WaterServes(FlightChasers const& chasers, Spot here, Spot at)
 {
-    float awayX = 0.0f;
-    float awayY = 0.0f;
     float const yards = PlanarDistance(here.x, here.y, at.x, at.y);
     for (std::size_t i = 0; i < chasers.count; ++i)
     {
@@ -1368,14 +1389,9 @@ inline bool WaterServes(FlightChasers const& chasers, Spot here, Spot at)
 #endif
         if (nearer)
             return false;
-        float const home = PlanarDistance(chaser.homeX, chaser.homeY, here.x, here.y);
-        if (home > 0.0f)
-        {
-            awayX += (here.x - chaser.homeX) / home;
-            awayY += (here.y - chaser.homeY) / home;
-        }
     }
-    return awayX * (at.x - here.x) + awayY * (at.y - here.y) >= 0.0f;
+    Spot const away = AwayFromHomes(chasers, here);
+    return away.x * (at.x - here.x) + away.y * (at.y - here.y) >= 0.0f;
 }
 
 // The nearest water that serves, ring by ring; reachable(angle, yards): whether the bot swims there and the straight
@@ -1392,6 +1408,284 @@ std::optional<Spot> WaterToShed(FlightChasers const& chasers, Spot here, Reachab
                 return at;
         }
     return std::nullopt;
+}
+
+// awareness-8 BA1a (BA.1): a flight looks round for a way this long, in so many directions
+constexpr float FREE_WAY_YARDS = 50.0f;
+constexpr std::size_t FREE_WAY_DIRECTIONS = 16;
+// A circle the bot stands in, or within this many yards of, shuts no way: it would shut them all
+constexpr float FREE_WAY_INSIDE_YARDS = 1.0f;
+// A heading leads away from the homes when it gains more than this, as in the layer's filter (GAIN_TOLERANCE)
+constexpr float FREE_WAY_GAIN = 1e-3f;
+// A creature's height band is this much wider for a way: its heights are the floor's at the ends of its pieces
+constexpr float FREE_WAY_BAND_MARGIN_YARDS = 1.0f;
+
+// The ground on which a creature notices the bot, and the creature's velocity in yd/s. It notices nobody farther above
+// or below it than its band (Seen::bandYards)
+struct WayCircle
+{
+    std::uint64_t guid = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float yards = 0.0f;
+    float moveX = 0.0f;
+    float moveY = 0.0f;
+    float z = 0.0f;
+    float bandYards = NO_BAND_YARDS;
+};
+
+// Whether the creature may notice the bot somewhere between these two heights
+inline bool InBand(WayCircle const& circle, float low, float high)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::WayAnyHeight)
+        return true;
+#endif
+    return std::max(low - circle.z, circle.z - high) <= circle.bandYards + FREE_WAY_BAND_MARGIN_YARDS;
+}
+
+struct WayCircles
+{
+    std::array<WayCircle, PICTURE_SIZE> units{};
+    std::size_t count = 0;
+
+    std::span<WayCircle const> List() const { return {units.data(), count}; }
+};
+
+// The circles of the picture's creatures and pets that would attack the bot, as Covers has them; an evading one's lies
+// at its home. A chaser's is among them: FreeWay leaves it out
+inline WayCircles WayCirclesOf(Picture const& picture)
+{
+    WayCircles out;
+    for (std::size_t i = 0; i < picture.count; ++i)
+    {
+        Seen const& unit = picture.units[i];
+        if (unit.type == UnitType::Player || !HasReach(unit))
+            continue;
+        bool const evades = unit.busy == Busy::Evading;
+        out.units[out.count++] = WayCircle{unit.guid,
+                                           evades ? unit.homeX : unit.x,
+                                           evades ? unit.homeY : unit.y,
+                                           unit.reachYards + unit.estimateRadius,
+                                           evades ? 0.0f : unit.moveX,
+                                           evades ? 0.0f : unit.moveY,
+                                           evades ? unit.homeZ : unit.z,
+                                           unit.bandYards};
+    }
+    return out;
+}
+
+// awareness-8 BA1b: the circles of the creatures whose band holds the height z. These shut a way before its ground is
+// known; another one's shuts it only where the way's ground comes into its band (WayShut with heights)
+inline WayCircles LevelWith(WayCircles const& circles, float z)
+{
+    WayCircles out;
+    for (WayCircle const& circle : circles.List())
+        if (InBand(circle, z, z))
+            out.units[out.count++] = circle;
+    return out;
+}
+
+// Whether a bot that runs `route` from its first place at `pace` yd/s comes into the circle of a creature that does not
+// chase it, each moved on by its velocity meanwhile. `heights`: the floor's at the route's places, and a leg outside a
+// creature's band does not count for it; none given: every circle counts at every height
+inline bool WayShut(std::span<Spot const> route, FlightChasers const& chasers, std::span<WayCircle const> circles,
+                    float pace, std::span<float const> heights = {})
+{
+    if (route.empty())
+        return false;
+    float const speed = pace > 0.0f ? pace : FLIGHT_RUN_YARDS;  // a rooted bot runs once the root ends
+    for (WayCircle const& circle : circles)
+    {
+        bool chases = std::any_of(chasers.units.begin(), chasers.units.begin() + chasers.count,
+                                  [&circle](FlightChaser const& chaser) { return chaser.guid == circle.guid; });
+#ifdef AWARENESS_FLIGHT_MUTANTS
+        chases = chases && flightMutant != FlightMutant::WayChasersShut;
+#endif
+        if (chases ||
+            (PlanarDistance(route[0].x, route[0].y, circle.x, circle.y) <= circle.yards + FREE_WAY_INSIDE_YARDS &&
+             (heights.empty() || InBand(circle, heights[0], heights[0]))))
+            continue;
+        // Seen from the moving creature each leg is still a straight line
+        float seconds = 0.0f;
+        Spot from = route[0];
+        for (std::size_t i = 1; i < route.size(); ++i)
+        {
+            seconds += PlanarDistance(route[i - 1].x, route[i - 1].y, route[i].x, route[i].y) / speed;
+            Spot const to{route[i].x - circle.moveX * seconds, route[i].y - circle.moveY * seconds};
+            if (SegmentDistance(from.x, from.y, to.x, to.y, circle.x, circle.y) <= circle.yards &&
+                (heights.empty() ||
+                 InBand(circle, std::min(heights[i - 1], heights[i]), std::max(heights[i - 1], heights[i]))))
+                return true;
+            from = to;
+        }
+    }
+    return false;
+}
+
+struct WayAsk
+{
+    Spot here;
+    std::uint32_t mapId = 0;
+    std::uint32_t takeMs = 0;
+    float pace = FLIGHT_RUN_YARDS;
+    bool passes = false;    // a run past keeps its own route
+    std::uint8_t step = 0;  // the trail's next point (FlightTrailStep)
+};
+
+enum class WayKind : std::uint8_t
+{
+    None,   // the flight goes on as without a look
+    Trail,  // back the way the bot came: the trail as it is
+    Look    // the way the look round found, as TrailAhead's points
+};
+
+struct FreeWayAnswer
+{
+    WayKind kind = WayKind::None;
+    Trail trail;
+    std::uint8_t ways = 0;  // of the straight ways, those that lead to no home and into no circle (the ground unasked)
+    float turn = 0.0f;      // a Look's degrees off the trail's direction, 0 to 180
+};
+
+// The way back along the trail for FREE_WAY_YARDS, from the bot's place; shorter when the trail ends or is too old
+struct WayBack
+{
+    std::array<Spot, TRAIL_POINTS + 1> route{};
+    std::size_t count = 1;
+    float yards = 0.0f;
+};
+
+inline WayBack WayBackOf(WayAsk const& ask, Trail const& trail)
+{
+    WayBack back;
+    back.route[0] = ask.here;
+    for (std::uint8_t i = ask.step; i < trail.count && trail.mapId == ask.mapId && back.yards < FREE_WAY_YARDS; ++i)
+    {
+        TrailPoint const& point = TrailBack(trail, i);
+        if (ask.takeMs - point.ms > TRAIL_AGE_MS)
+            break;
+        Spot const from = back.route[back.count - 1];
+        float const leg = PlanarDistance(from.x, from.y, point.x, point.y);
+        if (leg <= 0.0f)
+            continue;
+        float const share = std::min(1.0f, (FREE_WAY_YARDS - back.yards) / leg);
+        back.route[back.count++] = Spot{from.x + (point.x - from.x) * share, from.y + (point.y - from.y) * share};
+        back.yards = share < 1.0f ? FREE_WAY_YARDS : back.yards + leg;
+    }
+    return back;
+}
+
+// Whether a leg of a way leads towards the homes of the chasers: the layer's filter walks none such and draws the bot
+// to no point there (AS.40, AS.47)
+inline bool LeadsHome(FlightChasers const& chasers, Spot from, Spot to)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::WayHomeForgotten)
+        return false;
+#endif
+    Spot const away = AwayFromHomes(chasers, from);
+    float const yards = PlanarDistance(from.x, from.y, to.x, to.y);
+    return std::hypot(away.x, away.y) > FREE_WAY_GAIN &&
+           (to.x - from.x) * away.x + (to.y - from.y) * away.y <= FREE_WAY_GAIN * yards;
+}
+
+// awareness-8 BA1a (BA.1): the way a flight takes: back along the trail while that is free for FREE_WAY_YARDS, else the
+// free straight way nearest to the trail's direction (without a trail, to straight away from the chasers' homes). Free:
+// no leg leads to those homes, it comes into no circle of a creature that does not chase the bot, and ground(route),
+// asked last and only until one passes, leads along it (route: the bot's place first)
+template <typename Ground>
+FreeWayAnswer FreeWay(WayAsk const& ask, Trail const& trail, FlightChasers const& chasers,
+                      std::span<WayCircle const> circles, Ground&& ground)
+{
+    FreeWayAnswer way;
+    if (ask.passes)
+        return way;
+    auto const open = [&](std::span<Spot const> route)
+    {
+        for (std::size_t i = 1; i < route.size(); ++i)
+            if (LeadsHome(chasers, route[i - 1], route[i]))
+                return false;
+        return !WayShut(route, chasers, circles, ask.pace);
+    };
+    auto const leads = [&](std::span<Spot const> route)
+    {
+#ifdef AWARENESS_FLIGHT_MUTANTS
+        if (flightMutant == FlightMutant::WayGroundUnasked)
+            return true;
+#endif
+        return static_cast<bool>(ground(route));
+    };
+    WayBack const back = WayBackOf(ask, trail);
+    std::span<Spot const> const along(back.route.data(), back.count);
+    if (back.yards >= FREE_WAY_YARDS && open(along) && leads(along))
+    {
+        way.kind = WayKind::Trail;
+        way.trail = trail;
+    }
+    Spot const last = back.route[back.count - 1];
+    Spot toward{last.x - ask.here.x, last.y - ask.here.y};
+    if (std::hypot(toward.x, toward.y) <= FLIGHT_TRAIL_YARDS)
+        toward = AwayFromHomes(chasers, ask.here);
+    float const bearing = std::atan2(toward.y, toward.x);
+    for (std::size_t k = 0; k < FREE_WAY_DIRECTIONS; ++k)
+    {
+        // 0, then one step to the left, one to the right, two to the left ...
+        float const turn = static_cast<float>((k + 1) / 2) * (k % 2 ? 1.0f : -1.0f);
+        float const angle = bearing + 6.2831853f * turn / static_cast<float>(FREE_WAY_DIRECTIONS);
+        std::array<Spot, 2> const route{ask.here, Spot{ask.here.x + FREE_WAY_YARDS * std::cos(angle),
+                                                       ask.here.y + FREE_WAY_YARDS * std::sin(angle)}};
+        if (!open(route))
+            continue;
+        ++way.ways;
+        if (way.kind != WayKind::None || !leads(route))
+            continue;
+        way.kind = WayKind::Look;
+        way.trail = TrailAhead(ask.mapId, std::span<Spot const>(route), ask.takeMs);
+        way.turn = std::fabs(turn) * 360.0f / static_cast<float>(FREE_WAY_DIRECTIONS);
+    }
+    return way;
+}
+
+// awareness-8 BA1b: a flight's last look round. `from`: where the bot stood, the start of the way a Look names
+struct FlightLook
+{
+    bool done = false;
+    WayKind kind = WayKind::None;
+    std::uint32_t atMs = 0;
+    Spot from;
+};
+
+// The next look comes this long after the last at the soonest
+constexpr std::uint32_t FLIGHT_LOOK_MS = 3000;
+
+// Whether the flight may look: its first look at once; another only for a way the last one named (its caller asks
+// whether that is shut or ended). A look that named none leaves the flight as one without a look
+constexpr bool MayLook(FlightLook const& last, std::uint32_t nowMs)
+{
+    if (!last.done)
+        return true;
+    if (last.kind == WayKind::None)
+        return false;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::WayLookUnspaced)
+        return true;
+#endif
+    return nowMs - last.atMs >= FLIGHT_LOOK_MS;
+}
+
+// The step of the flight's trail at (x, y): a way ahead is passed beside its points, the trail back at them
+inline std::uint8_t WayStep(FlightLook const& last, Trail const& trail, std::uint8_t step, float x, float y)
+{
+    return last.kind == WayKind::Look ? PassTrailStep(trail, step, last.from.x, last.from.y, x, y)
+                                      : FlightTrailStep(trail, step, x, y);
+}
+
+// The `Retreat way` row's id: the straight ways free, the degrees off the trail << 8, the kind << 16
+inline std::uint32_t WayRowId(FreeWayAnswer const& way)
+{
+    return way.ways | static_cast<std::uint32_t>(std::lround(way.turn)) << 8 |
+           static_cast<std::uint32_t>(way.kind) << 16;
 }
 
 // The flight's entries (AS.26, AS.40): the home of each chaser that fights the bot as the filter (AwayFrom: the bot

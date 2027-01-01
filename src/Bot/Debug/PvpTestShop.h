@@ -103,7 +103,7 @@ public:
     // CanEquipNewItem on the loadouts of up to N online ladder bots (a check only; nothing is equipped); with "all"
     // also on a preview loadout (not stored) of the other random bots at the maximum level
     static bool HandleCheckCommand(ChatHandler* handler, char const* args);
-    // The catalogue's checks on made-up offers (no game state)
+    // The equip probe's verdicts (its InventoryResult needs the game); the catalogue's rules are checked offline
     static bool HandleSelftestCommand(ChatHandler* handler, char const* args);
     // Tier and item level by rating band, purchases, currency and income of the online ladder bots
     static bool HandleStatsCommand(ChatHandler* handler, char const* args);

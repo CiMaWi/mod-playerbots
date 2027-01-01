@@ -6,6 +6,7 @@
 
 #include "MaraStrategy.h"
 #include "MaraMultipliers.h"
+#include "MaraRules.h"
 #include "MaraShared.h"
 #include "ObjectAccessor.h"
 #include "Playerbots.h"
@@ -33,10 +34,11 @@ void VanillaDungeonMaraudonStrategy::AppendTargetExclusions(GuidSet& exclusions,
 
     Player* bot = botAI->GetBot();
     AiObjectContext* context = botAI->GetAiObjectContext();
-    if (!PlayerbotAI::IsMelee(bot) || !AI_VALUE(bool, "maraudon ranged dps near"))
+    if (!PlayerbotAI::IsMelee(bot))
         return;
 
-    for (ObjectGuid guid : AI_VALUE_REF(GuidVector, "attackers"))
+    for (ObjectGuid guid : Maraudon::SludgesToLeave(true, AI_VALUE_REF(GuidVector, "attackers"),
+                                                    AI_VALUE_REF(GuidVector, "maraudon ranged dps targets")))
     {
         if (Maraudon::HasPoisonShock(ObjectAccessor::GetUnit(*bot, guid)))
             exclusions.insert(guid);

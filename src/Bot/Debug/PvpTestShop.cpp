@@ -1400,8 +1400,6 @@ bool PvpTestShop::HandleSelftestCommand(ChatHandler* handler, char const* /*args
         handler->PSendSysMessage("  FAIL: {}", what);
     };
 
-    PvpCatalogue::Selftest(check);
-
     // GP47: the equip probe's refusal of a unique item the bot already wears in the slot keeps the pick
     check(TakesPick(23264, 23264, EQUIP_ERR_CANT_CARRY_MORE_OF_THIS),
           "probe: the base step's unique item the bot wears in the slot stays its pick");

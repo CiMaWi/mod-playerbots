@@ -750,7 +750,7 @@ public:
     // The bot's hidden skill and what it derives (BotSkill.h)
     BotSkill& GetBotSkill() { return *botSkill; }
     BotSkill const& GetBotSkill() const { return *botSkill; }
-    // The bot's tactics (BotTactics.h): natural timing, opponent memory and tactic states
+    // The bot's tactics (BotTactics.h): natural timing, the seen bars and tactic states
     BotTactics& GetTactics() { return *tactics; }
     BotTactics const& GetTactics() const { return *tactics; }
     // The bot's travel block (BotTravel.h): passenger check, aboard placement, loot interaction, travel trace
@@ -832,6 +832,8 @@ public:
     // this unit
     bool ChosenNotBegun() const;
     bool ChosenNotBegun(ObjectGuid unit) const { return chosenNotBegun == unit && ChosenNotBegun(); }
+    // The approach's answer for a creature: a way, or none (EngineRules::NoteWay, awareness-8 BA.10)
+    void NoteWay(ObjectGuid creature, bool noWay);
     // The watch's idle line (BotWatch): the wait to the next check, the part of it an action asked for, the action
     // the engine ran last and when, and what brought the last check (its events for an event's)
     uint32 CheckDelayMs() const { return nextAICheckDelay; }

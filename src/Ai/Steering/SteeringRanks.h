@@ -27,6 +27,7 @@ enum class Source : std::uint8_t
     Stand,      // where the bot stands against enemy players (positioning VP14a, INTERFACE.md §1; FightStandRules.h)
     PvpFlight,  // the flight from enemy players (world PvP WP63; FleeEntries.h)
     Breath,     // the way to air of a bot under water, and its stay there (water-movement WM11b; Steering::WishAir)
+    Hide,       // a place out of the sight of creatures that shoot, and the stay there (awareness-8 BA3b; GoHide)
     Count
 };
 
@@ -57,7 +58,8 @@ enum class Rank : std::uint8_t
     // above the fight's reach, which would buy a lead's step back
     FightShift,
     // Source::Stand, Behind: out of one enemy's sight until its cast is over. Above the reach, which it gives up for
-    // that long; below the default keep-out, so no creature is woken for it (positioning INTERFACE.md §1.7)
+    // that long; below the default keep-out, so no creature is woken for it (positioning INTERFACE.md §1.7).
+    // Source::Hide's row too, for the same two reasons; a bot under it is in no fight, so the two never meet
     StandHide,
     // The fight's goals, below the default, the flight's rows and recovery, so a fight wakes no fresh creature:
     FightReach,    // within the role's reach of the target (a healer's: the patient), also while in it (I-FP5)

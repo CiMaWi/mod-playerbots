@@ -182,6 +182,30 @@ std::string DescribeNode(char const* name, TeamId owner, uint32 leftMs = 0)
     std::string const left = leftMs ? Acore::StringFormat(" {}", leftMs / IN_MILLISECONDS) : "";
     return Acore::StringFormat("\"{}\":\"{}{}\"", name, owner == TEAM_ALLIANCE ? "A" : "B", left);
 }
+
+void SendTo(Player* bot, BgStart::Place const& place)
+{
+    // The file's height is where to look for the ground
+    float const ground = bot->GetMapHeight(place.X, place.Y, place.Z + GROUND_YARDS);
+    float const z = std::abs(ground - place.Z) < GROUND_YARDS ? ground : place.Z;
+    bot->TeleportTo(bot->GetMapId(), place.X, place.Y, z, place.O);
+}
+
+// Dies and releases as the client does (WorldSession::HandleRepopRequestOpcode), but the ghost goes to its place
+void MakeGhosts(BgStart::State const& state, BgStart::Rosters const& rosters)
+{
+    for (BgStart::Place const& place : state.Places)
+    {
+        Player* const bot = Member(rosters, place.Side, place.Index);
+        if (!place.Ghost || !bot || !bot->IsAlive())
+            continue;
+
+        bot->Kill(bot, bot);
+        bot->KillPlayer();
+        bot->BuildPlayerRepop();
+        SendTo(bot, place);
+    }
+}
 }  // namespace
 
 bool BgStart::Load(std::string const& name, State& state, std::string& error)
@@ -212,14 +236,8 @@ void BgStart::SendBots(State const& state, Rosters const& rosters)
 {
     for (Place const& place : state.Places)
     {
-        Player* const bot = Member(rosters, place.Side, place.Index);
-        if (!bot)
-            continue;
-
-        // The file's height is where to look for the ground
-        float const ground = bot->GetMapHeight(place.X, place.Y, place.Z + GROUND_YARDS);
-        float const z = std::abs(ground - place.Z) < GROUND_YARDS ? ground : place.Z;
-        bot->TeleportTo(bot->GetMapId(), place.X, place.Y, z, place.O);
+        if (Player* const bot = Member(rosters, place.Side, place.Index))
+            SendTo(bot, place);
     }
 }
 
@@ -275,8 +293,11 @@ void BgStart::SetMatch(State const& state, Rosters const& rosters, Battleground*
         SetIsle(state, rosters, isle);
 }
 
-void BgStart::Finish(State const& state, Battleground* bg)
+void BgStart::Finish(State const& state, Rosters const& rosters, Battleground* bg)
 {
+    // Before the reinforcements: each death takes one of them
+    MakeGhosts(state, rosters);
+
     if (BattlegroundAV* const alterac = bg->ToBattlegroundAV())
         SetReinforcements(state, alterac);
     else if (BattlegroundIC* const isle = bg->ToBattlegroundIC())
