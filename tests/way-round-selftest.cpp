@@ -1289,6 +1289,17 @@ void EndInFights()
     Check(9, !Found(Walker(w).Ask()), "a way ends beside two creatures' circles");
 }
 
+// W8: a circle not seen bars no end: the bot sets out in the note of an earlier give-up, which lies over the walk's end
+// too (awareness-8 BA8)
+void EndUnseen()
+{
+    Circle note = ShutAt(40.0f, 4.0f, 15.0f);
+    World w = Drawn({28.0f, 0.0f, 0.0f}, {40.0f, 0.0f, 0.0f}, {note});
+    Check(8, !Found(Walker(w).Ask()), "a way ends in a shut circle");
+    w.circles[0].entry = Entry::Unseen;
+    Check(8, Found(Walker(w).Ask()), "no way ends in a circle not seen");
+}
+
 // W9: two creatures to fight whose circles shut a corridor together are no way: the walk's choice fights the first
 // (AX.16)
 void TwoTogether()
@@ -1662,6 +1673,7 @@ void All(int worlds)
     TurnBesideTheBot();
     AskedBeforeTheNewFloor();
     EndInFights();
+    EndUnseen();
     TwoTogether();
     WayOut();
     FightOutside();
@@ -2067,7 +2079,7 @@ struct MutantRow
     void (*drawn)() = nullptr;  // the world made by hand that catches it by itself; else the made-up ones do
 };
 
-constexpr std::array<MutantRow, 31> MUTANTS{{
+constexpr std::array<MutantRow, 32> MUTANTS{{
     {Mutant::CirclesStandStill, "takes a creature on a path where it stands now", 1},
     {Mutant::NoGround, "asks no ground", 2},
     {Mutant::ClearRouteSearched, "searches a way where the route is clear", 3},
@@ -2081,6 +2093,7 @@ constexpr std::array<MutantRow, 31> MUTANTS{{
     {Mutant::OneSearch, "gives up at the first wall", 6},
     {Mutant::NoBounds, "searches on without the bounds", 7},
     {Mutant::EndKeepsMargin, "holds the walk's end to 3 yd", 8},
+    {Mutant::UnseenBarsTheEnd, "ends no way in a circle not seen", 8, EndUnseen},
     {Mutant::TwoFightsAtOnce, "goes from one fight's circle into another's", 9},
     {Mutant::BandExact, "takes a height band as it is on the lattice's heights", 1},
     {Mutant::AnswersForgotten, "asks the ground the same again at the next question", 7, CutShort},

@@ -322,6 +322,20 @@ Fighters FightersOf(Player* bot, std::uint64_t target)
     return fighters;
 }
 
+char const* WordOf(ShotHeld held)
+{
+    constexpr std::array<char const*, 7> WORDS{"none", "weapon", "moves", "casts", "refused", "failed", "attacks"};
+    return WORDS[static_cast<std::size_t>(held)];
+}
+
+void NoteShotHeld(PullStore& pull, ShotHeld held)
+{
+    if (pull.shotHeld == held)
+        return;
+    pull.shotHeld = held;
+    pull.shotHeldMs = Now();
+}
+
 // The pull that is carried out is over
 void EndAct(Player* bot, Store& store, PullActRules::State const& act, PullActRules::End end)
 {
@@ -334,6 +348,10 @@ void EndAct(Player* bot, Store& store, PullActRules::State const& act, PullActRu
     if (creature)
         alternatives.Add({"drawn", creature->GetExactDist2d(act.targetAt.x, act.targetAt.y)});
     alternatives.Add({"to_stand", bot->GetExactDist2d(act.plan.stand.x, act.plan.stand.y)});
+    if (act.plan.shoots)
+        alternatives.Add({"shots", static_cast<float>(pull.shots)});
+    if (pull.shotHeld != ShotHeld::None)
+        alternatives.Add({WordOf(pull.shotHeld), static_cast<float>(now - pull.shotHeldMs) / 1000.0f});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "pull_end", PullActRules::Word(end),
                        static_cast<float>(now - act.beganMs) / 1000.0f, alternatives, ObjectGuid(act.id).GetEntry());
     if (PullActRules::Failed(act, end, now))
@@ -466,6 +484,8 @@ bool BeginAct(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t targe
         }
     }
     pull.shotMs = 0;
+    pull.shots = 0;
+    pull.shotHeld = ShotHeld::None;
     PullActRules::Begin(pull.act, target, plan,
                         {creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ()}, now);
     if (ComesOut(creature, picture.units[slot], plan))
@@ -524,6 +544,9 @@ PullActRules::Result StepAct(PlayerbotAI* botAI, Player* bot, Store& store)
             plan = Call(botAI, bot, store, before.id, static_cast<float>(PullActRules::SpentMs(before, now)) / 1000.0f);
             return true;
         });
+    if (act.phase == PullActRules::Phase::Shoots && !result.strikes && bot->GetVictim() &&
+        bot->GetVictim()->GetGUID().GetRawValue() == act.id)
+        NoteShotHeld(*store.pull, ShotHeld::Attacks);
     if (result.end != PullActRules::End::None)
         EndAct(bot, store, before, result.end);
     return result;
@@ -537,9 +560,18 @@ bool ShootsToDraw(PlayerbotAI* botAI, Player* bot, Store& store)
         return false;
     Creature* const creature = ObjectAccessor::GetCreature(*bot, ObjectGuid(pull.act.id));
     std::uint32_t const spell = WeaponShot(bot);
-    if (creature && spell && !bot->isMoving() && !bot->IsNonMeleeSpellCast(false) &&
-        botAI->CanCastSpell(spell, creature, false) && botAI->CastSpell(spell, creature))
+    ShotHeld const held = !creature || !spell                            ? ShotHeld::Weapon
+                          : bot->isMoving()                              ? ShotHeld::Moves
+                          : bot->IsNonMeleeSpellCast(false)              ? ShotHeld::Casts
+                          : !botAI->CanCastSpell(spell, creature, false) ? ShotHeld::Refused
+                          : !botAI->CastSpell(spell, creature)           ? ShotHeld::Failed
+                                                                         : ShotHeld::None;
+    NoteShotHeld(pull, held);
+    if (held == ShotHeld::None)
+    {
         pull.shotMs = std::max<std::uint32_t>(Now(), 1);
+        ++pull.shots;
+    }
     return true;
 }
 

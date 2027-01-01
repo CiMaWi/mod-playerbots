@@ -17,7 +17,7 @@
 //  7 no lead goes back into the reach or the call of a creature an earlier lead of the fight left
 //  8 every enemy's place at the point is within the leash less its margin of its home
 //  9 no lead begins while the bot casts, and the bot stands through its own cast; one that casts without a pause steps
-//    at its first cast's end
+//    at its first cast's end; a melee bot's cast waits while a lead is due, LEAD_DUE_MS at most
 // 10 a drop for every unit that fights the bot whenever there is a row; no lead without such a unit, nor while the
 //    attacked unit fights somebody else
 // 11 no lead begins while a unit that fights the bot attacks from range or casts
@@ -1202,6 +1202,40 @@ void Conditions()
     Check(10, !Settle(w).began, "the target on somebody else: no lead");
     w.attackId = 0;
     Check(10, Settle(w).began, "a healer's own attacker is led");
+    // awareness-8 BA10 (shift-camp): a cast begun while the search rests held the lead back until the camp's call
+    currentCase = "lead due";
+    w = Rim();
+    w.groundHidden = true;
+    w.trail = AR::Trail{};
+    Check(9, !Settle(w).began && w.state.search.spent && FS::LeadDue(w.state, w.now),
+          "a cast waits while a lead is due");
+    std::uint32_t dueMs = 0;
+    for (std::uint32_t const from = w.now; w.now - from < 10000; w.now += STEP_MS)
+    {
+        Decided(w, true, nullptr);
+        dueMs += FS::LeadDue(w.state, w.now) ? STEP_MS : 0;
+    }
+    Check(9, dueMs <= FS::LEAD_DUE_MS, "a lead that finds no place holds the casts back once");
+    w = Rim();
+    w.groundHidden = true;
+    w.trail = AR::Trail{};
+    Settle(w);
+    w.groundHidden = false;
+    FS::Result late;
+    for (int i = 0; i < 20 && !late.began; ++i, w.now += STEP_MS)
+    {
+        Decided(w, true, nullptr);
+        late = w.shift;
+    }
+    Check(0, late.began && late.lead.heldBy != FS::Held::None && late.lead.heldMs >= FS::SEARCH_REST_MS - STEP_MS,
+          "the lead says what held it back");
+    Check(9, !FS::LeadDue(w.state, w.now), "a lead that runs is not due");
+    FS::Facts rooted;
+    rooted.inFight = rooted.canOrder = true;
+    Check(0, FS::Idle(rooted, {}) && FS::IdleHeld(rooted, {}) == FS::Held::Order, "a bot that cannot move: no rest");
+    w = Base();
+    Settle(w, false);
+    Check(9, !FS::LeadDue(w.state, w.now), "no cause: no lead is due");
     // Six enemies and twelve creatures in call behind a wall: their rays come once a rest, not at every step
     currentCase = "hidden camp";
     w = Base();
@@ -1909,7 +1943,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 28> MUTANTS{{
+constexpr std::array<MutantRow, 30> MUTANTS{{
     {FS::Mutant::SightNotAsked, "does not ask whether the bot sees the ground", 5},
     {FS::Mutant::ViewNotAsked, "does not ask whether the picture vouches for the ground", 5},
     {FS::Mutant::BackPreferred, "prefers the way back", 5},
@@ -1938,6 +1972,8 @@ constexpr std::array<MutantRow, 28> MUTANTS{{
     {FS::Mutant::ShooterAwaits, "waits at a pull's point though it attacks from range", 6},
     {FS::Mutant::PullNotAwaited, "does not wait at a pull's point", 6},
     {FS::Mutant::PullJoinIgnored, "goes back with a pull's enemy though a second one fights the bot", 6},
+    {FS::Mutant::CastsThoughDue, "lets a cast begin while a lead is due", 9},
+    {FS::Mutant::DueForEver, "holds the casts back for as long as no place is found", 9},
 }};
 
 // The wrong rules between casts, on the casters

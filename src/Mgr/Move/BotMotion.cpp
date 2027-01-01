@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <string>
 
 #include "Action.h"
 #include "Awareness.h"
@@ -608,6 +609,31 @@ void NoteStop(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Owner owner
                          BotMotionRules::Launch{});
 }
 
+void NoteStopper(PlayerbotAI* botAI, Player const& bot)
+{
+    if (!botAI || !botAI->motion || !EventLog::Wanted(EventLog::EventType::Steer) || !Walks(bot))
+        return;
+
+    auto const [source, running] = EventLog::currentSourceState;
+    std::string const name = running ? running->getName() : source ? source : "unnamed";
+    Stopper& stopper = botAI->motion->stopper;
+    stopper.name = {};
+    std::copy_n(name.begin(), std::min(name.size(), BotMotionRules::NAME_SIZE - 1), stopper.name.begin());
+    stopper.atMs = std::max<std::uint32_t>(getMSTime(), 1);
+}
+
+std::string_view StopperName(PlayerbotAI const* botAI, std::uint32_t withinMs)
+{
+    Store const* const store = botAI ? botAI->motion.get() : nullptr;
+    std::uint32_t const now = getMSTime();
+    if (store && store->stopper.atMs && getMSTimeDiff(store->stopper.atMs, now) <= withinMs)
+        return store->stopper.name.data();
+    if (store && store->record.asked.owner == BotMotionRules::Owner::Action && store->record.name[0] &&
+        getMSTimeDiff(store->record.atMs, now) <= withinMs)
+        return store->record.name.data();
+    return "unnamed";
+}
+
 bool Stop(PlayerbotAI* botAI, Player& bot, Clearing clearing)
 {
     if (Steering::Refuses(botAI, Steering::Raw::Move))
@@ -618,6 +644,7 @@ bool Stop(PlayerbotAI* botAI, Player& bot, Clearing clearing)
 
 void ForceStop(PlayerbotAI* botAI, Player& bot, Clearing clearing)
 {
+    NoteStopper(botAI, bot);
     NoteStop(botAI, bot, BotMotionRules::Owner::Action, 0);
     MotionMaster* const motion = bot.GetMotionMaster();
     if (clearing == Clearing::All || clearing == Clearing::Orders)

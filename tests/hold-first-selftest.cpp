@@ -283,6 +283,15 @@ void Stay()
     Check(!Promisable(true, false), "told to stay: none out of reach");
 }
 
+void WalkGivesWay()
+{
+    Check(ComesFirst(With([](Facts&) {})), "BA15: a hold to come: the walk orders nothing");
+    Check(!ComesFirst(With([](Facts& f) { f.holdOn = true; })), "BA15: the hold on: the walk may go on");
+    Check(!ComesFirst(With([](Facts& f) { f.fights = true; })), "BA15: the fight begun without it: the walk's again");
+    Check(!ComesFirst(With([](Facts& f) { f.heldStands = false; })), "BA15: refused: the walk's again");
+    Check(!ComesFirst(With([](Facts& f) { f.targetStands = false; })), "BA15: over: the walk's again");
+}
+
 void Words()
 {
     Check(std::string(Word(State::Pending)) == "pending" && std::string(Word(State::Kept)) == "kept" &&
@@ -312,6 +321,7 @@ int main()
     Gate();
     Clock();
     Stay();
+    WalkGivesWay();
     Words();
     std::cout << "hold-first: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

@@ -171,6 +171,7 @@ enum class Mutant : std::uint8_t
     RefusalAlwaysHolds,      // I-FP9 (AU12b): a refused cast holds the bot whatever the step was for
     StepFirstForever,        // I-FP9 (AU12b): ... or never does, however long the casts wait
     StepFirstAnyRow,         // I-FP9 (AU12b): a step for any row leaves no hold
+    DangerStepStops,         // I-FP9 (BA6): a step out of a danger is not one of them, so an attack's begin stops it
     StepEndRestarts,         // I-FP9 (AU12b): the casts' clock starts anew with each step
     CastEndNotDue,           // AU12b: the step after a cast waits for the 200 ms clock
     BackTrustsRoot,          // I-FP10 (AU60c): a root that can break counts as holding during the cast
@@ -568,19 +569,24 @@ inline bool CastEnded(bool sawCast, bool castsNow)
     return sawCast && !castsNow;
 }
 
-// Whether the layer's last decision goes for a row that only a gap between two casts can serve. `broken` and
-// `worstRank`: the highest broken row at that decision (SteeringRules::Memory)
+// Whether the layer's last decision goes for a row that only a gap between two casts can serve, or out of a danger
+// (awareness-8 BA6: before class actions; instants go on, a cast waits). `broken` and `worstRank`: the highest broken
+// row at that decision (SteeringRules::Memory)
 inline bool StepsBetweenCasts(SteeringRules::Move move, bool broken, std::uint8_t worstRank)
 {
+    bool danger = worstRank == Steering::RankValue(Rank::FightDanger);
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    danger = danger && mutant != Mutant::DangerStepStops;
+#endif
     return SteeringRules::Moves(move) && broken &&
-           (worstRank == Steering::RankValue(Rank::DefaultKeepOut) ||
+           (danger || worstRank == Steering::RankValue(Rank::DefaultKeepOut) ||
             worstRank == Steering::RankValue(Rank::FightShift) || worstRank == Steering::RankValue(Rank::FightBack) ||
             worstRank == Steering::RankValue(Rank::StandHide) || worstRank == Steering::RankValue(Rank::StandNear));
 }
 
 // A cast was refused because the bot moves: whether the step goes first, so the refusal leaves no hold (FP5): it is one
-// between two casts, and the casts have not waited STEP_FIRST_MS yet. The clock starts at the first cast refused so;
-// the caller clears it when a cast of the bot's runs and at a fight's begin
+// between two casts or out of a danger, and the casts have not waited STEP_FIRST_MS yet. The clock starts at the first
+// cast refused so; the caller clears it when a cast of the bot's runs and at a fight's begin
 inline bool StepGoesFirst(CastWait& wait, SteeringRules::Move move, bool broken, std::uint8_t worstRank,
                           std::uint32_t nowMs)
 {

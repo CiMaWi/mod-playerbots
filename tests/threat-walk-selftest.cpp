@@ -1337,6 +1337,20 @@ void Strong()
     Unit enemy = Player(1, {20.0f, 0.0f}, 25.0f);
     enemy.moving = true;
     Check(!cause(enemy, true), "stand: a player is not this rule's");
+
+    // BA15: a follower near a vessel's edge is not led off; the edge is read only once there is a cause
+    int edges = 0;
+    auto const atEdge = [&](bool near)
+    {
+        return [&edges, near]()
+        {
+            ++edges;
+            return near;
+        };
+    };
+    Check(!StayBegins(0, atEdge(false)) && !edges, "stand: no cause, no stay and no look for the edge");
+    Check(StayBegins(2447, atEdge(false)) && edges == 1, "stand: a creature too strong: the stay begins");
+    Check(!StayBegins(2447, atEdge(true)) && edges == 2, "stand: ... not for a follower near a vessel's edge");
 }
 
 // The layer beside a player: its keep-out leads a bot out, and a bot that fights has none (the glue gives no reach)
