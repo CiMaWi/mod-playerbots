@@ -44,7 +44,8 @@
 //    never; without it in arenas; counter: the decision rows `fight_feet`
 //  feet.ranged: the same for a ranged damage dealer
 //  free.away: 1 and a short freeing tool takes a root or slow off a bot that would walk away from its melee attacker
-//    in every match, 0 never; without it in arenas; counter: the decision rows `survive` with the reason `away`
+//    in every match, 0 never; without it never (parked, pvp-2 VZ8: no gain measured); counter: the decision rows
+//    `survive` with the reason `away`
 //  pace: 0 and the bot's presses have no mash gap and no hesitation (Pace.h): the arm without them of a comparison;
 //    counter: the trace's `press` rows
 //  hold.ready: 0 and a bot presses in the moment a hold on it ends; without it in arenas a human's time later

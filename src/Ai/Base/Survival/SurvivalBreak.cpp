@@ -322,7 +322,7 @@ bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs, bool awayOn
     {
         held.answers = ReadyAnswers(botAI, hold.type, info->Id);
         held.walkFrees = OnlyMoves(hold.type) && cooldownMs <= SHORT_TOOL_MS &&
-                         Tune::Value(botAI, Tune::Key::FreeAway, bot->InArena()) && Steering::WalkHasPlace(botAI);
+                         Tune::Value(botAI, Tune::Key::FreeAway, false) && Steering::WalkHasPlace(botAI);
         held.readMs = std::max<uint32>(nowMs, 1);
     }
 
