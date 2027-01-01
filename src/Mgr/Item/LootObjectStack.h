@@ -179,8 +179,8 @@ public:
     // The yards a target may be fetched from beyond the loot distance (the pass-by gate's, GatherPassBy), 0: none
     float Reach(ObjectGuid guid) const;
 
-    // The chest rule (QT41, ChestRules.h): the stay it runs in, 0 while it is off (no work status, a trip held, a
-    // flight); a new stay forgets the last one's chests and takes their reach
+    // The chest rule (QT41, ChestRules.h): the stay it runs in, 0 while it is off (neither a trip held nor a work
+    // status); a new stay forgets the last one's chests and takes their reach
     uint32 ChestStay();
     bool MetChest(ObjectGuid guid) const { return _chests.Met(guid.GetRawValue()); }
     bool TakenChest(ObjectGuid guid) const { return _chests.Taken(guid.GetRawValue()); }

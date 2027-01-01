@@ -782,9 +782,11 @@ void LootObjectStack::DeferLoot(ObjectGuid guid, std::string_view leftFor)
     if (!leftFor.empty() && _chests.Leave(guid.GetRawValue()))
     {
         WorldObject* const object = ObjectAccessor::GetWorldObject(*bot, guid);
+        float const trip = GET_PLAYERBOT_AI(bot)->GetTravel().Trip() ? 1.0f : 0.0f;
         Remove(guid);
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "chest", leftFor,
-                           object ? bot->GetExactDist(object) : 0.0f, {{"entry", static_cast<float>(guid.GetEntry())}});
+                           object ? bot->GetExactDist(object) : 0.0f,
+                           {{"entry", static_cast<float>(guid.GetEntry())}, {"trip", trip}});
         return;
     }
 
@@ -868,9 +870,11 @@ float LootObjectStack::Reach(ObjectGuid guid) const
 uint32 LootObjectStack::CurrentStay() const
 {
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
-    if (!botAI || bot->IsInFlight() || botAI->GetTravel().Trip() || !AtWork(botAI->rpgInfo.GetStatus()))
+    if (!botAI)
         return 0;
-    return std::max<uint32>(botAI->rpgInfo.startT, 1);
+    HeldTrip const* const trip = botAI->GetTravel().Trip();
+    return ChestRules::StayOf(trip, trip ? trip->tripId : 0, bot->IsInFlight(), AtWork(botAI->rpgInfo.GetStatus()),
+                              botAI->rpgInfo.startT);
 }
 
 uint32 LootObjectStack::ChestStay()
