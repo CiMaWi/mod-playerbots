@@ -41,6 +41,8 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
+using namespace NewRpgInternal;
+
 // Questing-coverage (`ender_by_script`, `giver_by_script`): the person who takes or gives a quest stands nowhere until
 // an item from the bags or an object calls it. The bot calls it, waits a few seconds, and the giver search finds it as
 // any other giver. The calls come from the quest index (Planner::GatherCalls). An ender that lies dead at its spawn is
@@ -95,18 +97,6 @@ private:
     std::optional<NewRpgHelpers::LogAccept> _take;
 };
 
-// The first option of the object's own talk, once the click has opened one; the click may be a cast that takes a while
-bool PickOption(Player* bot, ObjectGuid const& object)
-{
-    GossipMenu const& menu = bot->PlayerTalkClass->GetGossipMenu();
-    if (menu.Empty() || menu.GetSenderGUID() != object)
-        return false;
-    WorldPacket packet(CMSG_GOSSIP_SELECT_OPTION, 8 + 4 + 4);
-    packet << object << menu.GetMenuId() << menu.GetMenuItems().begin()->first;
-    bot->GetSession()->HandleGossipSelectOptionOpcode(packet);
-    return true;
-}
-
 // The use of the call's item: on the dead ender when its spell takes a target, else at the bot; the spell then finds
 // the ender by itself
 ItemUse::Request RequestFor(Player* bot, Item* item, Creature* lying)
@@ -118,6 +108,17 @@ ItemUse::Request RequestFor(Player* bot, Item* item, Creature* lying)
     return NewRpgInternal::RequestAtSelf(bot, item);
 }
 }  // namespace
+
+bool NewRpgInternal::PickOption(Player* bot, ObjectGuid const& talker)
+{
+    GossipMenu const& menu = bot->PlayerTalkClass->GetGossipMenu();
+    if (menu.Empty() || menu.GetSenderGUID() != talker)
+        return false;
+    WorldPacket packet(CMSG_GOSSIP_SELECT_OPTION, 8 + 4 + 4);
+    packet << talker << menu.GetMenuId() << menu.GetMenuItems().begin()->first;
+    bot->GetSession()->HandleGossipSelectOptionOpcode(packet);
+    return true;
+}
 
 bool NewRpgBaseAction::AwaitsCalled() const
 {

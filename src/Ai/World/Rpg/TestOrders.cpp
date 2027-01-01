@@ -155,8 +155,10 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
         botAI->GetTravel().FlushMeshMoves(getMSTime());
     if (order.sight)
         SightFloor::Probe(bot, order.sight, order.sightObject);
-    bool const applied =
-        constrained || remembered || order.skill || order.aboard || order.flush || order.sight || order.forget;
+    if (order.talkFlight)
+        TalkFlightHere(botAI, bot, order.talkFlight);
+    bool const applied = constrained || remembered || order.skill || order.aboard || order.flush || order.sight ||
+                         order.talkFlight || order.forget;
     if (!trip)
         return applied;
     bool const endsAtArrival = TakeArrivalFlag(bot->GetGUID());

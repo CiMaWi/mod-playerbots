@@ -276,6 +276,7 @@ public:
             {"start", HandleRouteStartCommand, SEC_GAMEMASTER, Console::Yes},
             {"flush", HandleRouteFlushCommand, SEC_GAMEMASTER, Console::Yes},
             {"sight", HandleRouteSightCommand, SEC_GAMEMASTER, Console::Yes},
+            {"talkflight", HandleRouteTalkFlightCommand, SEC_GAMEMASTER, Console::Yes},
             {"links", HandleRouteLinksCommand, SEC_PLAYER, Console::Yes},
             {"query", RouteQuery::HandleCommand, SEC_PLAYER, Console::Yes},
             {"arc", RouteArc::HandleCommand, SEC_PLAYER, Console::Yes},
@@ -1276,6 +1277,21 @@ public:
         order.postedMs = getMSTime();
         TravelOrders::Post(botAI, std::move(order));
         handler->PSendSysMessage("ROUTE sight: {} {} {} ordered", target.GetName(), kind, entry);
+        return true;
+    }
+
+    // `playerbots route talkflight <bot> <creature entry>` (tests, pathing-4 PF9a): the bot picks the first option of
+    // the talk of that creature beside it, which starts a flight (NewRpgInternal::TalkFlightHere: its rows)
+    static bool HandleRouteTalkFlightCommand(ChatHandler* handler, PlayerIdentifier target, uint32 entry)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        TravelOrder order;
+        order.talkFlight = entry;
+        order.postedMs = getMSTime();
+        TravelOrders::Post(botAI, std::move(order));
+        handler->PSendSysMessage("ROUTE talkflight: {} at {} ordered", target.GetName(), entry);
         return true;
     }
 

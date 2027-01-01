@@ -2271,7 +2271,7 @@ LandingCheck ChooseClearLanding(Trip& trip, std::vector<Point> const& line, std:
 }
 
 // A flight leg's first hop (its first two graph nodes), the edge a failed taxi start is reported on;
-// {NO_NODE, NO_NODE} on any other leg
+// {NO_NODE, NO_NODE} on any other leg and on a flight that a creature's talk starts (Leg::talker)
 inline std::pair<std::uint32_t, std::uint32_t> FirstFlightHop(Trip const& trip)
 {
     if (trip.legIdx >= trip.legs.size())
@@ -2332,7 +2332,10 @@ inline FailedAttempts::Failure FailureOf(Trip const& trip, Point const& goal, Po
             link(StuckEdge(trip), FailedAttempts::Leg::Portal);
             break;
         case LegType::Flight:
-            link(FirstFlightHop(trip), FailedAttempts::Leg::Taxi);
+            if (leg.talker)
+                failure.leg = FailedAttempts::Leg::TalkFlight;
+            else
+                link(FirstFlightHop(trip), FailedAttempts::Leg::Taxi);
             break;
         case LegType::Transport:
             if (leg.rideAt + 1 < leg.nodes.size())

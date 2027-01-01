@@ -364,6 +364,103 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
               "c2) the search without a goal does not price the landing's node from the teleport");
     }
 
+    // c4) The flight by a creature's talk (pathing-4 PF9): a level 40 druid of either side near Moonglade's flight
+    //     masters, its stone ready and bound in Darnassus or Bloodhoof Village, no known flight points, to a goal near
+    //     the flight's end. It walks to the talker and flies, and keeps the stone; without the flight (a mage, who is
+    //     offered none, a refused way, no taxi) the stone is the way; a ghost never flies
+    check(!TalkFlightOf(8, 0) && !TalkFlightOf(8, 1), "c4) a mage is offered a talk flight");
+    struct TalkTrip
+    {
+        Point bind;
+        Point goal;
+    };
+    TalkTrip const talkTrips[] = {{{1, 9951.88f, 2282.82f, 1345.16f}, {1, 8667.4f, 876.873f, 22.575f}},
+                                  {{1, -2365.37f, -347.31f, -8.87f}, {1, -1210.99f, 39.908f, 132.427f}}};
+    for (std::uint8_t team = 0; team < 2; ++team)
+    {
+        std::string const label = std::string("c4) Moonglade, ") + (team ? "Horde" : "Alliance");
+        Snapshot mage;
+        mage.position = {1, 7883.85f, -2494.74f, 491.64f};
+        mage.team = team;
+        mage.level = 40;
+        mage.money = 10000;
+        mage.allowTransport = true;  // Thunder Bluff's lift
+        mage.hasHearthstone = true;
+        mage.hearth = talkTrips[team].bind;
+        mage.talkFlight = TalkFlightOf(8, team);
+        Request const byStone{mage, talkTrips[team].goal};
+        Result const stone = Search(graph, byStone, homeMap, aStar);
+        if (sound(stone, byStone, label + " mage"))
+            check(stone.legs.front().type == LegType::Hearth && legCount(stone, LegType::Flight) == 0,
+                  label + ": the mage does not take its stone");
+
+        Request byTalk = byStone;
+        byTalk.snapshot.talkFlight = TalkFlightOf(11, team);
+        Result const flown = Search(graph, byTalk, homeMap, aStar);
+        if (sound(flown, byTalk, label + " druid"))
+        {
+            optimal(flown, byTalk, homeMap, label + " druid");
+            auto const leg = std::find_if(flown.legs.begin(), flown.legs.end(),
+                                          [](Leg const& candidate) { return candidate.type == LegType::Flight; });
+            check(legCount(flown, LegType::Flight) == 1 && legCount(flown, LegType::Hearth) == 0 &&
+                      flown.legs.front().type == LegType::Walk && flown.legs.back().type == LegType::Walk,
+                  label + ": the druid does not walk, fly and walk");
+            check(leg != flown.legs.end() && leg->talker == (team ? 11798u : 11800u) && leg->taxiNodes.size() == 2 &&
+                      leg->nodes.empty() && !leg->fareCopper,
+                  label + ": the flight is not the talker's");
+        }
+        NodeCosts const costs = CostsFrom(graph, byTalk, homeMap, aStar, 600.0f);
+        Point const end = byTalk.snapshot.talkFlight->to;
+        std::vector<std::uint32_t> const landing = graph.NearestNodes(end.mapId, end.x, end.y, end.z, 1);
+        check(!landing.empty() && landing.front() < costs.seconds.size() && costs.seconds[landing.front()] < 450.0f,
+              label + ": the search without a goal does not price the landing's node from the flight");
+        Request refusedTalk = byTalk;
+        RefuseWay(refusedTalk, FailedAttempts::Way::TalkFlight);
+        Result const refusedFlight = Search(graph, refusedTalk, homeMap, aStar);
+        check(legCount(refusedFlight, LegType::Flight) == 0 && refusedFlight.counts.talkFlightRefused,
+              label + ": a refused talk flight is taken");
+        Request noTaxi = byTalk;
+        noTaxi.snapshot.NoTaxi();
+        check(legCount(Search(graph, noTaxi, homeMap, aStar), LegType::Flight) == 0,
+              label + ": a bot that takes no taxi flies");
+        Request ghost = byTalk;
+        ghost.snapshot.AsGhost();
+        check(legCount(Search(graph, ghost, homeMap, aStar), LegType::Flight) == 0, label + ": a ghost flies");
+
+        // From afar with the druid's teleport, no stone and no known flight points (Astranaar, Splintertree Post): the
+        // teleport, a walk, the flight and a walk, quicker than the same bot's way without the flight; and no second
+        // round: from Moonglade and from the flight's end on the rest of the route casts no teleport
+        Request afar = byTalk;
+        afar.snapshot.position = team ? Point{1, 2305.0f, -2520.0f, 104.0f} : Point{1, 2745.0f, -378.0f, 108.0f};
+        afar.snapshot.hasHearthstone = false;
+        afar.snapshot.teleports = {{18960, {1, 7991.88f, -2679.84f, 512.1f}, 10.0f, 0}};
+        Result const round = Search(graph, afar, homeMap, aStar);
+        if (sound(round, afar, label + " druid from afar"))
+        {
+            optimal(round, afar, homeMap, label + " druid from afar");
+            check(round.legs.size() == 4 && round.legs[0].type == LegType::Teleport &&
+                      round.legs[1].type == LegType::Walk && round.legs[2].type == LegType::Flight &&
+                      round.legs[2].talker && round.legs[3].type == LegType::Walk,
+                  label + ": from afar not teleport, walk, flight, walk: " + describe(round));
+            Request grounded = afar;
+            grounded.snapshot.talkFlight.reset();
+            Result const byFoot = Search(graph, grounded, homeMap, aStar);
+            check(!byFoot.ok || round.totalSeconds < byFoot.totalSeconds,
+                  label + ": the round by Moonglade is no quicker than the way without the flight");
+            notes.push_back(label + " from afar: " + num(round.totalSeconds) + " s, without the flight " +
+                            (byFoot.ok ? num(byFoot.totalSeconds) + " s" : FailureWord(byFoot.failure)));
+        }
+        for (Point const& at : {Point{1, 7991.88f, -2679.84f, 512.1f}, end})
+        {
+            Request onward = afar;
+            onward.snapshot.position = at;
+            Result const rest = Search(graph, onward, homeMap, aStar);
+            check(rest.ok && legCount(rest, LegType::Teleport) == 0 &&
+                      legCount(rest, LegType::Flight) == (Distance(at, end) < 1.0f ? 0u : 1u),
+                  label + ": a second round on the way: " + describe(rest));
+        }
+    }
+
     // c3) Death Gate (KD4a): the table names it for the death knight alone, and a death knight in either capital
     //     reaches a trainer on the hold's lower level by the gate and a walk (the landing is spell 53822's, as the core
     //     reads it over the gate); without the spell the route holds no teleport

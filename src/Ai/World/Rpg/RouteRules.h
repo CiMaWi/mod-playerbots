@@ -56,11 +56,14 @@
 //   bot's position to that place, which joins its END_NODES nearest nodes as the bind point does. Only from the start,
 //   as the hearthstone; no worth: a spell without the stone's long cooldown keeps nothing for later. A cooldown above
 //   HEARTH_WAIT_CAP_MS is no edge
+// - talk flight (pathing-4 PF9): the flight a creature's talk offers the bot (TALK_FLIGHTS), from the creature's place,
+//   which the END_NODES nodes nearest it lead to, to the flight's end, joined as a teleport's landing; its path's
+//   length at the flight speed plus FLIGHT_BOARDING_SECONDS, no fare. A flight leg with its talker
 // - an edge flagged by Stuck events costs Params::stuckPenalty times more, and is skipped after STUCK_SKIP_FLAGS
 // - the request's refused entries (Refusals: the live entries of the bot's record of failed attempts and the
 //   search's own closures) leave out what failed: a graph link (either way), a walk off the graph (both ends within
 //   SAME_WALK_YARDS), a graph node within PLACE_YARDS of a refused place as a start or goal node, the hearthstone,
-//   the class teleports
+//   the class teleports, the talk flight
 // - fly (own flying mount, WU10, WT61b): for a bot that may fly on the goal's map, not refused flying, edges from
 //   every vertex there that may take off to the goal and to the nodes nearest it that may land (FLY_EDGES_PER_NODE at
 //   most), their straight yards at the bot's air speed plus FLY_OVERHEAD_SECONDS. With flight maps a takeoff or a
@@ -203,6 +206,34 @@ struct Teleport
     std::uint32_t cooldownMs{0};  // 0 = ready
 };
 
+// A flight that a creature offers by its talk to one class of one side, free and without a known taxi node (pathing-4
+// PF9): no travel node and no flight link knows it. One row per side; the core's script starts the taxi
+// (NewRpgInternal::TakeTalkFlight)
+struct TalkFlight
+{
+    std::uint8_t classId;
+    std::uint8_t team;       // TeamId
+    std::uint32_t talker;    // the creature
+    std::uint32_t path;      // the TaxiPath it starts
+    std::uint32_t fromTaxi;  // and its two taxi nodes
+    std::uint32_t toTaxi;
+    Point at;     // where the bot stands to talk, beside the creature
+    Point to;     // where the flight ends
+    float yards;  // the path's length
+};
+// Moonglade's two flight masters for druids: to Rut'theran Village and to Thunder Bluff
+constexpr std::array<TalkFlight, 2> TALK_FLIGHTS{
+    {{11, 0, 11800, 315, 62, 27, {1, 7793.5f, -2402.0f, 489.6f}, {1, 8645.9f, 844.6f, 25.8f}, 4559.0f},
+     {11, 1, 11798, 316, 63, 22, {1, 7787.0f, -2405.0f, 489.6f}, {1, -1197.3f, 29.2f, 178.8f}, 11982.0f}}};
+
+constexpr std::optional<TalkFlight> TalkFlightOf(std::uint8_t classId, std::uint8_t team)
+{
+    for (TalkFlight const& flight : TALK_FLIGHTS)
+        if (flight.classId == classId && flight.team == team)
+            return flight;
+    return std::nullopt;
+}
+
 // The teleports the bot can cast: those it knows whose reagents (a mage's rune) are in its bags; has(spell) says so
 template <class Has>
 std::vector<Teleport> WithReagents(std::vector<Teleport> teleports, Has const& has)
@@ -228,11 +259,12 @@ struct Snapshot
     std::uint32_t money{0};  // copper
     // PlayerTaxi's mask: taxi node n is bit (n - 1) % 32 of word (n - 1) / 32
     std::array<std::uint32_t, TAXI_MASK_SIZE> knownTaxi{};
-    bool hasHearthstone{false};         // no hearthstone item, no hearth edge
-    Point hearth;                       // the bind point
-    std::uint32_t hearthCooldownMs{0};  // 0 = ready
-    std::vector<Teleport> teleports;    // the class teleports the bot knows (CLASS_TELEPORTS): an edge each
-    float runSpeed{7.0f};               // yd/s, the mount's speed folded in when mounted
+    bool hasHearthstone{false};            // no hearthstone item, no hearth edge
+    Point hearth;                          // the bind point
+    std::uint32_t hearthCooldownMs{0};     // 0 = ready
+    std::vector<Teleport> teleports;       // the class teleports the bot knows (CLASS_TELEPORTS): an edge each
+    std::optional<TalkFlight> talkFlight;  // the flight a creature's talk offers the bot (TALK_FLIGHTS)
+    float runSpeed{7.0f};                  // yd/s, the mount's speed folded in when mounted
     float swimSpeed{4.72f};
     // The yards the bot may swim under water in one full breath (BotMotion::DiveYardsOf): it fills up before a dive
     float diveYards{ANY_DIVE};
@@ -266,8 +298,15 @@ struct Snapshot
         allowTransport = true;
         hasHearthstone = false;
         teleports.clear();
-        knownTaxi.fill(0);
+        NoTaxi();
         flyOutland = flyNorthrend = false;
+    }
+
+    // The bot takes no taxi: it knows no flight master, and no creature's talk starts a flight for it
+    void NoTaxi()
+    {
+        knownTaxi.fill(0);
+        talkFlight.reset();
     }
 
     bool KnowsTaxiNode(std::uint32_t node) const
@@ -421,9 +460,10 @@ struct Refusals
                 return spot;
         return nullptr;
     }
-    bool flying{false};    // a fly leg failed: no fly edges and no air links
-    bool hearth{false};    // a hearth leg failed: no hearthstone edge
-    bool teleport{false};  // a class teleport leg failed: no class teleport edge
+    bool flying{false};      // a fly leg failed: no fly edges and no air links
+    bool hearth{false};      // a hearth leg failed: no hearthstone edge
+    bool teleport{false};    // a class teleport leg failed: no class teleport edge
+    bool talkFlight{false};  // a flight leg started by a creature's talk failed: no such edge
 
     Link const* RefusedLink(std::uint32_t from, std::uint32_t to) const
     {
@@ -497,6 +537,9 @@ inline Refusals RefusalsOf(Request const& request)
                     case FailedAttempts::Way::ClassTeleport:
                         refusals.teleport = true;
                         break;
+                    case FailedAttempts::Way::TalkFlight:
+                        refusals.talkFlight = true;
+                        break;
                 }
                 break;
         }
@@ -530,6 +573,7 @@ struct SearchCounts
     bool flyingRefused{false};  // the record's ways
     bool hearthRefused{false};
     bool teleportRefused{false};
+    bool talkFlightRefused{false};
     bool noTakeoffHere{false};  // the bot may fly on the goal's map but not take off where it stands
 };
 
@@ -546,6 +590,7 @@ inline SearchCounts CountsOf(Refusals const& refusals, std::size_t startNodes, s
     counts.flyingRefused = refusals.flying;
     counts.hearthRefused = refusals.hearth;
     counts.teleportRefused = refusals.teleport;
+    counts.talkFlightRefused = refusals.talkFlight;
     counts.noTakeoffHere = noTakeoffHere;
     return counts;
 }
@@ -556,7 +601,7 @@ inline std::uint32_t RefusedCount(SearchCounts const& counts)
 {
     return counts.refusedWalks + counts.refusedPlaces + counts.refusedLinks + counts.refusedTakeoffs +
            (counts.flyingRefused ? 1 : 0) + (counts.hearthRefused ? 1 : 0) + (counts.teleportRefused ? 1 : 0) +
-           (counts.noTakeoffHere ? 1 : 0);
+           (counts.talkFlightRefused ? 1 : 0) + (counts.noTakeoffHere ? 1 : 0);
 }
 
 struct Result
@@ -931,7 +976,8 @@ enum class Step : std::uint8_t
     Walk,
     Hearth,
     Fly,
-    Teleport
+    Teleport,
+    TalkFlight
 };
 
 struct Via
@@ -1191,6 +1237,22 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
         landNodes.push_back(std::move(nodes));
     }
 
+    // The talk flight: the nodes that lead to its creature and those its end joins
+    std::vector<std::uint32_t> talkNodes;
+    std::vector<std::uint32_t> talkEndNodes;
+    bool const talks = bot.talkFlight && !refusals.talkFlight;
+    if (talks)
+    {
+        auto const nearest = [&](Point const& at)
+        {
+            std::vector<std::uint32_t> nodes = graph.NearestNodes(at.mapId, at.x, at.y, at.z, END_NODES);
+            std::erase_if(nodes, [&graph](std::uint32_t node) { return graph.GetNode(node).waitStop; });
+            return nodes;
+        };
+        talkNodes = nearest(bot.talkFlight->at);
+        talkEndNodes = nearest(bot.talkFlight->to);
+    }
+
     float const runSpeed = std::max(bot.runSpeed, 1.0f);
     float const swimSpeed = std::max(bot.swimSpeed, 1.0f);
     // Fly edges and air links fly at the bot's air speed, a road's walk counts as if run at speed / ROAD_PRICE: the
@@ -1217,7 +1279,9 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     std::uint32_t const target = nodeCount + 1;
     std::uint32_t const bind = nodeCount + 2;
     std::uint32_t const firstLanding = nodeCount + 3;  // a class teleport's landing: firstLanding + its index
-    std::uint32_t const vertexCount = firstLanding + static_cast<std::uint32_t>(teleports.size());
+    std::uint32_t const talkFrom = firstLanding + static_cast<std::uint32_t>(teleports.size());
+    std::uint32_t const talkTo = talkFrom + 1;
+    std::uint32_t const vertexCount = talkFrom + (talks ? 2 : 0);
     auto const pointOf = [&](std::uint32_t vertex) -> Point
     {
         if (vertex == source)
@@ -1226,6 +1290,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
             return goal;
         if (vertex == bind)
             return bot.hearth;
+        if (vertex >= talkFrom)
+            return vertex == talkFrom ? bot.talkFlight->at : bot.talkFlight->to;
         if (vertex >= firstLanding)
             return teleports[vertex - firstLanding].to;
         TravelGraphNode const& node = graph.GetNode(vertex);
@@ -1450,17 +1516,27 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
             }
         }
 
+        if (vertex == talkFrom)
+        {
+            relax(talkFrom, talkTo, bot.talkFlight->yards / params.flightSpeed + FLIGHT_BOARDING_SECONDS, NO_LINK,
+                  Step::TalkFlight, 0);
+            continue;
+        }
         if (vertex == source || vertex == bind || vertex >= firstLanding)
         {
-            std::vector<std::uint32_t> const& ends = vertex == source ? startNodes
-                                                     : vertex == bind ? bindNodes
-                                                                      : landNodes[vertex - firstLanding];
+            std::vector<std::uint32_t> const& ends = vertex == source   ? startNodes
+                                                     : vertex == bind   ? bindNodes
+                                                     : vertex == talkTo ? talkEndNodes
+                                                                        : landNodes[vertex - firstLanding];
             for (std::size_t i = 0; i < ends.size(); ++i)
                 walkTo(vertex, ends[i], vertex == source && startAtNode,
                        vertex == source && i < startYards.size() ? startYards[i] : 0.0f);
             Point const at = pointOf(vertex);
             if (!costs && (vertex == source ? direct : at.mapId == goal.mapId && Distance(at, goal) <= DIRECT_YARDS))
                 walkTo(vertex, target, false, vertex == source ? request.direct.yards.value_or(0.0f) : 0.0f);
+            if (talks && !(straight && direct) && vertex != talkTo && at.mapId == bot.talkFlight->at.mapId &&
+                Distance(at, bot.talkFlight->at) <= DIRECT_YARDS)
+                walkTo(vertex, talkFrom, false);
             if (vertex == source && hearth)
                 relax(source, bind,
                       HEARTH_CAST_SECONDS + HEARTH_WORTH_SECONDS + static_cast<float>(bot.hearthCooldownMs) / 1000.0f,
@@ -1523,6 +1599,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
             }
             relax(vertex, link.to, seconds, graph.IndexOfLink(link), Step::Link, fare, discount);
         }
+        if (std::find(talkNodes.begin(), talkNodes.end(), vertex) != talkNodes.end())
+            walkTo(vertex, talkFrom, false);
         if (auto const node = std::find(goalNodes.begin(), goalNodes.end(), vertex); node != goalNodes.end())
         {
             std::size_t const i = static_cast<std::size_t>(node - goalNodes.begin());
@@ -1624,6 +1702,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
             type = LegType::Hearth;
         else if (step.step == Step::Teleport)
             type = LegType::Teleport;
+        else if (step.step == Step::TalkFlight)
+            type = LegType::Flight;
         else if (link && link->type == TravelLinkType::Portal)
             type = LegType::Portal;
         else if (link && link->type == TravelLinkType::StaticPortal)
@@ -1665,6 +1745,12 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
                 leg.nodes.push_back(step.vertex);
             if (path)
                 leg.taxiNodes.push_back(path->from);
+            if (step.step == Step::TalkFlight)
+            {
+                leg.object = bot.talkFlight->path;
+                leg.talker = bot.talkFlight->talker;
+                leg.taxiNodes = {bot.talkFlight->fromTaxi, bot.talkFlight->toTaxi};
+            }
             result.legs.push_back(std::move(leg));
         }
 

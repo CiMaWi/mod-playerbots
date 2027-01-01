@@ -243,7 +243,7 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
     }
     snapshot.allowTransport = true;
     if (!TestConstraints::TaxiAllowed(botAI->testConstraints))
-        snapshot.knownTaxi.fill(0);
+        snapshot.NoTaxi();
     if (!TestConstraints::OwnFlyingAllowed(botAI->testConstraints))  // nofly: a taxi is the bot's only flying
         snapshot.flyOutland = snapshot.flyNorthrend = false;
     // PA.53: a follower goes after a flying master below, as one that cannot fly
@@ -389,13 +389,13 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
         LOG_DEBUG("playerbots",
                   "[Route] {} has no route: {} from ({}, {:.0f}, {:.0f}, {:.0f}) to ({}, {:.0f}, {:.0f}, {:.0f}), "
                   "replans {}; start nodes {}, goal nodes {}, expanded {}, refused walks {}, places {}, links {}, "
-                  "takeoffs {}, flying {}, hearth {}, teleport {}, no takeoff here {}",
+                  "takeoffs {}, flying {}, hearth {}, teleport {}, talk flight {}, no takeoff here {}",
                   bot->GetName(), TravelRoute::FailureWord(route.failure), bot->GetMapId(), bot->GetPositionX(),
                   bot->GetPositionY(), bot->GetPositionZ(), data.dest.GetMapId(), data.dest.GetPositionX(),
                   data.dest.GetPositionY(), data.dest.GetPositionZ(), data.trip.replans, counts.startNodes,
                   counts.goalNodes, route.expandedNodes, counts.refusedWalks, counts.refusedPlaces, counts.refusedLinks,
                   counts.refusedTakeoffs, counts.flyingRefused, counts.hearthRefused, counts.teleportRefused,
-                  counts.noTakeoffHere);
+                  counts.talkFlightRefused, counts.noTakeoffHere);
         // Seconds until the first of the refused links the search met opens; 0: it met none (planner-8 PQ14)
         float const opensS =
             route.linkOpensMs

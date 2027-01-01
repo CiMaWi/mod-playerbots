@@ -392,7 +392,7 @@ TravelRoute::Snapshot RouteViewOf(Player* bot)
         route.teleports.clear();
     }
     if (!TestConstraints::TaxiAllowed(botAI->testConstraints))
-        route.knownTaxi.fill(0);
+        route.NoTaxi();
     if (!TestConstraints::OwnFlyingAllowed(botAI->testConstraints))
         route.flyOutland = route.flyNorthrend = false;
     return route;

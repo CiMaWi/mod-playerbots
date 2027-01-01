@@ -30,6 +30,7 @@
 #include "TravelWalkRules.h"
 
 class BotTravel;
+class Creature;
 class Item;
 class Map;
 class Player;
@@ -64,6 +65,23 @@ namespace TransportGeometry = TravelTransportGeometry;
 // The client's select of a gossip option (NewRpgQuestTalk.cpp): the talker (a creature or an object), the open menu and
 // the option's list id; no code (a coded option leads nowhere)
 void SelectOption(Player* bot, ObjectGuid const& talker, uint32 menu, uint32 option);
+// The first option of the talker's own talk, once the click has opened one; the click may be a cast that takes a while
+// (NewRpgQuestCall.cpp)
+bool PickOption(Player* bot, ObjectGuid const& talker);
+
+// A flight that a creature offers by the first option of its talk (pathing-4 PF9: Moonglade's two, druids only;
+// NewRpgTaxi.cpp). The talker's script starts the taxi; the bot stands in its reach
+enum class TalkFlight : std::uint8_t
+{
+    Started,   // the bot is in the air
+    Held,      // the steering layer holds the bot: ask again
+    NoOption,  // the talk offers this bot nothing
+    Refused    // picked, and the bot is still on the ground (Player::ActivateTaxiPathTo: a fight, a root, a stun)
+};
+TalkFlight TakeTalkFlight(PlayerbotAI* botAI, Creature* talker);
+// `route talkflight` (tests): TakeTalkFlight at the nearest creature of that entry. The Flight start row is the
+// take-off; a failure has the Mark row talkflight_absent|held|no_option|refused (id: the entry)
+void TalkFlightHere(PlayerbotAI* botAI, Player* bot, uint32 entry);
 
 // Transport legs, called by the test orders (`route aboard`; at: the named offset on the deck, null: by the first row)
 void PlaceAboard(PlayerbotAI* botAI, Player* bot, uint32 entry, TravelCrossing::Spot const* at = nullptr);
