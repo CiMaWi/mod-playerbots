@@ -402,39 +402,47 @@ void WaterOfFlight(PlayerbotAI* botAI, Player* bot, Store& store)
 // awareness-8 BA1b: the ground of a way is asked in pieces of at most this length, each one's end for deep water
 constexpr float WAY_PIECE_YARDS = 6.0f;
 
-// Whether the floor leads along `route` from the bot, through no water to swim in when the flight keeps dry, and at its
-// height into no circle (AwarenessRules::WayShut)
-bool GroundLeads(Player* bot, std::span<AwarenessRules::Spot const> route, bool dry,
-                 AwarenessRules::FlightChasers const& chasers, AwarenessRules::WayCircles const& circles, float pace)
+// How many yards the floor leads along `route` from the bot, up to all of it, through no water to swim in when the
+// flight keeps dry; 0 when so far it leads at its height into a circle (AwarenessRules::WayShut)
+float GroundLeads(Player* bot, std::span<AwarenessRules::Spot const> route, bool dry,
+                  AwarenessRules::FlightChasers const& chasers, AwarenessRules::WayCircles const& circles, float pace)
 {
     G3D::Vector3 at(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
     std::vector<AwarenessRules::Spot> places{AwarenessRules::Spot{at.x, at.y}};
     std::vector<float> heights{at.z};
-    for (std::size_t i = 1; i < route.size(); ++i)
+    float led = 0.0f;
+    bool ends = false;
+    for (std::size_t i = 1; i < route.size() && !ends; ++i)
     {
         float const yards = AwarenessRules::PlanarDistance(route[i - 1].x, route[i - 1].y, route[i].x, route[i].y);
         float const angle = std::atan2(route[i].y - route[i - 1].y, route[i].x - route[i - 1].x);
         int const pieces = static_cast<int>(std::ceil(yards / WAY_PIECE_YARDS));
-        for (int piece = 0; piece < pieces; ++piece)
+        for (int piece = 0; piece < pieces && !ends; ++piece)
         {
             float const length = yards / static_cast<float>(pieces);
             SteeringRules::GroundAnswer const answer = Steering::GroundAt(bot, at, angle, length);
-            if (!SteeringRules::Passes(answer, length) ||
+            if (answer.status != SteeringRules::Ground::Floor ||
                 (dry && Steering::SwimsAt(bot, answer.endX, answer.endY, answer.endZ)))
-                return false;
+            {
+                ends = true;
+                break;
+            }
+            ends = !SteeringRules::Passes(answer, length);
+            led += ends ? answer.reached : length;
             at = G3D::Vector3(answer.endX, answer.endY, answer.endZ);
             places.push_back(AwarenessRules::Spot{at.x, at.y});
             heights.push_back(at.z);
         }
     }
-    return !AwarenessRules::WayShut(places, chasers, circles.List(), pace, heights);
+    return AwarenessRules::WayShut(places, chasers, circles.List(), pace, heights) ? 0.0f : led;
 }
 
 // awareness-8 BA1b (BA.1): the flight looks round for a free way (AwarenessRules::FreeWay) at its first entries, and
 // again, FLIGHT_LOOK_MS after the last look at the soonest, once a creature that does not chase the bot has the rest of
-// the way or the ground ended it (groundEnded). The way becomes the flight's trail; none at the first look leaves the
-// trail back, none later leaves no trail, for the way is shut. A run past and a flight to water keep their own way.
-// True when it looked: a row `way`, amount the seconds since the take
+// the way or the ground ended it (groundEnded, or awareness-9 BE10: the bot is at the end of a way the ground ends,
+// AwarenessRules::WayEnded). The way becomes the flight's trail; none at the first look leaves the trail back, none
+// later leaves no trail, for the way is shut. A run past and a flight to water keep their own way. True when it looked:
+// a row `way`, amount the seconds since the take
 bool LookRound(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs, bool groundEnded)
 {
     using namespace AwarenessRules;
@@ -449,6 +457,8 @@ bool LookRound(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowM
     ask.takeMs = store.flight.takeMs;
     ask.pace = bot->GetSpeed(MOVE_RUN);
     ask.step = store.flightTrailStep;
+    if (!TestConstraints::TakesShortWay(botAI->testConstraints))
+        ask.leastYards = FREE_WAY_YARDS;
     FlightChasers const& chasers = store.flightEntryChasers;
     // A creature on another floor shuts a way only where the way's ground comes to its height
     WayCircles const circles = WayCirclesOf(Read(botAI, false));
@@ -456,16 +466,16 @@ bool LookRound(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowM
     bool const dry = !ShedByWater(chasers) && !bot->IsInWater();
     auto const leads = [&](std::span<Spot const> route)
     { return GroundLeads(bot, route, dry, chasers, circles, ask.pace); };
-    if (store.flightLook.done && !groundEnded)
+    if (store.flightLook.done && !groundEnded && !WayEnded(store.flightLook, store.flightTrail, ask.here.x, ask.here.y))
     {
         WayBack const rest = WayBackOf(ask, store.flightTrail);
         std::span<Spot const> const route(rest.route.data(), rest.count);
         if (!WayShut(route, chasers, level.List(), ask.pace) &&
-            (!WayShut(route, chasers, circles.List(), ask.pace) || leads(route)))
+            (!WayShut(route, chasers, circles.List(), ask.pace) || leads(route) + FREE_WAY_SLACK_YARDS >= rest.yards))
             return false;
     }
     FreeWayAnswer const way = FreeWay(ask, store.flightTrail, chasers, level.List(), leads);
-    if (way.kind == WayKind::Look || (way.kind == WayKind::None && store.flightLook.done))
+    if (way.kind == WayKind::Look || way.kind == WayKind::Short || (way.kind == WayKind::None && store.flightLook.done))
     {
         store.flightTrail = way.trail;
         store.flightTrailStep = 0;
@@ -1128,6 +1138,9 @@ void OnFlightTick(PlayerbotAI* botAI)
     // While a point of the route is left, the place behind the bot moves with it
     changed = changed || step != store->flightTrailStep || (store->flightPassing && step < store->flightTrail.count);
     store->flightTrailStep = step;
+    // BE10: at the end of a way the ground ends it looks round as soon as it may
+    changed = changed || (AwarenessRules::WayEnded(store->flightLook, store->flightTrail, x, y) &&
+                          AwarenessRules::MayLook(store->flightLook, nowMs));
     if (changed || getMSTimeDiff(store->flightSetMs, nowMs) >= FLIGHT_RENEW_MS)
         SetFlightEntries(botAI, bot, *store, nowMs);
     store->moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach});

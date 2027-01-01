@@ -234,6 +234,8 @@ constexpr Set STANDSHOT = Bit(78);
 // a party member in an instance waits without a bound where creatures shut the way to its leader, and gives up as in
 // the open world (awareness-9 BE1c, the old arm; bit 79)
 constexpr Set FOLLOWWAIT = Bit(79);
+// a flight from creatures takes no free way shorter than 50 yd (awareness-9 BE10, the old arm; bit 80)
+constexpr Set FIFTYWAY = Bit(80);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -415,6 +417,9 @@ constexpr Row ROWS[] = {
     {"followwait", Kind::Other, FOLLOWWAIT,
      "walk's choice (awareness-9 BE1c StepWalk): a party member in an instance never walks on past what shuts the way "
      "to its leader; nothing to apply"},
+    {"fiftyway", Kind::Other, FIFTYWAY,
+     "a flight's entries (awareness-9 BE10 LookRound): the flight takes no free way shorter than 50 yd; nothing to "
+     "apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -526,6 +531,9 @@ inline bool AnswersShot(Set set) { return !(set & STANDSHOT); }
 // a party member in an instance walks on after its leader only while this holds (awareness-9 BE1c: `followwait`, the
 // old arm)
 inline bool WalksOnAfter(Set set) { return !(set & FOLLOWWAIT); }
+// a flight takes a free way that the ground ends before 50 yd only while this holds (awareness-9 BE10: `fiftyway`, the
+// old arm)
+inline bool TakesShortWay(Set set) { return !(set & FIFTYWAY); }
 // the rpg quest pick accepts and the quest log upkeep drops only while this holds (a turn-in stays allowed)
 inline bool QuestChoicesAllowed(Set set) { return !(set & NOQUEST); }
 // the dungeon's take list (DungeonQuests.cpp ListOf) is computed while the bot may take a quest, or under takequest
