@@ -294,6 +294,7 @@ struct Facts
     // and how long ago a row was refused only because the bot moved
     bool casting = false;
     std::uint32_t sinceMoveRefusedMs = NEVER_MS;
+    bool refusedServes = false;  // ... and its own target is in its range: it holds outside the role's reach too
     // FightPlace: today's conditions for it (the caller's); a tank's: the direction from the target to its group
     bool placeWanted = false;
     float groupAngle = 0.0f;
@@ -1825,7 +1826,7 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
         Put(r, entry, out, outMax);
         ++r.dangerRows;
     }
-    if (f.casting || (refusedHolds && f.sinceMoveRefusedMs < REFUSED_HOLD_MS && r.inReach))
+    if (f.casting || (refusedHolds && f.sinceMoveRefusedMs < REFUSED_HOLD_MS && (r.inReach || f.refusedServes)))
     {
         Entry entry = Row(Kind::Within, Rank::FightHold, 0.0f);
 #ifdef FIGHT_PLACE_RULES_MUTANTS

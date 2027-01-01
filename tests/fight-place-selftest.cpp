@@ -500,6 +500,13 @@ void CastHolds()
     w.f.sinceMoveRefusedMs = FP::REFUSED_HOLD_MS;
     Step(w, s);
     Check(0, s.out.decision.move == SR::Move::Go, "after 0.5 s the place pulls again");
+    w = Base(FP::Role::Healer, 38.0f, 40.0f, 0.0f);
+    w.f.sinceMoveRefusedMs = 100;
+    Step(w, s);
+    Check(3, s.out.decision.move == SR::Move::Go, "a refused row holds no bot out of its role's reach ...");
+    w.f.refusedServes = true;
+    Step(w, s);
+    Check(3, s.out.decision.move == SR::Move::Stand, "... unless the cast's own target is in range");
     w = Base(FP::Role::Melee, 5.0f, 0.0f, 3.0f);
     w.f.casting = true;
     w.f.health = 500.0f;

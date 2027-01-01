@@ -220,6 +220,7 @@ struct Store
     bool fightWalkFirst = false;
     bool fightRefused = false;
     std::uint32_t fightRefusedMs = 0;
+    bool fightRefusedServes = false;  // it was asked from where the bot is (CastWishRefused)
     bool fightSawCast = false;
     bool fightCastEnded = false;
     // AU60c: the length of the bot's last cast that a move breaks, in this fight; 0 for none yet

@@ -4124,6 +4124,7 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
         f.wayCount = PathAhead(bot, f.way);
     f.casting = casting;
     f.sinceMoveRefusedMs = store.fightRefused ? getMSTimeDiff(store.fightRefusedMs, now) : FightPlaceRules::NEVER_MS;
+    f.refusedServes = store.fightRefusedServes;
     f.allowDanger = (store.fightAllow & FightBit(FightRow::Danger)) != 0;
     f.allowReach = (store.fightAllow & FightBit(FightRow::Reach)) != 0;
     f.allowPlace = (store.fightAllow & FightBit(FightRow::Place)) != 0;
@@ -7239,11 +7240,13 @@ void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info)
     }
     if ((store->stand && (store->stand->holds || store->stand->castsUntilMs)) || LeadDue(botAI, info))
         return;
-    if (SteeringRules::Active(store->list) &&
+    // That walk is no step between two casts: the bot is held, else the fight's reach or a step back takes its feet
+    if (!walks && SteeringRules::Active(store->list) &&
         FightPlaceRules::StepGoesFirst(store->fightCastWait, store->last.decision.move, store->memory.broken,
                                        store->memory.worstRank, now))
         return;
     store->fightRefused = true;
+    store->fightRefusedServes = false;
     store->fightRefusedMs = now;
     store->due = true;
     botAI->AddWork(BotWork::Steer);
@@ -7271,8 +7274,10 @@ void CastWishRefused(PlayerbotAI* botAI, Action* action)
     bool const wants = botAI->CanCastSpell(spellId, target);
     store->stand->asksStanding = false;
     botAI->castRefusal = refusal;
-    if (wants)
-        FightMoveRefused(botAI, info);
+    if (!wants)
+        return;
+    FightMoveRefused(botAI, info);
+    store->fightRefusedServes = true;
 }
 
 bool AsksAsStanding(PlayerbotAI const* botAI)
