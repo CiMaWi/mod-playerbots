@@ -249,6 +249,9 @@ PullRules::Plan Call(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_
     PullRules::Tried& tried = PullBudgetRules::Call(pull.budget, target, {seen.x, seen.y, seen.z}, now);
     if (store.way && store.way->floor)
         pull.floor = store.way->floor;
+    // A dry walk's kept answers are not the pull's: wet ground is ground to it
+    if (pull.floor && pull.floor->dry)
+        pull.floor.reset();
     FloorAt(bot, way.bot, pull.floor);
 
     PullRules::Input in = InputOf(botAI, bot, picture, slot, creature);

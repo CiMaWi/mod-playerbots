@@ -2143,6 +2143,27 @@ bool SwimsAt(Player const* bot, float x, float y, float z)
            liquid.Level - liquid.DepthLevel > bot->GetCollisionHeight() * Acore::SwimState::OUT_DEPTH;
 }
 
+// Whether the way round keeps out of the water (water-movement WM17b): a party member's in an instance whose own route
+// does. Members led round a creature on a walkway fell off its side, had to swim back to its start, and fell again at
+// the same place, lap after lap, until the driver teleported them
+bool WalksDry(Player const* bot, WayRouteRules::Route const& route)
+{
+    if (!bot->GetGroup() || !bot->GetMap()->IsDungeon())
+        return false;
+    auto const swims = [bot](WayRoundRules::Spot const& spot) { return SwimsAt(bot, spot.x, spot.y, spot.z); };
+    return !swims(route.goal) &&
+           std::none_of(route.points.begin(), route.points.begin() + static_cast<std::ptrdiff_t>(route.count), swims);
+}
+
+// BE1b: the layer's ground and the way search's are refused the same wet ground
+SteeringRules::GroundAnswer KeptDry(Player const* bot, G3D::Vector3 const& from, SteeringRules::GroundAnswer answer)
+{
+    auto const swims = [bot](WayRoundRules::Spot const& spot) { return SwimsAt(bot, spot.x, spot.y, spot.z); };
+    answer.reached = WayRoundRules::DryReach({from.x, from.y, from.z}, {answer.endX, answer.endY, answer.endZ},
+                                             answer.reached, true, swims);
+    return answer;
+}
+
 void KeepDry(PlayerbotAI* botAI, bool dry) { StoreOf(botAI).keepsDry = dry; }
 
 SteeringRules::GroundAnswer GroundAt(Player* bot, G3D::Vector3 const& from, float angle, float yards)
@@ -2884,7 +2905,7 @@ void StepBusy(PlayerbotAI* botAI, Player* bot, Store& store, WalkChoiceRules::Bu
     in.hidden = way.hidden;
     in.busy = busy;
     way.calledMs = now;
-    StepWay(botAI, bot, store, way, in);
+    StepWay(botAI, bot, store, way, in, rest);
 }
 
 // A fight took the bot from the walk source, the walk's own or another's. False: the list emptied and the layer handed
@@ -2936,18 +2957,6 @@ bool Dives(Player const* bot, WayRouteRules::Route const& route)
 // say, and what shuts its way on the plane mostly stands on a walkway over the water, where the party neither fights it
 // nor waits for it. Members stood below one for up to 82 s while their leader waited for them.
 bool SwimsWithParty(Player const* bot) { return bot->IsInWater() && bot->GetGroup() && bot->GetMap()->IsDungeon(); }
-
-// Whether the way round keeps out of the water (water-movement WM17b): a party member's in an instance whose own route
-// does. Members led round a creature on a walkway fell off its side, had to swim back to its start, and fell again at
-// the same place, lap after lap, until the driver teleported them
-bool WalksDry(Player const* bot, WayRouteRules::Route const& route)
-{
-    if (!bot->GetGroup() || !bot->GetMap()->IsDungeon())
-        return false;
-    auto const swims = [bot](WayRoundRules::Spot const& spot) { return SwimsAt(bot, spot.x, spot.y, spot.z); };
-    return !swims(route.goal) &&
-           std::none_of(route.points.begin(), route.points.begin() + static_cast<std::ptrdiff_t>(route.count), swims);
-}
 
 WalkRules::Order LastOrder(PlayerbotAI const* botAI)
 {
@@ -3047,7 +3056,7 @@ bool StepWalk(PlayerbotAI* botAI, Player* bot, Store& store, WayRouteRules::Rout
         walkHeldAll.fetch_add(heldMs, std::memory_order_relaxed);
     }
     way.calledMs = now;
-    WalkChoiceRules::WalkOut out = StepWay(botAI, bot, store, way, in);
+    WalkChoiceRules::WalkOut out = StepWay(botAI, bot, store, way, in, route);
     if (!pullNext)
         pullNext = way.pullNext;
     if (out.asked)
@@ -5791,10 +5800,8 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         SteeringRules::GroundAnswer answer =
             way ? GroundOnWay(bot, at, angle, yards, at.z) : GroundAt(bot, at, angle, yards);
         // The middle too: a step does not lead through a hollow
-        if (dry && SteeringRules::Passes(answer, yards) &&
-            (SwimsAt(bot, answer.endX, answer.endY, answer.endZ) ||
-             SwimsAt(bot, (at.x + answer.endX) / 2.0f, (at.y + answer.endY) / 2.0f, (at.z + answer.endZ) / 2.0f)))
-            answer.reached = 0.0f;
+        if (dry && SteeringRules::Passes(answer, yards))
+            answer = KeptDry(bot, at, answer);
         return answer;
     };
     auto ground = [&ask, &from, &store, stretch](float angle, float yards)

@@ -89,11 +89,16 @@ void MarkCircles(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& 
 bool WayMeets(WayRoundRules::Input const& in);
 // WalkChoiceRules::Step with this walk's floor and the engine's ground. in.way's circles are way.circles
 WalkChoiceRules::WalkOut StepWay(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& way,
-                                 WalkChoiceRules::WalkIn const& in);
+                                 WalkChoiceRules::WalkIn const& in, WayRouteRules::Route const& route);
 // The floor around `at`: made, or read anew once `at` is too far from its middle
 void FloorAt(Player* bot, WayRoundRules::Spot const& at, std::shared_ptr<WayRoundRules::Floor>& floor);
-// How many yards of the straight piece have floor
-float WayGround(Player* bot, WayRoundRules::Spot const& a, WayRoundRules::Spot const& b);
+// How many yards of the straight piece have floor; `dry`: wet ground is none (KeptDry)
+float WayGround(Player* bot, WayRoundRules::Spot const& a, WayRoundRules::Spot const& b, bool dry = false);
+// Whether a walk of `route` keeps out of the water (Steering.cpp)
+bool WalksDry(Player const* bot, WayRouteRules::Route const& route);
+// The ground's answer from `from` for a walk that keeps out of the water: no yard of it when it ends or crosses in
+// water (Steering.cpp)
+SteeringRules::GroundAnswer KeptDry(Player const* bot, G3D::Vector3 const& from, SteeringRules::GroundAnswer answer);
 // The search's arrays of this map thread, several hundred KB
 WayRoundRules::Scratch& SearchScratch();
 // The walk source is given back

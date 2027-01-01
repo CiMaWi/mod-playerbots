@@ -175,9 +175,10 @@ struct WayAsks
     Player* bot;
     WayStore& way;
     Marker& marker;
+    WayRouteRules::Route const& route;  // the walk's own
     Clock::duration spent{};
 
-    float Ground(Spot const& a, Spot const& b) const { return WayGround(bot, a, b); }
+    float Ground(Spot const& a, Spot const& b) const { return WayGround(bot, a, b, way.floor->dry); }
 
     std::uint32_t JudgeAll()
     {
@@ -195,7 +196,13 @@ struct WayAsks
     WayRoundRules::Answer Way(WayRoundRules::Input const& in, WayRoundRules::Walk& walk)
     {
         Clock::time_point const began = Clock::now();
+        // One that swims already goes on, as in the layer's ground
+        bool const dry = !bot->IsInWater() && WalksDry(bot, route);
+        // What the floor keeps of the ground's answers holds for the one kind of walk
+        if (way.floor && way.floor->dry != dry)
+            way.floor.reset();
         FloorAt(bot, in.bot, way.floor);
+        way.floor->dry = dry;
         auto const ground = [this](Spot const& a, Spot const& b) { return Ground(a, b); };
         WayRoundRules::Answer answer;
         {
@@ -291,11 +298,12 @@ void FloorAt(Player* bot, Spot const& at, std::shared_ptr<WayRoundRules::Floor>&
     ReadFloor(bot, at, *floor);
 }
 
-float WayGround(Player* bot, Spot const& a, Spot const& b)
+float WayGround(Player* bot, Spot const& a, Spot const& b, bool dry)
 {
-    return GroundOnWay(bot, G3D::Vector3(a.x, a.y, a.z), std::atan2(b.y - a.y, b.x - a.x), WayRoundRules::Yards(a, b),
-                       b.z)
-        .reached;
+    G3D::Vector3 const from(a.x, a.y, a.z);
+    SteeringRules::GroundAnswer const answer =
+        GroundOnWay(bot, from, std::atan2(b.y - a.y, b.x - a.x), WayRoundRules::Yards(a, b), b.z);
+    return dry && answer.reached > 0.0f ? KeptDry(bot, from, answer).reached : answer.reached;
 }
 
 WayRoundRules::Scratch& SearchScratch()
@@ -399,10 +407,10 @@ bool WayMeets(WayRoundRules::Input const& in)
 }
 
 WalkChoiceRules::WalkOut StepWay(PlayerbotAI* botAI, Player* bot, Store const& store, WayStore& way,
-                                 WalkChoiceRules::WalkIn const& in)
+                                 WalkChoiceRules::WalkIn const& in, WayRouteRules::Route const& route)
 {
     Marker marker{botAI, bot, store, way, in.way, in.nowMs};
-    WayAsks asks{botAI, bot, way, marker};
+    WayAsks asks{botAI, bot, way, marker, route};
     Clock::time_point const began = Clock::now();
     WalkChoiceRules::WalkOut const out = WalkChoiceRules::Step(way.state, in, asks);
     if (PerformanceData* const row = Row(ROW_LOOK))
