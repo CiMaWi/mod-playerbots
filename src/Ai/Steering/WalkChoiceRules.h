@@ -111,11 +111,14 @@ enum class Mutant : std::uint8_t
     KeptThoughStruck,
     KeptAtAPlayer,
     WaitsBesideStruck,
+    WayNotJudged,
+    QuestionNotJudged,
     OpenRouteGivenUp,
     OpenThroughShut,
     OpenNoClock,
     OpenThoughStruck,
-    OpenNotWatched
+    OpenNotWatched,
+    OpenRouteNotJudged
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -463,6 +466,97 @@ inline Entered EnteredBy(WayRoundRules::Input const& in, WayRoundRules::Way cons
     return entered;
 }
 
+// Room for what the bot and a creature go while the marks hold
+constexpr float JUDGED_SLACK_YARDS = 3.0f;
+constexpr std::uint32_t EVERY_CIRCLE = 0xFFFFFFFFu;
+
+// Whether the circle may come within `margin` of the first `within` yards of a way that leads from `from` to
+// points[next] and on: no where it does not, for one that stands without looking at each yard
+inline bool MayMeet(WayRoundRules::Input const& in, WayRoundRules::Circle const& circle, WayRoundRules::Spot from,
+                    std::span<WayRoundRules::Spot const> points, std::size_t next, float within, float margin)
+{
+    constexpr float ROUNDING_YARDS = 0.01f;
+    float const band = circle.bandYards + WayRoundRules::BAND_MARGIN_YARDS + ROUNDING_YARDS;
+    float yards = 0.0f;
+    for (std::size_t i = next; i < points.size() && yards < within; ++i)
+    {
+        float const length = WayRoundRules::Yards(from, points[i]);
+        WayRoundRules::Spot const to =
+            yards + length > within ? WayRoundRules::Between(from, points[i], (within - yards) / length) : points[i];
+        if (!circle.aheadCount)
+        {
+            bool const inBand =
+                std::min(from.z, to.z) <= circle.at.z + band && std::max(from.z, to.z) >= circle.at.z - band;
+            WayRoundRules::Spot const nearest =
+                WayRoundRules::Between(from, to, WayRoundRules::ShareNearest(from, to, circle.at));
+            if (inBand && WayRoundRules::Yards(nearest, circle.at) - circle.radius < margin + ROUNDING_YARDS)
+                return true;
+        }
+        else
+        {
+            // As Meets and EnteredBy step over the whole piece
+            int const steps = std::max(1, static_cast<int>(std::ceil(length)));
+            for (int k = 0; k <= steps; ++k)
+            {
+                float const share = static_cast<float>(k) / static_cast<float>(steps);
+                float const along = yards + length * share;
+                if (along <= within && WayRoundRules::EdgeAt(circle, WayRoundRules::Between(from, points[i], share),
+                                                             along / in.speed) < margin)
+                    return true;
+            }
+        }
+        yards += length;
+        from = points[i];
+    }
+    return false;
+}
+
+// Bit i: the judgement on circle i is read by the coming step, or may be by a later one while the marks hold, `leftMs`
+// from now: on the route, where a pull is asked about, and on all of it where the bot walks it open, on the way that is
+// walked, or all of them for a question whose time comes. The question a look brings forward has the rest judged first
+// (Asks::JudgeAll)
+inline std::uint32_t Reads(WalkState const& state, WalkIn const& in, std::uint32_t leftMs)
+{
+    if (!state.begun || !SameWalk(state, in.way.goal, in.unit))
+        return EVERY_CIRCLE;
+    std::uint32_t const passed = in.nowMs - state.lastMs;
+    auto const comes = [&](std::uint32_t clockMs) { return clockMs <= passed || clockMs - passed < leftMs; };
+    // While the walk source is off, the marks are dropped after the step
+    if (!state.on ? state.lookMs <= passed
+                  : comes(state.askMs) || (state.held && in.passes) || state.answer == Answer::GiveUp)
+        return EVERY_CIRCLE;
+    float const slack = state.on ? JUDGED_SLACK_YARDS : 0.0f;
+    std::uint64_t const fights = state.answer == Answer::Fight ? state.creature : 0;
+    std::uint64_t const passes = state.answer == Answer::RunPast ? state.creature : 0;
+    bool walks = state.on && comes(state.lookMs) && (state.answer == Answer::Round || fights || passes);
+#ifdef WALK_CHOICE_RULES_MUTANTS
+    walks = walks && !Is(Mutant::WayNotJudged);
+#endif
+    WayRoundRules::Way const& way = state.found.way;
+    std::size_t const ahead = walks ? std::max<std::size_t>({state.ahead, NextOn(way, in.way.bot), 1}) : 0;
+    std::span const route(in.way.route, in.way.routeCount);
+    bool open = state.on && state.answer == Answer::Nothing;
+#ifdef WALK_CHOICE_RULES_MUTANTS
+    open = open && !Is(Mutant::OpenRouteNotJudged);
+#endif
+    float const routeYards = open ? WayRoundRules::NO_WAY : in.way.numbers.sightYards + slack;
+    std::uint32_t reads = 0;
+    for (std::size_t c = 0; c < in.way.circleCount; ++c)
+    {
+        WayRoundRules::Circle const& circle = in.way.circles[c];
+        // Of those EnteredBy counts, whatever they are judged
+        bool const enters = walks && circle.id != passes && WayRoundRules::InSight(in.way, circle) &&
+                            WayRoundRules::EdgeAt(circle, in.way.bot, 0.0f) >= 0.0f;
+        if ((fights && circle.id == fights) ||
+            (!route.empty() &&
+             MayMeet(in.way, circle, route[0], route, 1, routeYards, WayRoundRules::MEET_YARDS + slack)) ||
+            (enters && MayMeet(in.way, circle, in.way.bot, std::span(way.points).first(way.count), ahead,
+                               passes ? PAST_YARDS : WayRoundRules::NO_WAY, BESIDE_YARDS)))
+            reads |= 1u << c;
+    }
+    return reads;
+}
+
 // Calls see(spot, yards) at each yard of the way's pieces that begin within `within`, until it says false
 template <class See>
 inline bool EachYard(WayRoundRules::Way const& way, float within, See&& see)
@@ -558,6 +652,7 @@ public:
     // asks.Ground(from, to): how far the straight line goes, as the ground of Way tells it
     // asks.RunPast(creature, way): the caller's conditions for a run past it on `way`, the route's next PAST_YARDS;
     // NoPast::None when they hold
+    // asks.JudgeAll(): has the circles judged that Reads left out; returns those of them that count as moving
     Stepper(WalkState& state, WalkIn const& in, Asks& asks) : _s(state), _given(in), _in(in.way), _asks(asks)
     {
         _in.players = in.players;
@@ -600,7 +695,10 @@ public:
                 if (Held())
                     _s.askMs = WATCH_MS;
                 else
+                {
+                    JudgeAll();
                     Ask();
+                }
             }
         }
         return Out();
@@ -730,6 +828,17 @@ private:
             if (IsPlayer(c) && WayRoundRules::EdgeAt(_in.circles[c], at, 0.0f) < 0.0f)
                 return true;
         return false;
+    }
+
+    void JudgeAll()
+    {
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        if (Is(Mutant::QuestionNotJudged))
+            return;
+#endif
+        _judgedMoves = _asks.JudgeAll();
+        _in.circles = _given.way.circles;
+        Mark();
     }
 
     // Without `fight` every creature is shut, one in a player's reach always; one never seen is no more than its rim
@@ -1604,7 +1713,7 @@ private:
     // The first creature that shuts the route and moves
     std::uint64_t Mover() const
     {
-        std::uint32_t moves = _given.moves;
+        std::uint32_t moves = _given.moves | _judgedMoves;
 #ifdef WALK_CHOICE_RULES_MUTANTS
         if (Is(Mutant::WaitsForStayer))
             moves = 0xFFFFFFFFu;
@@ -1661,7 +1770,8 @@ private:
     std::array<WayRoundRules::Circle, WayRoundRules::CIRCLES_MAX> _marked{};
     std::array<WayRoundRules::Spot, WayRoundRules::ROUTE_MAX> _route{};  // cut at the last open place
     std::uint64_t _atUnit = 0;                                           // a creature in whose circle the unit stands
-    std::uint32_t _unknown = 0;  // bit i: circle i's creature was not seen on this walk
+    std::uint32_t _unknown = 0;      // bit i: circle i's creature was not seen on this walk
+    std::uint32_t _judgedMoves = 0;  // bit i: circle i moves by the judgement JudgeAll made
     bool _asked = false;
     bool _kept = false;
     bool _playerAtUnit = false;  // _atUnit is a player

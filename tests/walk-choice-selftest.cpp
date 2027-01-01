@@ -253,6 +253,8 @@ struct Told
         passed = way;
         return past;
     }
+
+    std::uint32_t JudgeAll() const { return 0; }
 };
 
 // A walk of 100 yd with one creature 30 yd ahead, stepped by hand
@@ -1494,6 +1496,8 @@ struct Walked
     long none = 0;
     long bounds = 0;
     long kept = 0;
+    long unjudged = 0;  // circles left out where that was compared
+    long forced = 0;    // questions a look brought forward with some left out
     double seconds = 0.0;
     double stood = 0.0;
     float nearest = 0.0f;  // the largest share of its bound a walk took
@@ -1516,10 +1520,13 @@ struct Trip
     int searches = 0;
     bool runs = false;
     std::uint32_t moves = 0;
-    std::uint32_t hidden = 0;       // bit i: walls hide circle i now
-    std::set<std::uint64_t> known;  // seen on this walk
-    bool passes = false;            // the bot goes past the players ...
-    bool straight = false;          // ... and straight on
+    std::uint32_t hidden = 0;        // bit i: walls hide circle i now
+    std::set<std::uint64_t> known;   // seen on this walk
+    bool passes = false;             // the bot goes past the players ...
+    bool straight = false;           // ... and straight on
+    std::set<std::uint64_t> judged;  // by the marks that hold now, when only what is read is judged
+    std::uint32_t markedMs = 0;
+    bool asksAll = false;
 
     float Reach(Spot const& a, Spot const& b) const
     {
@@ -1639,6 +1646,12 @@ struct Trip
     }
 
     NoPast RunPast(std::uint64_t, WayRoundRules::Way const&) const { return runs ? NoPast::None : NoPast::Off; }
+
+    std::uint32_t JudgeAll()
+    {
+        asksAll = true;
+        return 0;
+    }
 
     // The route's first piece, as far as the rule asks its ground, has no wall in it
     bool RouteOpen() const
@@ -2030,6 +2043,58 @@ void CheckHeld(Trip const& trip, WalkIn const& in, WalkState const& before, Walk
               static_cast<float>(before.creature));
 }
 
+// The same step with only the circles judged that WalkChoiceRules::Reads names: one that is not says the opposite, and
+// that it does not move, until the step has it judged
+struct Unjudged
+{
+    Trip& trip;
+    std::array<Circle, WayRoundRules::CIRCLES_MAX> circles{};
+    std::uint32_t moves = 0;
+    int left = 0;
+
+    explicit Unjudged(Trip& of, WalkIn& in) : trip(of), moves(in.moves)
+    {
+        std::copy_n(in.way.circles, in.way.circleCount, circles.begin());
+        for (std::size_t c = 0; c < in.way.circleCount; ++c)
+        {
+            if (in.players >> c & 1u || trip.judged.count(circles[c].id))
+                continue;
+            ++left;
+            circles[c].entry = circles[c].entry == Entry::Fight ? Entry::Shut : Entry::Fight;
+            circles[c].fightSeconds = 1.0f;
+            in.moves &= ~(1u << c);
+        }
+        in.way.circles = circles.data();
+    }
+
+    float Ground(Spot const& a, Spot const& b) const { return trip.Ground(a, b); }
+    WayRoundRules::Answer Way(WayRoundRules::Input const& in, WayRoundRules::Walk& walk) { return trip.Way(in, walk); }
+    NoPast RunPast(std::uint64_t id, WayRoundRules::Way const& way) const { return trip.RunPast(id, way); }
+
+    std::uint32_t JudgeAll()
+    {
+        for (std::size_t c = 0; c < trip.circles.size(); ++c)
+            circles[c] = trip.circles[c];
+        return moves;
+    }
+};
+
+// What the marks of this step hold, as MarkCircles does it
+void JudgeRead(Trip& trip, WalkIn const& in)
+{
+    if (in.busy != Busy::No)
+        return;
+    if (!trip.state.on || in.nowMs - trip.markedMs >= WATCH_MS)
+    {
+        trip.judged.clear();
+        trip.markedMs = in.nowMs;
+    }
+    std::uint32_t const reads = Reads(trip.state, in, WATCH_MS - (in.nowMs - trip.markedMs));
+    for (std::size_t c = 0; c < in.way.circleCount; ++c)
+        if (reads >> c & 1u)
+            trip.judged.insert(in.way.circles[c].id);
+}
+
 Walked Walk(Dice& dice, Kind const& kind, int worlds)
 {
     place = kind.name;
@@ -2095,6 +2160,8 @@ Walked Walk(Dice& dice, Kind const& kind, int worlds)
             float const leastBefore = trip.state.leastCost;
             WalkState const stateBefore = trip.state;
             trip.searches = 0;
+            JudgeRead(trip, in);
+            trip.asksAll = false;
             std::size_t const before = allocations;
             out = Step(trip.state, in, trip);
             Check(1, allocations == before, "a step allocates");
@@ -2102,12 +2169,28 @@ Walked Walk(Dice& dice, Kind const& kind, int worlds)
             int const searches = trip.searches;
             if (replays)
             {
+                bool const asksAll = trip.asksAll;
+                WalkState fewer = again;
+                WayRoundRules::Floor const fresh = *floor;
                 std::swap(*trip.floor, *floor);
                 WalkOut const same = Step(again, in, trip);
                 Check(6, Same(out, same), "the same facts, another answer", static_cast<float>(out.answer),
                       static_cast<float>(same.answer));
+                *trip.floor = fresh;
+                WalkIn read = in;
+                Unjudged asks(trip, read);
+                WalkOut const judged = Step(fewer, read, asks);
+                Check(6, Same(out, judged) && out.asked == judged.asked && out.kept == judged.kept,
+                      "judging what is read alone, another answer", static_cast<float>(out.answer),
+                      static_cast<float>(judged.answer));
+                walked.unjudged += asks.left;
+                walked.forced += asks.left && asksAll;
                 std::swap(*trip.floor, *floor);
+                trip.asksAll = asksAll;
             }
+            if (trip.asksAll)
+                for (Circle const& circle : trip.circles)
+                    trip.judged.insert(circle.id);
             if (in.busy != Busy::No && runMs)
             {
                 // The flight goes on along the route
@@ -3162,6 +3245,22 @@ void OpenRoute()
         std::uint32_t const passed = comes.While(Answer::Nothing);
         Check(4, open && passed <= WATCH_MS + TICK_MS, "a creature that comes onto an open route is seen late",
               static_cast<float>(passed));
+    }
+    ++world;
+    {
+        // The open route is read to its end: here it bends, 90 yd along it a creature in sight stands beside it
+        std::array<Spot, 3> const bent{Spot{}, Spot{40.0f, 0.0f, 0.0f}, Spot{40.0f, 50.0f, 0.0f}};
+        Hand far(Entry::Shut, false);
+        far.told.shutWhenStruck = false;
+        far.told.result = Result::None;
+        far.circle.at.y = -17.0f;
+        far.in.way.goal = bent.back();
+        far.in.way.route = bent.data();
+        far.in.way.routeCount = bent.size();
+        far.Step();
+        bool const open = far.out.answer == Answer::Nothing && far.state.on;
+        far.circle.at = {24.5f, 50.0f, 0.0f};
+        Check(6, open && (Reads(far.state, far.in, WATCH_MS) & 1u), "a creature far along an open route is not judged");
     }
     ++world;
     {
@@ -4397,7 +4496,10 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 54> MUTANTS{{
+constexpr std::array<MutantRow, 57> MUTANTS{{
+    {Mutant::WayNotJudged, "leaves out the circles on the way it walks", 6},
+    {Mutant::QuestionNotJudged, "asks among circles it did not judge", 6},
+    {Mutant::OpenRouteNotJudged, "leaves out the circles far along a route it walks open", 6},
     {Mutant::RowNamesTheNearest, "names the nearest circle where a farther one shut the way", 1},
     {Mutant::SearchesTwice, "searches twice in one look", 1},
     {Mutant::NothingStruck, "strikes no answer", 2},
@@ -4551,7 +4653,7 @@ int main(int argc, char** argv)
     {
         tally = {};
         mutant = row.mutant;
-        All(WORLDS / 4);
+        All(row.invariant == 6 ? WORLDS : WORLDS / 4);  // a question among unjudged circles differs in few worlds
         mutant = Mutant::None;
         bool const caught = tally.failed[row.invariant] > 0;
         std::printf("mutant \"%s\": %s by C%d (%ld)\n", row.rule, caught ? "caught" : "NOT caught", row.invariant,
