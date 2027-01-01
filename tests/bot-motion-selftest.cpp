@@ -565,9 +565,9 @@ bool Waits(Door const& door, MovementPriority priority)
     return BM::WaitsForLast(door.record, door.hold, priority, door.Look(), door.nowMs);
 }
 
-bool LaunchWaits(Door const& door, MovementPriority priority, bool renews = false)
+bool LaunchWaits(Door const& door, MovementPriority priority)
 {
-    return BM::LaunchWaits(door.record, door.hold, priority, door.Look(), door.nowMs, BOUND_MS, renews);
+    return BM::LaunchWaits(door.record, door.hold, priority, door.Look(), door.nowMs, BOUND_MS);
 }
 
 void SetsHold()
@@ -606,7 +606,7 @@ void WaitsByHand()
         door.nowMs = at + 10;
         Check(Waits(door, WANDER) && Waits(door, NORMAL) && !Waits(door, COMBAT),
               "a walk keeps an equal and a lower order waiting");
-        Check(LaunchWaits(door, NORMAL) && !LaunchWaits(door, NORMAL, true), "a renewal passes the caller's own walk");
+        Check(LaunchWaits(door, NORMAL), "a launch waits from the walk's start on");
         door.nowMs = at + BOUND_MS - 1;
         Check(LaunchWaits(door, NORMAL), "a launch waits for a walk that moves");
         door.nowMs = at + BOUND_MS;
@@ -633,10 +633,6 @@ void WaitsByHand()
     given.Ask(Walk(9.0f, COMBAT));
     Check(Waits(given, COMBAT), "the next walk keeps others waiting again");
 
-    Door higher;
-    higher.Ask(Walk(30.0f, COMBAT));
-    Check(LaunchWaits(higher, NORMAL, true), "a renewal does not pass a higher order");
-
     Door steps;
     Order step = Walk(30.0f);
     step.leadMs = 100;
@@ -650,7 +646,7 @@ void WaitsByHand()
     Door held;
     held.hold = BM::SetHold(held.hold, 1000, COMBAT, held.nowMs);
     Check(Waits(held, NORMAL) && Waits(held, COMBAT) && !Waits(held, FORCED), "a hold keeps equal and lower orders");
-    Check(LaunchWaits(held, COMBAT, true), "a renewal does not pass a hold");
+    Check(LaunchWaits(held, COMBAT) && !LaunchWaits(held, FORCED), "a launch waits for a hold as well");
 
     for (Word const word : {Word::Follow, Word::Chase})
     {
@@ -1003,7 +999,6 @@ void WaitStreams(int streams)
                 Check(Waits(door, asks) == (held || lower || equal), "waits: for a hold and for the last walk alone");
                 Check(LaunchWaits(door, asks) == (held || lower || (equal && now < launched + BOUND_MS)),
                       "waits: a launch waits no longer than the bound for an equal walk");
-                Check(LaunchWaits(door, asks, true) == (held || lower), "waits: a renewal passes its own walk alone");
             }
         }
     }
@@ -1478,8 +1473,6 @@ constexpr char const* MUTANTS[] = {"identity by the spline id alone",
                                    "the layer's move keeps an action waiting",
                                    "a launch waits past the bound",
                                    "the bound is an absolute time",
-                                   "a renewal passes a hold",
-                                   "a renewal passes a higher order",
                                    "a repeat's window ends at an absolute time",
                                    "a repeat without a move",
                                    "a walk that was given up keeps others waiting",

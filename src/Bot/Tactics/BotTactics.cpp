@@ -16,7 +16,6 @@
 #include "LoneKeys.h"
 #include "MapMgr.h"
 #include "NaturalCast.h"
-#include "NaturalMove.h"
 #include "NaturalReaction.h"
 #include "NaturalTrace.h"
 #include "NaturalTurn.h"
@@ -37,7 +36,7 @@
 
 namespace
 {
-// A tactic state's numbers from the skill, the attributes and the gate's effort (G1b, G4b, G5e, G2a, G2b, G2c):
+// A tactic state's numbers from the skill, the attributes and the gate's effort (G1b, G4b, G5e, G2a):
 // SetSkill for the states that exist, an accessor for a state it makes (CS16f: the states are made at first use)
 void FillParams(CcBotState& state, uint8 skill, BotAttributeValues const& attributes, uint8 /*effort*/)
 {
@@ -54,12 +53,6 @@ void FillParams(TurnBotState& state, uint8 skill, BotAttributeValues const& attr
 {
     PlayerbotAIConfig const& config = sPlayerbotAIConfig;
     state.Params = ComputeTurnParams(skill, attributes, config.SkillGate.CurveExponent, config.NaturalFacing);
-}
-
-void FillParams(TrackBotState& state, uint8 skill, BotAttributeValues const& attributes, uint8 /*effort*/)
-{
-    PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-    state.Params = ComputeTrackParams(skill, attributes, config.SkillGate.CurveExponent, config.NaturalTrack);
 }
 }  // namespace
 
@@ -82,9 +75,9 @@ void PlayerbotAI::SetPvpSkill(uint8 skill, uint8 firstRoll)
 
 void BotTactics::SetSkill(uint8 skill)
 {
-    // The tactic states' numbers (crowd control, fake, facing, tracking), whatever
-    // their Enable says; skill 0 gives the skill-99 values. Only the states that exist: an accessor that makes one
-    // later computes them from the same skill (FillParams)
+    // The tactic states' numbers (crowd control, fake, facing), whatever their Enable says; skill 0 gives the
+    // skill-99 values. Only the states that exist: an accessor that makes one later computes them from the same skill
+    // (FillParams)
     BotAttributeValues const& attributes = botSkill.GetAttributes();
     uint8 const effort = botSkill.GetTacticGate().Effort;
     if (ccState)
@@ -93,8 +86,6 @@ void BotTactics::SetSkill(uint8 skill)
         FillParams(*fakeState, skill, attributes, effort);
     if (turnState)
         FillParams(*turnState, skill, attributes, effort);
-    if (trackState)
-        FillParams(*trackState, skill, attributes, effort);
 }
 
 CcBotState& BotTactics::GetCcState()
@@ -128,17 +119,6 @@ TurnBotState& BotTactics::GetTurnState()
     }
 
     return *turnState;
-}
-
-TrackBotState& BotTactics::GetTrackState()
-{
-    if (!trackState)
-    {
-        trackState = std::make_unique<TrackBotState>();
-        FillParams(*trackState, botAI->GetPvpSkill(), botSkill.GetAttributes(), botSkill.GetTacticGate().Effort);
-    }
-
-    return *trackState;
 }
 
 // The pre-gate stepper (G5e's fake cast, G2a's turn): UpdateAI calls it on every Player::Update while its work bit,
@@ -183,21 +163,14 @@ void BotTactics::LogPreGateMisses(uint32 work) const
 }
 
 // The check hook (CS5 design 4.1): UpdateAI calls it at each AI check after RefreshNaturalTiming. busyModel: the
-// natural reaction's busy bot runs here (UpdateAI's own-cast rules read it too). The followers run only for a bot
-// the live test admits (design 6.4, TacticFollowers.h): the harness counts it, a follower left state to close, one
-// of the followers' tactics is on in the stored context, or the opponent memory runs in a match. True when live.
+// natural reaction's busy bot runs here (UpdateAI's own-cast rules read it too). The seen bars are kept only for a
+// bot the live test admits (design 6.4, TacticFollowers.h): the harness counts it, its bars are open, or it is in a
+// match. True when live.
 bool BotTactics::OnCheck(uint32 nowMs, bool busyModel, TacticContext probed)
 {
-    PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-    TacticCheckInputs inputs;
-    inputs.Counting = botAI->IsPvpTestCounting();
-    inputs.Leftover = opponentMemory.MatchId != 0;
-    inputs.Mask = botAI->GetTacticMask();
-    inputs.Stored = botAI->GetTacticContext();
-    inputs.Probed = probed;
-    if (!TacticCheckLive(config.TacticFollowersFor, inputs))
+    if (!TacticCheckLive(botAI->IsPvpTestCounting(), seenBars.MatchId != 0, probed))
     {
-        if (config.Lone.TestMissLog)
+        if (sPlayerbotAIConfig.Lone.TestMissLog)
             LogLiveMiss();
 
         return false;
@@ -210,14 +183,6 @@ bool BotTactics::OnCheck(uint32 nowMs, bool busyModel, TacticContext probed)
     }
     else
         ObserveOpponents(botAI, bot, busyModel, nowMs);
-
-    // G2b: the tracking ring follows the bot's target at every check of a fight, not only at its chase calls
-    if (sPlayerbotAIConfig.NaturalTrack.Enable)
-    {
-        PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalMove::Feed")
-                                                        : nullptr);
-        FeedNaturalTrack(botAI, bot, nowMs);
-    }
 
     return true;
 }
@@ -269,18 +234,14 @@ void BotTactics::SampleFocus(uint32 nowMs)
         botAI->CountTactic(reference == current ? TacticCounter::FocusSame : TacticCounter::FocusDiff);
 }
 
-// The miss switch (Playerbots.Test.MissLog; design 6.3, 6.4): a check the live test skipped while a follower's own
-// guard passes, which would mean a term the live test lacks. The followers' guards as they read them at their entry
+// The miss switch (Playerbots.Test.MissLog; design 6.3, 6.4): a check the live test skipped while the opponent
+// memory's own guard passes, which would mean a term the live test lacks
 void BotTactics::LogLiveMiss() const
 {
-    PlayerbotAIConfig const& config = sPlayerbotAIConfig;
     Battleground* const battleground = bot->GetBattleground();
     bool const match = battleground && battleground->GetStatus() == STATUS_IN_PROGRESS;
-    if (match || opponentMemory.MatchId != 0)
+    if (match || seenBars.MatchId != 0)
         LOG_INFO("playerbots", "Live miss: ObserveOpponents {}", bot->GetName());
-
-    if (config.NaturalTrack.Enable && botAI->TacticEnabledHere(TacticId::Natural))
-        LOG_INFO("playerbots", "Live miss: FeedNaturalTrack {}", bot->GetName());
 }
 
 // CastSpell calls AfterCast once the cast is prepared (the hooks before it: TacticHooks.h)

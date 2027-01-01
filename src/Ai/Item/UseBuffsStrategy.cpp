@@ -74,25 +74,25 @@ using ItemUse::RoleOf;
 using ItemUse::ViewOfWeapon;
 using ItemUse::WeightsOf;
 
-// What is ahead (WI8a Q5), O(1): the console's test value, else the live signals: a battleground the bot is in or
-// queued for, an instance (a dungeon or a raid) the bot is in, a group with another member. An elite has no live
-// signal (no index knows a quest objective's rank): only the console sets it
+// What is ahead (WI8a Q5), O(1): the console's test value, else the live signals: a match the bot is in, a
+// battleground (not an arena) it is queued for, an instance (a dungeon or a raid) the bot is in, a group with another
+// member. An elite has no live signal (no index knows a quest objective's rank): only the console sets it
 ItemUse::Ahead AheadOf(PlayerbotAI* botAI, Player* bot)
 {
     ItemUse::BotItems const* items = botAI->botItems.get();
     if (items && items->aheadTest < static_cast<std::uint8_t>(ItemUse::Ahead::Count))
         return static_cast<ItemUse::Ahead>(items->aheadTest);
-    if (bot->InBattleground() || bot->InBattlegroundQueue())
-        return ItemUse::Ahead::Battleground;
-    if (Map const* map = bot->GetMap(); map && map->IsDungeon())
-        return ItemUse::Ahead::Dungeon;
-    if (Group const* group = bot->GetGroup(); group && group->GetMembersCount() > 1)
-        return ItemUse::Ahead::Group;
-    return ItemUse::Ahead::None;
+    Map const* const map = bot->GetMap();
+    Group const* const group = bot->GetGroup();
+    return ItemUse::LiveAhead({.inBattleground = bot->InBattleground(),
+                               .queued = bot->InBattlegroundQueue(),
+                               .queuedForBattleground = bot->InBattlegroundQueue(true),
+                               .inDungeon = map && map->IsDungeon(),
+                               .inGroup = group && group->GetMembersCount() > 1});
 }
 
-// The bot stands in a battleground or an arena: one it is only queued for is ahead too, so the way in is asked for
-// itself
+// The bot stands in a battleground or an arena: a battleground it is only queued for is ahead too, so the way in is
+// asked for itself
 bool InMatch(Player* bot)
 {
     Map const* map = bot->FindMap();

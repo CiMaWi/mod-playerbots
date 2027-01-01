@@ -27,10 +27,9 @@ class Unit;
 struct CastNote;
 struct CcBotState;
 struct FakeBotState;
-struct TrackBotState;
 struct TurnBotState;
 
-// The bot's tactics (CS5 design 4.1): natural timing, opponent memory and the tactic states (the skill: BotSkill).
+// The bot's tactics (CS5 design 4.1): natural timing, the bars it saw and the tactic states (the skill: BotSkill).
 // PlayerbotAI makes it in its constructor and keeps it until logout, so the pointer is never null and the world
 // thread's writers (SetPvpSkill, the GM commands) need no lock. The tactic gate itself (mask, context, counting flag)
 // stays on PlayerbotAI. Reached through PlayerbotAI::GetTactics().
@@ -55,9 +54,9 @@ public:
     // store of the tactic context, GetCheckProbe); O(1): the match status
     void RefreshNaturalTiming(TacticContext context);
     TacticContext GetCheckProbe() const { return checkProbe; }
-    // What the bot saw its enemies cast and cancel in the current match (DT.12; bounded), and its own cast and GCD
-    // ends for the busy-bot rules (G0h3-b). The bot's own update only.
-    OpponentMemory& GetOpponentMemory() { return opponentMemory; }
+    // The casts the bot saw its enemies begin in the current match (DT.12; bounded), and its own cast and GCD ends for
+    // the busy-bot rules (G0h3-b). The bot's own update only.
+    SeenBars& GetSeenBars() { return seenBars; }
     ReactionBusyState& GetReactionBusy() { return reactionBusy; }
     // At least one tactic is enabled here (PlayerbotAI::TacticEnabledHere): the first test of the hooks of the parked
     // tactics in the base AI (TacticHooks.h). True in every arena while the control tactic is the base there.
@@ -73,15 +72,14 @@ public:
     // Crowd control (CcState.h, G4b): the cached CcParams, the DR memory, the rank-resolved table and the trigger's
     // answer. The bot's own update and the aura hooks on its map thread; the GM commands on the world thread.
     CcBotState& GetCcState();
-    // Fake casts (NaturalCast.h, G5e), natural turning (NaturalTurn.h,
-    // G2a) and tracking (NaturalMove.h, G2b): each bot's state, made at first use. The bot's own update (and the
-    // aura or spell hooks on its map thread); the GM commands on the world thread while the maps wait.
+    // Fake casts (NaturalCast.h, G5e) and natural turning (NaturalTurn.h, G2a): each bot's state, made at first use.
+    // The bot's own update (and the aura or spell hooks on its map thread); the GM commands on the world thread while
+    // the maps wait.
     FakeBotState& GetFakeState();
     TurnBotState& GetTurnState();
-    TrackBotState& GetTrackState();
-    // The hook (CS5 design 4.1), on the bot's own update at each AI check, after RefreshNaturalTiming (the opponent
-    // memory, the tracking ring, the followers), only for a bot the live test admits (TacticFollowers.h; true when it
-    // ran). probed: the check's context probe
+    // The hook (CS5 design 4.1), on the bot's own update at each AI check, after RefreshNaturalTiming: the opponent
+    // memory, only for a bot the live test admits (TacticFollowers.h; true when it ran). probed: the check's
+    // context probe
     bool OnCheck(uint32 nowMs, bool busyModel, TacticContext probed);
     // After prepare() in PlayerbotAI::CastSpell: the harness counts and the trace, with the tactics'
     // hooks (TacticHooks.h) in their order. note: what CastSpell read before prepare() changed the target
@@ -117,16 +115,15 @@ private:
     Player* const bot;
     BotSkill& botSkill;
     TacticContext checkProbe = TacticContext::Pve;  // the context probe of the bot's last AI check
-    OpponentMemory opponentMemory;
+    SeenBars seenBars;
     ReactionBusyState reactionBusy;
     bool timingScope = false;
     bool timingCombat = false;
     uint32 countsMs = 0;  // SampleCounts
     FocusSampleState focusSample;
-    std::unique_ptr<CcBotState> ccState;        // made at first use (GetCcState); complete in BotTactics.cpp
-    std::unique_ptr<FakeBotState> fakeState;    // the same (GetFakeState)
-    std::unique_ptr<TurnBotState> turnState;    // the same (GetTurnState)
-    std::unique_ptr<TrackBotState> trackState;  // the same (GetTrackState)
+    std::unique_ptr<CcBotState> ccState;      // made at first use (GetCcState); complete in BotTactics.cpp
+    std::unique_ptr<FakeBotState> fakeState;  // the same (GetFakeState)
+    std::unique_ptr<TurnBotState> turnState;  // the same (GetTurnState)
     std::atomic<uint32> fightEnemyCount{0};
     std::array<std::atomic<uint64>, TACTIC_FIGHT_ENEMIES_MAX> fightEnemies{};
 };

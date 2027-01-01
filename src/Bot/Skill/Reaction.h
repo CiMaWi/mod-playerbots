@@ -526,12 +526,6 @@ inline void PressAt(Ring& ring, Kind kind, uint64 unit)
             Press(event);
 }
 
-// The bot's own press cut this bar, the one that went at goneMs
-inline bool CutBar(Event const& event, uint32 goneMs)
-{
-    return event.Pressed && !event.AfterBar && event.BarGone && event.GoneMs == goneMs;
-}
-
 // The bot chose this cast to stop, whose bar runs out at barEndMs: if it goes before, LatePick still knows it and its
 // unit
 inline void Pick(Event& event, uint32 barEndMs)

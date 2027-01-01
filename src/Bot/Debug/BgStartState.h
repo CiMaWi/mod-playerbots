@@ -28,7 +28,7 @@
 //   node <name> A|B [<seconds>]    a place and its holder (not ws); the names are in MAPS. With seconds (av, ic) its
 //                                  time still runs for that side; a tower that has turned is a burnt one
 //   gate <name>                    broken (ic)
-//   bot A|B <number> <x> <y> <z> <o>
+//   bot A|B <number> <x> <y> <z> <o> [ghost]   with ghost the bot is killed and released, and its ghost is put there
 // Plain C++, no game code: tests/bg-start-selftest.cpp.
 namespace BgStart
 {
@@ -78,6 +78,7 @@ struct Place
     float Y = 0.0f;
     float Z = 0.0f;
     float O = 0.0f;
+    bool Ghost = false;
 };
 
 struct State
@@ -205,6 +206,15 @@ inline bool ReadLine(std::istringstream& line, std::string const& key, State& st
     Place place{.Side = *side, .Index = static_cast<std::size_t>(number - 1)};
     if (!(line >> place.X >> place.Y >> place.Z >> place.O))
         return false;
+
+    std::string last;
+    if (line >> last)
+    {
+        if (last != "ghost")
+            return false;
+
+        place.Ghost = true;
+    }
 
     state.Places.push_back(place);
     return true;

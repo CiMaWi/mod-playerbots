@@ -33,8 +33,9 @@ bool CanBeSet(State const& state, Battleground* bg);
 void SetMatch(State const& state, Rosters const& rosters, Battleground* bg);
 // Whether nothing of the state is still on its way: a taken place turns with the match's own next update
 bool HasSettled(State const& state, Battleground* bg);
-// Reinforcements, once it has settled: a tower that burns takes its share of them
-void Finish(State const& state, Battleground* bg);
+// Once it has settled, when the graveyards have their holders: the ghosts, then the reinforcements (a tower that burns
+// takes its share of them)
+void Finish(State const& state, Rosters const& rosters, Battleground* bg);
 // What the match shows, as a JSON object: left (ms, null without a clock), score, nodes, carriers
 std::string Describe(Battleground* bg);
 }  // namespace BgStart

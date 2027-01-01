@@ -26,11 +26,9 @@ bool ParseTraceFormat(std::string const& text, TraceConfig& out)
     return out.Binary || format == "jsonl";
 }
 
-constexpr std::array<TraceRow, 8> TraceRows = {{
+constexpr std::array<TraceRow, 6> TraceRows = {{
     {"Enable", &TraceConfig::Enable, 0, 0, ConfigKind::Test},
     {"MaxUnits", &TraceConfig::MaxUnits, 1, 1000, ConfigKind::Test},
-    {"SampleEvery", &TraceConfig::SampleEvery, 0, 1000000, ConfigKind::Test},
-    {"Organic", &TraceConfig::Organic, 0, 0, ConfigKind::Test},
     {"Dir", &TraceConfig::Dir, 0, 0, ConfigKind::Test},
     {"IntervalMs", &TraceConfig::IntervalMs, 50, 1000, ConfigKind::Test},
     {"MaxRowsPerUnit", &TraceConfig::MaxRowsPerUnit, 100, 10000000, ConfigKind::Test},

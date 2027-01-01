@@ -678,12 +678,12 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     tactics->RefreshNaturalTiming(probed);
     TacticHooks::AsksControlAnew(*tactics);
 
-    // G0h3-b where the natural reaction runs (its contexts, combat in a started match, a skill): the opponent memory,
+    // G0h3-b where the natural reaction runs (its contexts, combat in a started match, a skill): the seen bars,
     // and the busy bot
     frame.nowMs = getMSTime();
     frame.busyModel = tactics->BusyModel(pvpSkill);
-    // The tactics' check hook: the opponent memory, the tracking ring and the interrupt and focus
-    // followers, for a bot the live test admits (the meter's count of live AI checks)
+    // The tactics' check hook: the seen bars, for a bot the live test admits (the meter's count of live AI
+    // checks)
     perf.Count(LightweightPerf::LiveAiChecks, tactics->OnCheck(frame.nowMs, frame.busyModel, probed));
 
     if (CastWait(frame))

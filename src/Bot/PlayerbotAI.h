@@ -750,7 +750,7 @@ public:
     // The bot's hidden skill and what it derives (BotSkill.h)
     BotSkill& GetBotSkill() { return *botSkill; }
     BotSkill const& GetBotSkill() const { return *botSkill; }
-    // The bot's tactics (BotTactics.h): natural timing, opponent memory and tactic states
+    // The bot's tactics (BotTactics.h): natural timing, the seen bars and tactic states
     BotTactics& GetTactics() { return *tactics; }
     BotTactics const& GetTactics() const { return *tactics; }
     // The bot's travel block (BotTravel.h): passenger check, aboard placement, loot interaction, travel trace

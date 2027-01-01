@@ -167,21 +167,6 @@ inline bool CcTeamDotOn(Unit const* unit, Player const* bot)
     return false;
 }
 
-// G4c-b opponent memory: a mechanic immunity the unit cast on itself just now (the PvP trinket, every man for himself,
-// will of the forsaken: the core removes the CC while it applies, AURA_REMOVE_BY_DEFAULT; the effect is registered
-// before its handler runs). Its full duration tells a fresh one from an older self immunity (berserker rage).
-inline bool CcSelfTrinketOn(Unit const* unit)
-{
-    for (AuraEffect const* effect : unit->GetAuraEffectsByType(SPELL_AURA_MECHANIC_IMMUNITY))
-    {
-        Aura const* const aura = effect->GetBase();
-        if (effect->GetCasterGUID() == unit->GetGUID() && aura->GetDuration() == aura->GetMaxDuration())
-            return true;
-    }
-
-    return false;
-}
-
 namespace CcAreaDetail
 {
 // Damage on the spell's targets: a direct effect, or an aura that ticks damage

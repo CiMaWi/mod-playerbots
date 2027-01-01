@@ -67,10 +67,6 @@ struct PvpTestCcCounters
     X(OwnBreakDot, "ownBreakDot") \
     /* G4c-b: own breaks by the bot's pet */ \
     X(OwnBreakPet, "ownBreakPet") \
-    /* G4c-b: enemy trinkets (early CC ends) the bot's opponent memory learned */ \
-    X(OppTrinkets, "oppTrinkets") \
-    /* G4c-b: enemy dispels of the team's CC the bot's opponent memory learned */ \
-    X(OppDispels, "oppDispels") \
     /* G5a: the CC's age (ms since it landed) at every break (CF.340: whoever decided it), summed (the mean is \
        breakMs / (cc.trinket + cc.racialBreak)) */ \
     X(BreakMs, "breakMs") \
@@ -87,16 +83,13 @@ struct PvpTestCcCounters
     /* G5b: kicks at an enemy with no cast bar left (a fake or a finished cast), and damage interrupts while \
        another enemy in spell range and sight cast a heal */ \
     X(IntWasted, "intWasted") \
-    /* G5b: enemy heals the bot saw finish (the opponent memory's casts seen to their end), counted once per heal \
-       by the lowest-guid bot of the group alive in the map */ \
-    X(IntHealDone, "intHealDone") \
     /* G4e: interrupts on an enemy that was not the bot's target */ \
     X(SwitchKick, "switchKick") \
     /* G5e: casts the bot cancelled on purpose as a bait */ \
     X(Fakes, "fakes") \
     /* G5e: an enemy kick within the baited window after a fake cancel */ \
     X(KicksBaited, "kicksBaited") \
-    /* G5e: enemy kicks seen used (the kick memory) */ \
+    /* G5e: enemy kicks used near the bot */ \
     X(KickSeen, "kickSeen") \
     /* G2a: natural turn flicks started */ \
     X(TurnFlicks, "turnFlicks") \
@@ -104,10 +97,6 @@ struct PvpTestCcCounters
     X(TurnWaitMs, "turnWaitMs") \
     /* G2a: casts that failed for the facing arc */ \
     X(FaceFails, "faceFails") \
-    /* G2b: chase destinations set from the lagged, predicted point */ \
-    X(TrackChases, "trackChases") \
-    /* G2b: the lag applied, summed over the chases (mean = trackLagMs / trackChases) */ \
-    X(TrackLagMs, "trackLagMs") \
     /* G2e: ms a healer could not see an alive partner (both sides count it) */ \
     X(PartnerLosLostMs, "partnerLosLostMs") \
     /* G3a: sum of the distance x10 from a healer/caster to the nearest melee on it (1 sample/s) */ \

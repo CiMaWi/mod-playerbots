@@ -296,6 +296,24 @@ void RoleCases()
               "ahead-elite: a flask is not worth 5 minutes");
     }
 
+    {
+        // VX4: an arena takes the long buffs away at the gate, so its queue asks for none
+        Holding const holding = RoleHolding(ROLE_CASES[2]);
+        auto const picked = [&holding](AheadSignals const& signals)
+        {
+            std::vector<BuffPick> const picks = Pick(Bot(Role::Melee, LiveAhead(signals), holding), holding);
+            return std::any_of(picks.begin(), picks.end(), [](BuffPick const& pick) { return pick.use; });
+        };
+        Check(!picked({.queued = true}), "queued for an arena: no buff item");
+        Check(!picked({.queued = true, .inGroup = true}), "queued for an arena as a team: no buff item");
+        Check(picked({.queued = true, .queuedForBattleground = true}), "queued for a battleground: buff items");
+        Check(LiveAhead({.inBattleground = true, .queued = true}) == Ahead::Battleground,
+              "inside a match: the match is ahead");
+        Check(LiveAhead({.inDungeon = true, .inGroup = true}) == Ahead::Dungeon &&
+                  LiveAhead({.inGroup = true}) == Ahead::Group && LiveAhead({}) == Ahead::None,
+              "no queue: dungeon, group or nothing");
+    }
+
     for (RoleCase const& c : ROLE_CASES)
     {
         Holding const holding = RoleHolding(c);

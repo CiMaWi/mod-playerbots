@@ -237,73 +237,42 @@ void RunReactionChecks(Check&& check, Say&& say, ReactionParams const& params, f
               std::format("deep checks {:.1f} % at Wisdom 50 (configured {} %), or the wait not from Patience",
                           deepChosen * 100.0 / Draws, mid.ThinkDeepPercent));
 
-        // The opponent memory: the fake rate after the casts and cancels seen (an interrupt is no cancel, the same
-        // cast seen twice one cast), a repeated spell predicted, bounded to its slots, cleared for the next match
+        // The seen bars: a repeated spell predicted, before and after its bar is noted; a bar that is gone early no
+        // more in view, another cast's end says nothing; bounded to its slots, cleared for the next match
         uint32 const tolerance = params.Memory.EndToleranceMs;
-        uint32 const casts = std::max(10u, params.Memory.MinCasts);
-        OpponentMemory memory;
-        memory.Clear(77);
+        SeenBars bars;
+        bars.Clear(77);
         uint32 clock = 300000;
-        uint32 cancels = 0;
-        bool memoryOk = memory.MatchId == 77 && memory.Find(7) == nullptr;
-        for (uint32 cast = 0; cast < casts; ++cast)
+        check(bars.MatchId == 77 && !bars.Find(7), "the seen bars start empty");
+        bool repeats = true;
+        for (uint32 cast = 1; cast <= 10; ++cast)
         {
             uint32 const end = clock + 2000;
-            memoryOk = memoryOk && memory.Expects(7, 100, end, tolerance) ==
-                                       (cast > 0 ? ReactionExpects::This : ReactionExpects::Nothing);
-            memory.NoteCast(7, 100, end, clock, tolerance);
-            memory.NoteCast(7, 100, end, clock + 100, tolerance);
-            memoryOk = memoryOk &&
-                       memory.Expects(7, 100, end, tolerance) ==
-                           (cast > 0 ? ReactionExpects::This : ReactionExpects::Nothing) &&
-                       (memory.FakeRate(7, params.Memory.MinCasts) == 0.0f) ==
-                           (cast + 1 < params.Memory.MinCasts || cancels == 0);
-            if (cast % 3 == 0)
-            {
-                memory.NoteCastGone(7, clock + 500, tolerance, false);
-                ++cancels;
-            }
-            else if (cast % 5 == 4)
-                memory.NoteCastGone(7, clock + 600, tolerance, true);
-            else
-                memory.NoteCastGone(7, end + 50, tolerance, false);
-
+            ReactionExpects const expected = cast > 1 ? ReactionExpects::This : ReactionExpects::Nothing;
+            repeats = repeats && bars.Expects(7, 100, end, tolerance) == expected;
+            bars.NoteBegan(7, 100, cast, end, clock);
+            bars.NoteBegan(7, 100, cast, end, clock + 100);
+            repeats = repeats && bars.Expects(7, 100, end + tolerance, tolerance) == expected;
+            bars.NoteGone(7, cast, cast % 2 ? clock + 500 : end);
+            repeats = repeats && bars.Find(7)->ViewEndMs == 0;
             clock = end + 1000;
         }
+        check(repeats, "a spell cast again is predicted, the first one is not");
+        bars.NoteBegan(9, 200, 41, clock + 2000, clock);
+        bars.NoteGone(9, 40, clock + 10);
+        check(bars.Find(9)->ViewEndMs == clock + 2000, "another cast's end leaves the bar in view");
+        // A new cast before the end of the one in view: the bar before it is closed, its spell is not predicted
+        bars.NoteBegan(9, 300, 42, clock + 2300, clock + 300);
+        check(bars.Find(9)->SpellId == 300 && bars.Find(9)->PrevSpellId == 200 &&
+                  bars.Expects(9, 300, clock + 2300, tolerance) == ReactionExpects::Other,
+              "another spell is not predicted");
+        for (uint32 enemy = 1; enemy < SEEN_BARS_MAX; ++enemy)
+            bars.NoteBegan(1000 + enemy, 100, 1, clock + 5000, clock + 1000 + enemy);
 
-        OpponentMemorySlot const* seen = memory.Find(7);
-        float const rate = memory.FakeRate(7, params.Memory.MinCasts);
-        memoryOk = memoryOk && seen && seen->CastsSeen == casts && seen->CancelsSeen == cancels &&
-                   std::fabs(rate - static_cast<float>(cancels) / casts) < 1e-6f;
-        // Told by the casts' hooks: a bar that went early waits for the check that reads why; the same spell begun
-        // again at once was a cancel, another cast's end says nothing
-        OpponentMemory told;
-        told.NoteCast(8, 100, clock + 2000, clock, tolerance, 41);
-        told.NoteBroken(8, 40, clock + 10);
-        memoryOk = memoryOk && told.Find(8)->BrokenMs == 0;
-        told.NoteBroken(8, 41, clock + 20);
-        told.NoteCast(8, 100, clock + 2020, clock + 20, tolerance, 42);
-        memoryOk =
-            memoryOk && told.Find(8)->CastsSeen == 2 && told.Find(8)->CancelsSeen == 1 && told.Find(8)->BrokenMs == 0;
-        told.NoteBroken(8, 42, clock + 600);
-        told.NoteCastGone(8, clock + 600, tolerance, true);
-        memoryOk = memoryOk && told.Find(8)->CancelsSeen == 1 && told.Find(8)->ViewEndMs == 0;
-        // A new cast before the end of the one in view: that one was cancelled, and another spell is not predicted
-        memory.NoteCast(9, 200, clock + 2000, clock, tolerance);
-        memory.NoteCast(9, 300, clock + 2300, clock + 300, tolerance);
-        OpponentMemorySlot const* switched = memory.Find(9);
-        memoryOk = memoryOk && switched && switched->CastsSeen == 2 && switched->CancelsSeen == 1 &&
-                   memory.Expects(9, 300, clock + 2300, tolerance) == ReactionExpects::Other;
-        for (uint32 enemy = 1; enemy < OPPONENT_MEMORY_SLOTS; ++enemy)
-            memory.NoteCast(1000 + enemy, 100, clock + 5000, clock + 1000 + enemy, tolerance);
-
-        memoryOk = memoryOk && memory.Find(7) == nullptr && memory.Find(9) && memory.Find(1001) &&
-                   memory.Find(1000 + OPPONENT_MEMORY_SLOTS - 1);
-        memory.Clear(78);
-        memoryOk = memoryOk && memory.MatchId == 78 && memory.Find(9) == nullptr && memory.Find(1001) == nullptr;
-        check(memoryOk, std::format("the opponent memory: fake rate {:.3f} after {} cancels in {} casts, "
-                                    "expected {:.3f}; or a repeat, the bound or the clear failed",
-                                    rate, cancels, casts, static_cast<float>(cancels) / casts));
+        check(!bars.Find(7) && bars.Find(9) && bars.Find(1001) && bars.Find(1000 + SEEN_BARS_MAX - 1),
+              "the enemy seen longest ago gives its slot up");
+        bars.Clear(78);
+        check(bars.MatchId == 78 && !bars.Find(9) && !bars.Find(1001), "the next match starts empty");
 
         // The busy bot: its own cast stops for a kick of an important cast only when it would end too late; no kick a
         // busy bot reaches only within the margin of the cast's end

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Common.h"
+#include "CreatureTargetRules.h"
 #include "ObjectGuid.h"
 #include "TargetRules.h"
 
@@ -28,8 +29,6 @@ constexpr std::size_t ENEMIES_MAX = 8;           // as many as the list of fight
 constexpr std::size_t SIGHTS = 2 * ENEMIES_MAX;  // room for enemies that come and go
 constexpr uint32 KEEP_MS = 250;           // [E] an answer is kept this long: "dps target" is read several times a tick
 constexpr uint32 SHARES_KEEP_MS = 60000;  // how often the spec's kinds of damage are read again
-constexpr uint32 HUMAN_DWELL_MS = 2500;   // [E] a person fights an enemy for so long: it wants it dead
-constexpr uint32 HUMAN_GAP_MS = 1500;     // [E] not seen to for so long: it begins anew
 constexpr uint32 RETURN_MS = 5000;        // a target taken again within this counts as a return
 constexpr uint32 COMMITMENT_GAP_MS = 10000;  // no target for longer: the next one is a new fight's first
 
@@ -40,8 +39,6 @@ struct Sight
     uint32 seenMs = 0;
     uint32 readMs = 0;
     uint32 healReadMs = 0;
-    uint32 humanMs = 0;      // a person fights it since
-    uint32 humanReadMs = 0;  // and still did then
     float healed = 0.0f;
     uint32 heals = 0;    // readings of its cast bar with a heal
     uint32 damages = 0;  // or with damage
@@ -59,6 +56,9 @@ struct Press
 struct State
 {
     std::array<Sight, SIGHTS> sights;
+    // The enemy player each person of the group fights and since when. Not the bot's value "person fights": that one
+    // notes creatures, and in one store each look would end the other's fight
+    CreatureTargetRules::PersonFights persons;
 
     // The kept answer
     bool answered = false;

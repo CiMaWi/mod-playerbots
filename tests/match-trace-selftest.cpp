@@ -62,6 +62,55 @@ int main()
     Check(InterruptJson(ms, guid, guid, spell, spell).size() + 1 <= INTERRUPT_BYTES, "interrupt bound");
     Check(TeamJson(ms, guid, "opening", guid, -10, 36000).size() + 1 <= TEAM_BYTES, "team bound");
 
+    // Places and casts (pvp repairs VX12a)
+    Check(PlaceIntervalMs(true) == 100 && PlaceIntervalMs(false) == 1000, "a forced trace samples every 100 ms");
+    Place const place = {1.5f, -1234.567f, 3.0f, 6.2831f, 87, 42, 12, 4194305, true};
+    Check(PlaceJson(1000, 11, place) ==
+              "{\"t\":1000,\"k\":\"pos\",\"u\":11,\"x\":1.50,\"y\":-1234.57,\"z\":3.00,\"o\":6.283,"
+              "\"hp\":87,\"mp\":42,\"tg\":12,\"mov\":1,\"mf\":4194305}",
+          "a place has health, mana, target and movement");
+    Check(CastJson(1100, 11, true, 118, 12, 1500) ==
+              "{\"t\":1100,\"k\":\"cast_start\",\"u\":11,\"spell\":118,\"tgt\":12,\"ct\":1500}",
+          "a cast's start has its cast time");
+    Check(
+        CastJson(2600, 11, false, 118, 12, 0) == "{\"t\":2600,\"k\":\"cast_finish\",\"u\":11,\"spell\":118,\"tgt\":12}",
+        "a finish has none");
+    Place const widest = {-99999.99f, -99999.99f, -99999.99f, 6.283f, 100, 100, guid, 0xFFFFFFFFu, true};
+    Check(PlaceJson(ms, guid, widest).size() + 1 <= PLACE_BYTES, "place bound");
+    Check(CastJson(ms, guid, true, spell, guid, 9999999).size() + 1 <= CAST_BYTES, "cast bound");
+
+    // The bounds: places have their own, so a long match of many players is whole (ten players, 100 ms, 30 minutes)
+    Check(MAX_PLACES >= 10 * 10 * 1800, "the places of a 5v5 of half an hour fit");
+    Budget whole(20000, 4194304, MAX_PLACES, 1536, 56);
+    bool kept = true;
+    for (std::uint32_t n = 0; n < 10 * 10 * 300; ++n)
+        kept = kept && whole.Take(RowClass::Place, PLACE_BYTES);
+    Check(kept && !whole.Cut(), "five minutes of a 5v5 are not cut");
+    Check(whole.Take(RowClass::Event, CAST_BYTES) && whole.Events() == 1 && whole.Places() == 30000,
+          "places leave the events' room alone");
+
+    Budget few(50, 4194304, 30, 1536, 56);
+    std::uint32_t taken = 0;
+    for (std::uint32_t n = 0; n < 40; ++n)
+        taken += few.Take(RowClass::Place, PLACE_BYTES) ? 1 : 0;
+    Check(taken == 30 && few.Cut() && std::string_view(few.Reason()) == "places" && few.Dropped() == 10,
+          "the place bound cuts and says so");
+    Check(!few.Take(RowClass::Event, 80) && few.Take(RowClass::Death, 56), "after a cut only deaths are kept");
+
+    Budget events(50, 4194304, 30, 1536, 56);
+    taken = 0;
+    for (std::uint32_t n = 0; n < 100; ++n)
+        taken += events.Take(RowClass::Event, 80) ? 1 : 0;
+    Check(taken == 50 - 12 && std::string_view(events.Reason()) == "events", "the event cap keeps a death reserve");
+
+    Budget bytes(20000, 4096, 30, 1536, 56);
+    while (bytes.Take(RowClass::Event, 96))
+    {
+    }
+    Check(std::string_view(bytes.Reason()) == "bytes" && bytes.Bytes() <= 4096 - 16 * 56 &&
+              bytes.Take(RowClass::Death, 56),
+          "the byte cap keeps a death reserve");
+
     // Who stopped a cast
     StopMemory stops;
     Check(!stops.Any() && !stops.Take(1, 22, 1000), "nothing stopped");

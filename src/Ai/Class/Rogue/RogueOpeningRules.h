@@ -16,8 +16,9 @@ namespace rogue
 {
 // How long an opener may take in reach before the bot goes on without one (wrong position, immune)
 inline constexpr std::uint32_t OPENER_MS = 1500;
-// The same while the bot lacks the energy for one, as after a Vanish in the middle of a fight
-inline constexpr std::uint32_t OPENER_ENERGY_MS = 4000;
+// The same while the bot lacks the energy for one, as after a Vanish in the middle of a fight: from empty, ten a
+// second bring an opener's 60 in 6 s
+inline constexpr std::uint32_t OPENER_ENERGY_MS = 6000;
 inline constexpr std::uint32_t OPENER_ENERGY = 60;
 // Not asked for so long: the approach is over, the next one counts anew. Longer than a bot goes without a look (its
 // regular check is 1 to 3 s apart), or the wait would begin anew at each
@@ -28,6 +29,9 @@ inline constexpr float SECOND_OPENING_HEALTH = 60.0f;
 // The points on a player: at this many the stun, from this many on no Slice and Dice
 inline constexpr std::uint8_t STUN_POINTS = 4;
 inline constexpr std::uint8_t FINISH_POINTS = 3;
+
+// Whether the energy is held back for the opener: a stealthed rogue before a player spends none on Slice and Dice
+constexpr bool EnergyIsOpeners(bool onPlayer, bool stealthed) { return onPlayer && stealthed; }
 
 // Whether a stealthed rogue's spell that does not open from stealth is held for an opener. Against a creature only a
 // melee strike, and only when the rogue knows an opener
