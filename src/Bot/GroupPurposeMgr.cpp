@@ -3188,6 +3188,45 @@ bool GroupPurposeMgr::HandlePurposeLeftCommand(ChatHandler* handler, char const*
     return true;
 }
 
+// A test's state (dungeons-5 DN7): the dungeon party of the bot's person has wiped n times where it stands (the
+// bosses down, as LookOf counts them), so a test starts at a later wipe
+bool GroupPurposeMgr::HandlePurposeWipedCommand(ChatHandler* handler, char const* args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::HandlePurposeWipedCommand");
+    auto const [name, rest] = SplitName(args);
+    Player* bot = OnlineBot(handler, name, "purpose wiped");
+    if (!bot)
+        return false;
+
+    std::vector<std::string_view> const words = Words(rest);
+    std::optional<uint32> const wipes = words.size() == 1 ? Acore::StringTo<uint32>(words[0]) : std::nullopt;
+    if (!wipes)
+    {
+        handler->SendErrorMessage("GROUP purpose wiped: wants <bot> <n>");
+        return false;
+    }
+
+    GroupPurposeMgr& mgr = Instance();
+    mgr.Drain();
+    Group const* group = bot->GetGroup();
+    Purpose const* purpose = group ? mgr._book.ByGroup(group->GetGUID().GetCounter()) : nullptr;
+    PartyRecord::Record* record = purpose ? Find(mgr._parties, purpose->asker) : nullptr;
+    if (!record || !record->persons)
+    {
+        handler->SendErrorMessage("GROUP purpose wiped {}: refused, no dungeon party with a person", name);
+        return false;
+    }
+
+    PartyRecord::Persons& party = *record->persons;
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    DungeonCatalog::Entry const* const entry = catalogue ? catalogue->Find(purpose->target) : nullptr;
+    party.watch.wipesHere = *wipes;
+    party.watch.wipePlace = mgr.LookOf(*purpose, group, PartyOf(group, entry, party), party).place;
+    handler->PSendSysMessage("GROUP purpose wiped {}: ok, {} wipes at place {}", name, party.watch.wipesHere,
+                             party.watch.wipePlace);
+    return true;
+}
+
 bool GroupPurposeMgr::HandleCheckCommand(ChatHandler* handler, char const* args)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::HandleCheckCommand");
