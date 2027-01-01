@@ -249,7 +249,7 @@ uint32 ArenaKeyOfAny(Unit const* unit)
 }
 
 // The filter of the hooks, cheapest test first, no lock: the key of the traced arena a player is in, else 0. Pets and
-// totems are not participants. The natural tracer (G0e) replaces this predicate with "a traced unit".
+// totems are not participants.
 uint32 ArenaKeyOf(Unit const* unit)
 {
     return LiveCount.load(std::memory_order_relaxed) && unit && unit->IsPlayer() ? ArenaKeyOfAny(unit) : 0;

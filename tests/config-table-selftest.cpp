@@ -526,7 +526,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(SkillAttributeLoadingFamily, 12, "Skill attribute loadings");
         visit(SkillAttributeSpreadFamily, 12, "Skill attribute spreads");
         visit(NaturalFacingFamily, 18, "Natural facing");
-        visit(NaturalTraceFamily, 8, "Natural trace");
+        visit(NaturalTraceFamily, 6, "Natural trace");
         visit(FleeFamily, 3, "Flee");
         visit(WorldLogFamily, 9, "World log");
         visit(PopulationRotationFamily, 6, "Population rotation");
@@ -878,8 +878,8 @@ void TestNaturalMoveFamilies()
     LoadConfigFamily(NaturalTraceFamily, trace, traceEmpty, warn);
     Check(!trace.Enable && trace.MaxUnits == 8 && trace.IntervalMs == 100 && trace.MaxRowsPerUnit == 200000 &&
               trace.Dir.empty() && trace.FormatText == "jsonl" && !trace.Binary &&
-              traceEmpty.missingWarnings.size() == 8,
-          "trace: the defaults, all eight keys listed (a missing one warns)");
+              traceEmpty.missingWarnings.size() == 6,
+          "trace: the defaults, all six keys listed (a missing one warns)");
     FakeReader traceReader;
     traceReader.values = {{"Playerbots.Natural.Trace.MaxUnits", "5000"},
                           {"Playerbots.Natural.Trace.IntervalMs", "10"},

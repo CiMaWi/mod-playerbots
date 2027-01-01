@@ -69,8 +69,8 @@ struct PvpTestArenaParams
     std::optional<std::string> PlanB;
     // test bench VT15b: the state the match is put into when its gates open, unset = the start as it is
     std::optional<BgStart::State> Start;
-    // G0e: trace=1: the match keeps its match trace, and the bots leave a natural trace (when that tracer is on and
-    // Playerbots.Natural.Trace.SampleEvery chooses the match)
+    // trace=1: an arena keeps its match trace; the bots of a battleground leave a natural trace (when that tracer is
+    // on)
     bool Trace = false;
     // G0j-b: copyA= / copyB=: the side's bots play as lab copies of this template (LabCopyMgr; its guid, 0 = none),
     // pinned at the gather and unpinned at the tear-down

@@ -18,8 +18,7 @@ class ChatHandler;
 class Player;
 struct PvpTestMatchRecord;
 
-// The kinds of a trace row. The names follow the natural tracer of G0e (cast start, cast finish, cancel, ...), so its
-// 100 ms sampler can write "pos" rows of the same form into the same kind of line.
+// The kinds of a trace row. The names of places and casts are those of the natural tracer (NaturalTrace.h).
 enum class TraceKind : uint8
 {
     Pos,
@@ -41,7 +40,7 @@ enum class TraceKind : uint8
 // the killer (the owner of a pet or totem).
 struct TraceRow
 {
-    // Milliseconds since the gates opened (the natural tracer: since its sampler started)
+    // Milliseconds since the gates opened
     uint32 Ms = 0;
     TraceKind Kind = TraceKind::Pos;
     // Pos: health % (Extra2: mana %, Other: the target, Spell: the movement flags, With: 1 = moving);

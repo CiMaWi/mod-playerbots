@@ -15,18 +15,15 @@
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
-#include "Battleground.h"
 #include "BotSkill.h"
 #include "Chat.h"
 #include "Config.h"
 #include "Log.h"
 #include "MatchLog.h"
-#include "MatchTrace.h"
 #include "MoveSpline.h"
 #include "MovementHandlerScript.h"
 #include "NaturalTraceConfig.h"
@@ -39,7 +36,6 @@
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellInfo.h"
-#include "StringConvert.h"
 #include "StringFormat.h"
 #include "Timer.h"
 #include "Tokenize.h"
@@ -226,33 +222,6 @@ public:
         }
 
         Insert(guid, std::move(matchId), std::move(where), start, interval, maxRows);
-        return AddResult::Added;
-    }
-
-    // All of a group (the players of an organic match, each with its start row) or none, under one lock: Exists
-    // when one of them is traced already, Full when they do not all fit under maxUnits (all counted as refused)
-    AddResult AddGroup(std::vector<std::pair<uint64, Row>> members, std::string const& matchId, PlacePtr const& where,
-                       uint32 maxUnits, uint32 interval, uint32 maxRows)
-    {
-        std::lock_guard<std::mutex> guard(_lock);
-        for (auto const& member : members)
-        {
-            if (_units.count(member.first))
-            {
-                Refused += members.size();
-                return AddResult::Exists;
-            }
-        }
-
-        if (members.empty() || _units.size() + members.size() > maxUnits)
-        {
-            Refused += members.size();
-            return AddResult::Full;
-        }
-
-        for (auto& member : members)
-            Insert(member.first, matchId, where, member.second, interval, maxRows);
-
         return AddResult::Added;
     }
 
@@ -634,7 +603,7 @@ struct FieldDef
     uint16 Scale;
 };
 
-// The values of the one enum field (start: src), in table order
+// The values of the one enum field (start: src), in table order; "organic" is no longer written, but its number stays
 std::array<char const*, 3> const SourceNames = {"organic", "harness", "gm"};
 
 // The v1 field table by RowKind value (= kind id); PutRow writes the same fields in the same order
@@ -935,10 +904,6 @@ std::atomic<uint64> WrittenBytes{0};
 std::atomic<uint64> WrittenFiles{0};
 // The formats whose place was logged (bit 0 JSONL, bit 1 binary)
 std::atomic<uint8> LoggedFormats{0};
-// .playerbots natural sample: -1 = Playerbots.Natural.Trace.SampleEvery, else the N set by the command (0 = off)
-std::atomic<int32> SampleOverride{-1};
-// .playerbots natural organic: -1 = Playerbots.Natural.Trace.Organic, else 0 or 1 set by the command
-std::atomic<int32> OrganicOverride{-1};
 // Set by Shutdown (before the sessions are kicked, while map threads still update): no trace begins after it
 std::atomic<bool> Stopping{false};
 
@@ -988,18 +953,6 @@ Tracer& Global()
 {
     static Tracer tracer(NaturalTrace::Live, &WriteBatch, []() { return getMSTime(); });
     return tracer;
-}
-
-bool Organic()
-{
-    int32 const forced = OrganicOverride.load(std::memory_order_relaxed);
-    return forced >= 0 ? forced != 0 : sPlayerbotAIConfig.NaturalTraceConfig.Organic;
-}
-
-uint32 SampleEvery()
-{
-    int32 const forced = SampleOverride.load(std::memory_order_relaxed);
-    return forced >= 0 ? static_cast<uint32>(forced) : sPlayerbotAIConfig.NaturalTraceConfig.SampleEvery;
 }
 
 std::string TraceDirectory()
@@ -1223,11 +1176,6 @@ void NaturalTrace::OnLogout(Player* player)
         Global().Remove(guid);
 }
 
-bool NaturalTrace::Selected(std::string const& matchId)
-{
-    return sPlayerbotAIConfig.NaturalTraceConfig.Enable && MatchTrace::Selected(matchId, SampleEvery());
-}
-
 namespace
 {
 Row StartRow(Player* player, char side, char const* source)
@@ -1273,33 +1221,6 @@ bool NaturalTrace::Begin(Player* player, std::string const& matchId, char side, 
         pmo->finish();
 
     return result == AddResult::Added;
-}
-
-void NaturalTrace::OnArenaStart(Battleground* bg, std::string const& matchId)
-{
-    if (!sPlayerbotAIConfig.NaturalTraceConfig.Enable || !Organic() || !bg ||
-        Stopping.load(std::memory_order_relaxed) || !Selected(matchId))
-        return;
-
-    // All of the match or nothing (one check and add under the registry lock, as arena starts run on several map
-    // threads): a half-traced match is no use for reaction times
-    PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "NaturalTraceStart");
-    std::vector<std::pair<uint64, Row>> members;
-    for (auto const& entry : bg->GetPlayers())
-    {
-        if (Player* player = entry.second)
-            members.emplace_back(player->GetGUID().GetCounter(),
-                                 StartRow(player, player->GetBgTeamId() == TEAM_ALLIANCE ? 'A' : 'B', "organic"));
-    }
-
-    PlacePtr const where = MakePlace(matchId, 0);
-    if (Global().AddGroup(std::move(members), matchId, where, sPlayerbotAIConfig.NaturalTraceConfig.MaxUnits,
-                          sPlayerbotAIConfig.NaturalTraceConfig.IntervalMs,
-                          sPlayerbotAIConfig.NaturalTraceConfig.MaxRowsPerUnit) == AddResult::Added)
-        LogDirectoryOnce(*where);
-
-    if (pmo)
-        pmo->finish();
 }
 
 void NaturalTrace::EndMatch(std::string const& matchId) { Global().EndMatch(matchId); }
@@ -1350,62 +1271,14 @@ bool NaturalTrace::HandleTraceCommand(ChatHandler* handler, char const* args)
     return true;
 }
 
-bool NaturalTrace::HandleSampleCommand(ChatHandler* handler, char const* args)
-{
-    std::string const value = args ? args : "";
-    if (value == "off")
-    {
-        SampleOverride.store(0);
-        uint32 const ended = Global().Clear();
-        handler->PSendSysMessage("NATURAL sample off: no new traces, {} traces ended", ended);
-        return true;
-    }
-
-    if (value == "config")
-    {
-        SampleOverride.store(-1);
-        handler->PSendSysMessage("NATURAL sample: from the config (every {})",
-                                 sPlayerbotAIConfig.NaturalTraceConfig.SampleEvery);
-        return true;
-    }
-
-    Optional<uint32> const every = Acore::StringTo<uint32>(value);
-    if (!every || !*every || *every > 1000000)
-    {
-        handler->PSendSysMessage("Usage: .playerbots natural sample <N|off|config> (N = trace one match in N)");
-        return true;
-    }
-
-    SampleOverride.store(static_cast<int32>(*every));
-    handler->PSendSysMessage("NATURAL sample: one match in {}", *every);
-    return true;
-}
-
-bool NaturalTrace::HandleOrganicCommand(ChatHandler* handler, char const* args)
-{
-    std::string const value = args ? args : "";
-    if (value != "on" && value != "off" && value != "config")
-    {
-        handler->PSendSysMessage("Usage: .playerbots natural organic <on|off|config>");
-        return true;
-    }
-
-    OrganicOverride.store(value == "config" ? -1 : (value == "on" ? 1 : 0));
-    handler->PSendSysMessage("NATURAL organic: {} ({})", Organic() ? "on" : "off",
-                             value == "config" ? "config" : "command");
-    return true;
-}
-
 bool NaturalTrace::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
 {
     Tracer& tracer = Global();
-    int32 const forced = SampleOverride.load();
-    handler->PSendSysMessage(
-        "NATURAL trace: enable {}, organic {}, sample every {} ({}), interval {} ms, max units {}, dir {}, format {}",
-        sPlayerbotAIConfig.NaturalTraceConfig.Enable ? 1 : 0, Organic() ? 1 : 0, SampleEvery(),
-        forced >= 0 ? "command" : "config", sPlayerbotAIConfig.NaturalTraceConfig.IntervalMs,
-        sPlayerbotAIConfig.NaturalTraceConfig.MaxUnits, TraceDirectory(),
-        sPlayerbotAIConfig.NaturalTraceConfig.Binary ? "binary" : "jsonl");
+    handler->PSendSysMessage("NATURAL trace: enable {}, interval {} ms, max units {}, dir {}, format {}",
+                             sPlayerbotAIConfig.NaturalTraceConfig.Enable ? 1 : 0,
+                             sPlayerbotAIConfig.NaturalTraceConfig.IntervalMs,
+                             sPlayerbotAIConfig.NaturalTraceConfig.MaxUnits, TraceDirectory(),
+                             sPlayerbotAIConfig.NaturalTraceConfig.Binary ? "binary" : "jsonl");
     handler->PSendSysMessage(
         "NATURAL units: live {}, started {}, ended {}, refused {}, truncated {}; rows: pos {}, events {}, mv {}, "
         "dropped {}",
@@ -1462,54 +1335,6 @@ bool NaturalTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*arg
               tracer->Add(botA, matchId, jsonl, startBot, 2, 100, 100000) == AddResult::Exists &&
               !tracer->Marked(extra),
           "MaxUnits and a second trace of a unit are refused");
-
-    // An organic match is traced whole or not at all: the group check and add hold one lock
-    {
-        std::atomic<uint32> groupLive{0};
-        Tracer group(groupLive, [](Batch&&) {}, [&clock]() { return clock; });
-        auto members = [&startBot](std::vector<uint64> const& guids)
-        {
-            std::vector<std::pair<uint64, Row>> list;
-            for (uint64 const guid : guids)
-                list.emplace_back(guid, startBot);
-
-            return list;
-        };
-
-        group.Add(201, "", jsonl, startPlayer, 4, 100, 100000);
-        check(group.AddGroup(members({301, 302, 303, 304}), matchId, jsonl, 4, 100, 100000) == AddResult::Full &&
-                  groupLive.load() == 1 && !group.Marked(301) && !group.Marked(304) && group.Refused.load() == 4,
-              "a group that does not fit under MaxUnits is refused whole");
-        check(group.AddGroup(members({301, 302, 303}), matchId, jsonl, 4, 100, 100000) == AddResult::Added &&
-                  groupLive.load() == 4 && group.Marked(301) && group.Marked(303) && group.Started.load() == 4,
-              "a group that fits is traced whole");
-        check(group.AddGroup(members({401, 302}), matchId, jsonl, 10, 100, 100000) == AddResult::Exists &&
-                  groupLive.load() == 4 && !group.Marked(401),
-              "a group with a traced unit is refused whole");
-
-        // Two matches start on two threads at once with room for one: one is traced whole, the other not at all
-        uint32 split = 0;
-        for (uint32 round = 0; round < 50; ++round)
-        {
-            std::atomic<uint32> raceLive{0};
-            Tracer race(raceLive, [](Batch&&) {}, [&clock]() { return clock; });
-            std::atomic<uint32> added{0};
-            auto start = [&](uint64 first)
-            {
-                if (race.AddGroup(members({first, first + 1, first + 2, first + 3}), matchId, jsonl, 6, 100, 100000) ==
-                    AddResult::Added)
-                    ++added;
-            };
-
-            std::thread one(start, 501);
-            std::thread two(start, 601);
-            one.join();
-            two.join();
-            split += added.load() == 1 && raceLive.load() == 4 && race.Count() == 4 ? 0 : 1;
-        }
-
-        check(!split, Acore::StringFormat("two concurrent starts: one traced whole ({} of 50 rounds split)", split));
-    }
 
     // The bot is updated every 30 ms for 3 s (a target from 1500 ms, a cast from 990 to 1980 ms); the player
     // (the non-bot path: the same sampler) every 250 ms, slower than the slots
@@ -1652,19 +1477,6 @@ bool NaturalTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*arg
     }
 
     check(wellFormed, "every row is a well-formed JSON object with its kind");
-
-    // Sampling by match id: N = 1 traces every match, N = 4 about a quarter, the same ones in every build
-    uint32 everyOne = 0;
-    uint32 everyFour = 0;
-    for (uint32 index = 0; index < 400; ++index)
-    {
-        std::string const id = Acore::StringFormat("lab1-20261027000000-{}", index);
-        everyOne += MatchTrace::Selected(id, 1) ? 1 : 0;
-        everyFour += MatchTrace::Selected(id, 4) ? 1 : 0;
-    }
-
-    check(everyOne == 400 && everyFour >= 60 && everyFour <= 140 && !MatchTrace::Selected(matchId, 0),
-          Acore::StringFormat("one match in N by match id (N = 4: {} of 400)", everyFour));
 
     // G0i, the binary format: the spec's fixture (natural-format.md, the hub's FIXTURE_ROWS) byte for byte
     {
