@@ -93,6 +93,7 @@
 #include "PvpValues.h"
 #include "ReachRule.h"
 #include "ReactionParams.h"
+#include "RefusedMove.h"
 #include "RunUpProbe.h"
 #include "SidePlan.h"
 #include "Spell.h"
@@ -719,7 +720,7 @@ void WobbleRow(Player* bot, Store& store, SteeringRules::PreparedAt<P> const& pr
 
 bool CanMove(Unit const* unit)
 {
-    return unit->IsAlive() && !unit->IsRooted() &&
+    return unit->IsAlive() && !unit->IsRooted() && !RefusedMove::HasNoSpeed(*unit) &&
            !unit->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_STUNNED | UNIT_STATE_CONFUSED | UNIT_STATE_FLEEING);
 }
 

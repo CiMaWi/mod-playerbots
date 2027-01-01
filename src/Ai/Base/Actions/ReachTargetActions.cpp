@@ -17,6 +17,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PvpValues.h"
+#include "RefusedMove.h"
 #include "ServerFacade.h"
 #include "Steering.h"
 #include "SteeringStore.h"
@@ -48,6 +49,8 @@ std::string_view CannotMoveCause(PlayerbotAI* botAI, Player* bot)
         return "dead";
     if (!bot->GetVehicle() && bot->IsRooted())
         return "rooted";
+    if (!bot->GetVehicle() && RefusedMove::HasNoSpeed(*bot))
+        return "no_speed";
     if (!bot->GetVehicle() && bot->IsCharmed())
         return "charmed";
     if (bot->isFrozen() || bot->IsPolymorphed())

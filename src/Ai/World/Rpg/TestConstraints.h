@@ -783,11 +783,11 @@ bool HasTrip(Order const& order)
 }
 
 // The bot's AI update takes its order at once (TravelOrders::TakeAndApply); only an order that moves the bot (a trip,
-// a stop, aboard) waits until the bot is out of combat, a constraint change never waits
+// a stop, aboard, a talk flight) waits until the bot is out of combat, a constraint change never waits
 template <typename Order>
 bool TakeNow(Order const& order, bool inCombat)
 {
-    return !inCombat || (!HasTrip(order) && !order.aboard);
+    return !inCombat || (!HasTrip(order) && !order.aboard && !order.talkFlight);
 }
 
 // Whether the part of an order that is not a constraint change needs the new rpg strategy: a trip, aboard or flush
@@ -838,6 +838,8 @@ void Merge(Order& pending, Order&& incoming)
         pending.sight = incoming.sight;
         pending.sightObject = incoming.sightObject;
     }
+    if (incoming.talkFlight)
+        pending.talkFlight = incoming.talkFlight;
     if (incoming.forget)  // applied before the memory below, which is posted later
     {
         pending.forget = true;

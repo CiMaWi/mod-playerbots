@@ -61,6 +61,7 @@ struct Order
     bool flush{false};
     std::uint32_t sight{0};
     bool sightObject{false};
+    std::uint32_t talkFlight{0};
     bool forget{false};
     std::uint32_t rememberNode{0};
     std::string remember;
@@ -701,6 +702,12 @@ void TestTable()
         Merge(flushOrder, std::move(sightOrder));
         Check(flushOrder.sight == 8670 && flushOrder.sightObject && flushOrder.status == "grind",
               "sight probe merged onto a trip: both stay");
+        Order talkOrder;
+        talkOrder.talkFlight = 11800;
+        Check(!HasTrip(talkOrder) && TakeNow(talkOrder, false) && !TakeNow(talkOrder, true),
+              "talk flight (PF9a): no trip, waits for the fight's end");
+        Merge(flushOrder, std::move(talkOrder));
+        Check(flushOrder.talkFlight == 11800 && flushOrder.sight == 8670, "talk flight merged: both stay");
         Order placedAt = aboardOrder;
         placedAt.aboardAt = 1;
         Order plain;

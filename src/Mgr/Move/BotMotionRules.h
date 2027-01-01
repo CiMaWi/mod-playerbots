@@ -25,6 +25,10 @@
 //
 // The door's order of work: take a Look, ask Decide, do the order, then Note what was done. A stop is noted before it
 // is done, so the end it causes finds its owner.
+//
+// What is left of a walk has one answer, LeftYards: what its present spline has left, and what the order's way has
+// beyond that spline's end. Both are read from the engine and not from a clock, so a halt or another speed changes
+// nothing. A spline that leads to no point of the way says nothing about the rest: then the yards are not known.
 namespace BotMotionRules
 {
 // The place where a move ends and the order's target may differ by the snap to the ground mesh
@@ -101,8 +105,8 @@ enum class Mutant : std::uint8_t
     StopWaitsForStand,
     StopDueInAir,
     FirstPieceIsWay,
-    WholeWayStaysLeft,
-    OldWayTaken,
+    NearPointIsEnd,
+    LostWayIsWhole,
     Count
 };
 
@@ -188,7 +192,6 @@ struct MoveRecord
     End end = End::None;
     std::uint32_t launch = 0;  // counts the bot's launches: a chase over a chase keeps the core's number
     Place wayEnd;              // where the way that was found ends: short of the place when no way leads there
-    std::uint32_t wayMs = 0;   // the time that the whole way takes, 0 while only its first spline is known
     bool wayDone = false;      // the order ended there, wherever its place is
     bool released = false;     // an action gave the walk up: it runs on, but keeps no order waiting (WalkKeeps)
 };
@@ -212,6 +215,8 @@ struct Look
     bool splineRuns = false;
     std::uint32_t leftMs = 0;  // ... for this long
     Place splineEnd;           // ... to here
+    float velocity = 0.0f;     // ... at this speed
+    float beyond = 0.0f;       // yards of the order's way behind splineEnd (YardsBeyond), below 0: not known
     bool walks = false;        // ... and leads on from where the unit stands; a turn's does not
     bool otherMap = false;     // the bot left the map of the order: its place there says nothing
     Place place;
@@ -225,15 +230,6 @@ struct Launch
     std::uint32_t spline = 0;
     std::uint32_t atMs = 0;
     Place wayEnd{};
-    std::uint32_t wayMs = 0;
-};
-
-// The whole way that an order was given to walk. The core walks it by pieces, and a piece ends at a take-off
-struct Way
-{
-    std::uint32_t order = 0;  // the core's number of that order
-    Place end;
-    std::uint32_t ms = 0;
 };
 
 // ---- Who may interrupt whom, highest first ----
@@ -499,21 +495,50 @@ inline Answer Decide(MoveRecord const& record, Order const& order, Look const& l
 // others waiting again
 inline void Release(MoveRecord& record) { record.released = true; }
 
-// Whether the order walks on after its present spline: that one ends at a take-off, or with one move packet's piece
-inline bool WayGoesOn(MoveRecord const& record, Look const& look)
+constexpr float YARDS_UNKNOWN = -1.0f;
+
+// Look::beyond: the yards of the order's way from the point where the spline ends to the way's end. The core walks a
+// way by pieces, and a piece, an arc and a turn at a take-off all end at a point of the way
+template <class Way>
+float YardsBeyond(Way const& way, Place const& splineEnd)
 {
-    return record.wayMs && look.splineRuns && !Wrong(Mutant::FirstPieceIsWay) &&
-           std::hypot(look.splineEnd.x - record.wayEnd.x, look.splineEnd.y - record.wayEnd.y,
-                      look.splineEnd.z - record.wayEnd.z) > ARRIVED_YARDS;
+    float nearest = ARRIVED_YARDS;
+    float beyond = Wrong(Mutant::LostWayIsWhole) ? 0.0f : YARDS_UNKNOWN;
+    float rest = 0.0f;
+    for (std::size_t i = way.size(); i-- > 0;)
+    {
+        if (i + 1 < way.size())
+            rest += std::hypot(way[i + 1].x - way[i].x, way[i + 1].y - way[i].y, way[i + 1].z - way[i].z);
+        // A rounded corner has points nearer to each other than the snap
+        float const off = std::hypot(way[i].x - splineEnd.x, way[i].y - splineEnd.y, way[i].z - splineEnd.z);
+        if (off > nearest)
+            continue;
+        nearest = Wrong(Mutant::NearPointIsEnd) ? ARRIVED_YARDS : off;
+        beyond = rest;
+    }
+    return beyond;
 }
 
-// What is left of the walk's whole way, by the time it takes without a halt
-inline std::uint32_t LeftMs(MoveRecord const& record, Look const& look, std::uint32_t nowMs)
+inline float Beyond(Look const& look) { return Wrong(Mutant::FirstPieceIsWay) ? 0.0f : look.beyond; }
+
+// Whether the order walks on after its present spline: that one ends at a take-off, or with one move packet's piece
+inline bool WayGoesOn(Look const& look)
 {
-    if (!WayGoesOn(record, look))
+    return look.splineRuns && (Beyond(look) < 0.0f || Beyond(look) > ARRIVED_YARDS);
+}
+
+// What is left of the walk's whole way while its spline runs; YARDS_UNKNOWN when that is not known
+inline float LeftYards(Look const& look)
+{
+    return Beyond(look) < 0.0f ? YARDS_UNKNOWN : look.leftMs / 1000.0f * look.velocity + Beyond(look);
+}
+
+// ... and the time it takes at the present speed; the spline's alone when the rest is not known
+inline std::uint32_t LeftMs(Look const& look)
+{
+    if (!WayGoesOn(look) || Beyond(look) < 0.0f || look.velocity <= 0.0f)
         return look.leftMs;
-    std::uint32_t const passedMs = Wrong(Mutant::WholeWayStaysLeft) ? 0 : nowMs - record.atMs;
-    return std::max(look.leftMs, record.wayMs > passedMs ? record.wayMs - passedMs : 0);
+    return look.leftMs + static_cast<std::uint32_t>(Beyond(look) / look.velocity * 1000.0f);
 }
 
 // Whether an action's walk keeps an action's order of this priority waiting. A lower one waits while the order runs; an
@@ -528,7 +553,7 @@ inline bool WalkKeeps(MoveRecord const& record, MovementPriority priority, Look 
     if (record.released && !Wrong(Mutant::ReleasedWaits))
         return false;
     bool const ends =
-        look.splineRuns && !WayGoesOn(record, look) && look.leftMs < record.asked.leadMs && !Wrong(Mutant::LeadIgnored);
+        look.splineRuns && !WayGoesOn(look) && look.leftMs < record.asked.leadMs && !Wrong(Mutant::LeadIgnored);
     if (priority < record.asked.priority)
         return (look.splineRuns || !Wrong(Mutant::LowerPassesStanding)) && !(ends && Wrong(Mutant::LeadFreesLower));
     return priority == record.asked.priority && (look.splineRuns || Wrong(Mutant::StandingWaits)) && !ends &&
@@ -567,7 +592,7 @@ inline Hold HoldForWalk(MoveRecord const& record, Hold const& hold, Look const& 
     std::uint32_t const passedMs = nowMs - record.atMs;
     if (!WalkKeeps(record, record.asked.priority, look) || passedMs >= boundMs || Wrong(Mutant::FollowFreesWaiters))
         return hold;
-    std::uint32_t const leftMs = LeftMs(record, look, nowMs);
+    std::uint32_t const leftMs = LeftMs(look);
     std::uint32_t const waitMs = Wrong(Mutant::FollowHoldsWholeWalk) ? leftMs : std::min(leftMs, boundMs - passedMs);
     return SetHold(hold, waitMs, record.asked.priority, nowMs);
 }
@@ -581,15 +606,6 @@ inline bool RepeatsWithin(std::uint32_t atMs, std::uint32_t windowMs, std::uint3
 }
 
 // ---- The record's one writer ----
-
-// The launch of the order that was given the way ends where that way does, not where its first spline does
-inline void TakeWay(Launch& launch, Way const& way)
-{
-    if (!launch.order || (launch.order != way.order && !Wrong(Mutant::OldWayTaken)))
-        return;
-    launch.wayEnd = way.end;
-    launch.wayMs = way.ms;
-}
 
 // Notes what the door did. Only a move or a stop that was made changes the record: not a refused or repeated order, and
 // not a turn. `look` is the one the answer came from; `launch` counts only for a move
@@ -619,7 +635,6 @@ inline void Note(MoveRecord& record, Order const& order, std::string_view name, 
     record.stopArc = stopArc;
     record.launch = launches;
     record.wayEnd = launch.wayEnd;
-    record.wayMs = launch.wayMs;
     record.asked = order;
     std::copy_n(name.begin(), std::min(name.size(), NAME_SIZE - 1), record.name.begin());
     record.order = number;
@@ -650,8 +665,8 @@ struct Moves
     bool generator = false;  // an order of the core runs, whoever gave it
     std::uint8_t generatorType = 0;
     bool spline = false;
-    bool walks = false;        // the spline leads on from where the bot stands; a turn's does not
-    std::uint32_t leftMs = 0;  // of the order's whole way (LeftMs)
+    bool walks = false;  // the spline leads on from where the bot stands; a turn's does not
+    float yards = 0.0f;  // left of the order's whole way (LeftYards)
 };
 
 // What the step keeps between two looks. Another's move has the bot until its end; a launch of an action and a stop by

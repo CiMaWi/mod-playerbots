@@ -143,6 +143,7 @@ enum class Expect
     Fly,
     Hearth,
     Teleport,
+    TalkFlight,
     Area,  // the ground around the goal (world PvP WP68)
     Wrong  // an entry of the right kind with the wrong key
 };
@@ -166,6 +167,7 @@ Expect Classify(std::optional<Key> const& key)
         case Kind::Way:
             return key->way == Way::Flying        ? Expect::Fly
                    : key->way == Way::Hearthstone ? Expect::Hearth
+                   : key->way == Way::TalkFlight  ? Expect::TalkFlight
                                                   : Expect::Teleport;
         case Kind::Area:
             return !key->spot && Same(key->from, GOAL) ? Expect::Area : Expect::Wrong;
@@ -241,6 +243,9 @@ constexpr Case CASES[] = {
     {"hearth", Leg::Hearth, false, Expect::Hearth},
     {"teleport", Leg::Teleport, false, Expect::Teleport},  // PA117g: a class teleport leg refuses every class teleport
     {"death", Leg::Teleport, false, Expect::None},
+    {"taxi", Leg::TalkFlight, false, Expect::TalkFlight},  // pathing-4 PF9: no graph link to refuse, the way itself
+    {"landing", Leg::TalkFlight, false, Expect::TalkFlight},
+    {"timeout", Leg::TalkFlight, false, Expect::None},
     {"abort:not_bound", Leg::None, false, Expect::Goal},
     {"inn_failed", Leg::None, false, Expect::Goal},
     {"inn_no_walk", Leg::OffGraphWalk, false, Expect::Goal},  // an inn trip's no_walk end: the inn's place (NE3)
@@ -768,8 +773,8 @@ void Table(Counts& counts)
 
     // Every row that writes an entry is covered above; a none row writes nothing on any leg
     bool covered = true;
-    Leg const legs[] = {Leg::None,   Leg::GraphWalk, Leg::OffGraphWalk, Leg::LocalPiece, Leg::Ride,
-                        Leg::Portal, Leg::Taxi,      Leg::Fly,          Leg::Hearth,     Leg::Teleport};
+    Leg const legs[] = {Leg::None, Leg::GraphWalk, Leg::OffGraphWalk, Leg::LocalPiece, Leg::Ride,      Leg::Portal,
+                        Leg::Taxi, Leg::Fly,       Leg::Hearth,       Leg::Teleport,   Leg::TalkFlight};
     for (CauseRow const& row : FailedAttempts::CAUSES)
     {
         if (row.target == Target::None)

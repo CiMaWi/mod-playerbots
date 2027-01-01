@@ -532,7 +532,7 @@ bool HandleWayCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view
     }
     snapshot.allowTransport = true;
     if (!TestConstraints::TaxiAllowed(botAI->testConstraints))
-        snapshot.knownTaxi.fill(0);
+        snapshot.NoTaxi();
     if (!TestConstraints::OwnFlyingAllowed(botAI->testConstraints))
         snapshot.flyOutland = snapshot.flyNorthrend = false;
     TravelRoute::Request request{snapshot, {*map, *gx, *gy, *gz}};

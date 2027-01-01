@@ -15,8 +15,8 @@
 #include "CheckMountStateAction.h"
 #include "DBCStructure.h"
 #include "FlightMap.h"
-#include "Group.h"
 #include "GameObjectData.h"
+#include "Group.h"
 #include "Log.h"
 #include "NewRpgOutdoorPvP.h"
 #include "ObjectMgr.h"
@@ -84,6 +84,7 @@ Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId)
     for (uint32 node = 1; node <= TAXI_MASK_SIZE * 32; ++node)
         if (bot->m_taxi.IsTaximaskNodeKnown(node))
             snapshot.LearnTaxiNode(node);
+    snapshot.talkFlight = TalkFlightOf(bot->getClass(), snapshot.team);
     snapshot.hasHearthstone = bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     snapshot.hearth = {bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};
     snapshot.hearthCooldownMs = bot->GetSpellHistory()->GetRemainingCooldown(SPELL_HEARTHSTONE);

@@ -57,6 +57,8 @@ inline float ApproachBound(float straightYards)
 }
 // A roam sample is carried when its path ends this close to it (WT.40: a tuning value)
 constexpr float ROAM_REACH_YARDS = 5.0f;
+// A roam's order goes at least this far from the bot: the ray to a sample can end at an edge beside it
+constexpr float ROAM_STEP_YARDS = 1.0f;
 // The follower's order beyond the local range: its carried path's end gains this much on the place (the old far walk's
 // primary order)
 constexpr float LEG_GAIN_YARDS = 5.0f;
@@ -125,10 +127,11 @@ inline bool AsksPlaceRegion(bool trips, bool carried, TravelWalk::ProbeWhy why)
 }
 
 // A roam sample (WT64g, site 15): carried as any order, its path ending within ROAM_REACH_YARDS of the sample; one that
-// is not is dropped and the next drawn. No end far from a polygon and no incomplete path that ends short
-inline bool RoamCarried(std::uint32_t pathType, float endToSampleYards)
+// is not is dropped and the next drawn. No end far from a polygon and no incomplete path that ends short. stepYards:
+// how far the order takes the bot; one under leastYards is dropped as well, or the turn would end where it began
+inline bool RoamCarried(std::uint32_t pathType, float endToSampleYards, float stepYards, float leastYards)
 {
-    return Carried(pathType, endToSampleYards, ROAM_REACH_YARDS);
+    return stepYards >= leastYards && Carried(pathType, endToSampleYards, ROAM_REACH_YARDS);
 }
 
 // A walk off the graph's probe (TravelWalk::ProbePiece; WT64i, WT.59), the one reader of the engine's answer: the

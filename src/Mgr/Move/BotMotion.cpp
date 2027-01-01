@@ -33,6 +33,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PointMovementGenerator.h"
 #include "PricedEnds.h"
 #include "ReachRule.h"
 #include "SpellMgr.h"
@@ -82,6 +83,35 @@ BotMotionRules::Place WayEnd(Unit const& mover, BotMotionRules::Order const& ord
     return {end.x, end.y, end.z};
 }
 
+// The whole way of the bot's present order to a point, which the core walks by pieces; none when it keeps none. An arc
+// on that way runs in the slot above it
+Movement::PointsArray const* WayOf(Unit const& mover)
+{
+    auto const* const point =
+        dynamic_cast<PointMovementGenerator<Player> const*>(mover.GetMotionMaster()->GetMotionSlot(MOTION_SLOT_ACTIVE));
+    return point && !point->GetWay().empty() ? &point->GetWay() : nullptr;
+}
+
+// Look::beyond. The core changes an order's way only together with its spline. Aboard a vessel the way is in the
+// world's numbers and the spline in the vessel's own; a deck's way is ordered whole, so nothing of it is beyond the
+// spline
+float BeyondSpline(Store& store, Unit const& mover, BotMotionRules::Look const& look)
+{
+    BotMotionRules::MoveRecord const& record = store.record;
+    if (!look.splineRuns || !record.order || look.slot != record.order ||
+        BotMotionRules::InControlledSlot(record.asked) || mover.movespline->onTransport)
+        return 0.0f;
+    if (store.beyond.order == record.order && store.beyond.spline == look.spline)
+        return store.beyond.yards;
+
+    // Without a way the spline is all of it, but for an arc that left the way: the core searches anew at its landing
+    float yards = look.arc ? BotMotionRules::YARDS_UNKNOWN : 0.0f;
+    if (Movement::PointsArray const* const way = WayOf(mover))
+        yards = BotMotionRules::YardsBeyond(*way, look.splineEnd);
+    store.beyond = {record.order, look.spline, yards};
+    return yards;
+}
+
 Store& Made(PlayerbotAI* botAI, Unit const& mover)
 {
     Store& store = StoreOf(*botAI);
@@ -119,7 +149,7 @@ Settled SettledWalk(PlayerbotAI* botAI, LastMovement const& last)
 }
 }  // namespace
 
-BotMotionRules::Look LookAt(Store const& store, Player const& bot)
+BotMotionRules::Look LookAt(Store& store, Player const& bot)
 {
     BotMotionRules::Look look;
     Unit const* const mover = FindMover(store, bot);
@@ -143,7 +173,9 @@ BotMotionRules::Look LookAt(Store const& store, Player const& bot)
     {
         G3D::Vector3 const end = mover->movespline->FinalDestination();
         look.splineEnd = {end.x, end.y, end.z};
+        look.velocity = mover->movespline->Velocity();
     }
+    look.beyond = BeyondSpline(store, *mover, look);
     look.walks = Walks(*mover);
     return look;
 }
@@ -502,13 +534,13 @@ BotMotionRules::Moves Read(PlayerbotAI* botAI)
     if (!botAI->motion)
         return now;
 
-    Store const& store = *botAI->motion;
+    Store& store = *botAI->motion;
     BotMotionRules::Look const look = LookAt(store, bot);
     now.record = store.record;
     BotMotionRules::Settle(now.record, look);
     now.runs = BotMotionRules::Runs(now.record, look);
     now.own = store.mover == bot.GetGUID().GetRawValue();
-    now.leftMs = BotMotionRules::LeftMs(now.record, look, getMSTime());
+    now.yards = BotMotionRules::LeftYards(look);
     return now;
 }
 
@@ -554,10 +586,12 @@ std::uint32_t NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::
     launch.spline = mover.movespline->GetId();
     launch.atMs = getMSTime();
     launch.wayEnd = WayEnd(mover, order);
+    // The first spline can end at a take-off, or not run yet: the way knows its end. A vessel's points are its own
+    if (Movement::PointsArray const* const way = WayOf(mover);
+        way && order.word == BotMotionRules::Word::Move && !mover.movespline->onTransport)
+        launch.wayEnd = {way->back().x, way->back().y, way->back().z};
 
     Store& store = Made(botAI, mover);
-    if (mover.IsPlayer())
-        BotMotionRules::TakeWay(launch, store.way);
     // One order serves a follower until its place changes; "again" is one that did not (scenario follow-walk)
     if (order.word == BotMotionRules::Word::Follow && EventLog::Wanted(EventLog::EventType::Motion))
         EventLog::Emit(botAI->GetBot(), EventLog::EventType::Motion,
@@ -569,19 +603,6 @@ std::uint32_t NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::
     BotMotionRules::Note(store.record, order, running ? std::string_view(running->getName()) : wrapper,
                          BotMotionRules::Answer::Made, BotMotionRules::Look{}, launch);
     return store.record.launch;
-}
-
-void NoteWay(PlayerbotAI& botAI, Player const& bot, Movement::PointsArray const& way)
-{
-    float yards = 0.0f;
-    for (std::size_t i = 0; i + 1 < way.size(); ++i)
-        yards += (way[i + 1] - way[i]).length();
-
-    float const speed = bot.GetSpeed(MovementInfo::GetSpeedType(bot.GetUnitMovementFlags()));
-    G3D::Vector3 const& end = way.back();
-    StoreOf(botAI).way = {bot.GetMotionMaster()->GetOrderNumber(MOTION_SLOT_ACTIVE),
-                          {end.x, end.y, end.z},
-                          std::max<std::uint32_t>(Breath::WayMs(yards, speed), 1)};
 }
 
 void NoteGlide(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Order const& order)

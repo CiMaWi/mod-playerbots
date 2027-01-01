@@ -1030,6 +1030,17 @@ void CheckFlightFailureAndDeadline()
     auto const hop = TravelLegs::FirstFlightHop(trip);
     Check(hop.first == 5 && hop.second == 6, "taxi: the reported edge is the flight's first hop 5 -> 6");
     Check(!TravelLegs::HasWalkTarget(trip, true), "a flight leg has no walk target");
+    // A flight that a creature's talk starts (pathing-4 PF9) keeps a flight leg's steps; its failure refuses the way
+    Check(TravelLegs::FailureOf(trip, NODES[6], NODES[5]).leg == FailedAttempts::Leg::Taxi,
+          "taxi: a flight master's leg fails by its link");
+    Leg talked = MakeLeg(LegType::Flight, NODES[5], NODES[6], {}, 200.0f);
+    talked.talker = 11800;
+    Trip talk = StartedTrip({talked});
+    Check(
+        Step(talk, At(NODES[4], 2000)).act == Act::Walk && Step(talk, At(NODES[5], 2000)).act == Act::TalkFlightMaster,
+        "talk flight: a walk to the talker, then the talk");
+    Check(TravelLegs::FailureOf(talk, NODES[6], NODES[5]).leg == FailedAttempts::Leg::TalkFlight,
+          "talk flight: its failure is the way's");
     trip.legIdx = 1;
     Check(TravelLegs::FirstFlightHop(trip).first == TravelLegs::NO_NODE, "taxi: a walk leg has no flight hop");
     Check(TravelLegs::HasWalkTarget(trip, false) &&
@@ -3640,6 +3651,17 @@ TravelLegs::FollowView FollowAt(TC::Stop const* stop, TC::Direction direction, s
     view.offset = offset;
     view.outcome = outcome;
     return view;
+}
+
+// A follower poses at a stop only from the stop's own level: the lift's docks are apart in height alone
+void CheckNearStop()
+{
+    using TravelLegs::NearStop;
+    Check(!NearStop(STOP_BOTTOM, Point{0, 495.0f, 500.0f, 107.0f}), "a follower 97 yd above a dock is not near it");
+    Check(NearStop(STOP_BOTTOM, Point{0, 555.0f, 500.0f, 10.0f}), "one 60 yd off on the same floor is near");
+    Check(NearStop(STOP_BOTTOM, Point{0, 515.0f, 500.0f, 14.0f}), "one on a ramp a few yards higher is near");
+    Check(!NearStop(STOP_BOTTOM, Point{0, 601.0f, 500.0f, 10.0f}), "one over 100 yd off on the floor is not near");
+    Check(!NearStop(STOP_BOTTOM, Point{1, 495.0f, 500.0f, 10.0f}), "one on another map is not near");
 }
 
 void CheckFollowAboard()
@@ -6317,6 +6339,7 @@ int main()
     CheckDeckReach();
     CheckCarWindow();
     CheckShortStandPhase();
+    CheckNearStop();
     CheckFollowAboard();
     CheckFollowerOwesRide();
     CheckScanPace();

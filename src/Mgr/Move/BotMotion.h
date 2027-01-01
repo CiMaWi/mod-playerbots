@@ -60,8 +60,13 @@ struct Stopper
 struct Store
 {
     BotMotionRules::MoveRecord record;
-    // The whole way of the last order that was given one (NoteWay)
-    BotMotionRules::Way way;
+    // What the order's way has behind the end of this spline: added up once for each spline, read at every look
+    struct
+    {
+        std::uint32_t order = 0;
+        std::uint32_t spline = 0;
+        float yards = 0.0f;
+    } beyond;
     Stopper stopper;
     // The guid of the unit that got the order: the bot, or the vehicle that it steers. Each unit counts its own orders
     std::uint64_t mover = 0;
@@ -102,10 +107,6 @@ std::optional<AboveHold> HoldAbove(PlayerbotAI& botAI, Player& bot, Unit const& 
 std::uint32_t NoteLaunch(PlayerbotAI* botAI, Unit const& mover, BotMotionRules::Order const& order,
                          std::string_view wrapper);
 
-// Keeps the way that an order on foot was just given, for the record that NoteLaunch makes of the order. A walk without
-// one, whose way the core searched itself, is known by its first spline alone: that ends at the first take-off
-void NoteWay(PlayerbotAI& botAI, Player const& bot, Movement::PointsArray const& way);
-
 // Records a bare spline of the steering layer (or of a scenario's order) right after its launch
 void NoteGlide(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Order const& order);
 
@@ -137,7 +138,7 @@ bool Stop(PlayerbotAI* botAI, Player& bot, Clearing clearing = Clearing::Spline)
 void ForceStop(PlayerbotAI* botAI, Player& bot, Clearing clearing = Clearing::Spline);
 
 // The engine as it stands for the recorded order
-BotMotionRules::Look LookAt(Store const& store, Player const& bot);
+BotMotionRules::Look LookAt(Store& store, Player const& bot);
 
 // What moves the bot now. The record is settled in the copy: it is written at the bot's update only, and an action can
 // have ended an order since. Without a record nothing of the bot's own runs

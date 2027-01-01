@@ -56,6 +56,8 @@ struct Leg
     // Area trigger, portal object (static portal), first TaxiPath, transport entry or a class teleport's spell
     std::uint32_t object{0};
     std::vector<std::uint32_t> taxiNodes;  // flight legs: the taxi node chain for Player::ActivateTaxiPathTo
+    // Flight legs: the creature whose talk starts the flight (TravelRoute::TALK_FLIGHTS); 0: a flight master
+    std::uint32_t talker{0};
     float seconds{0.0f};
     std::uint32_t fareCopper{0};
     // Transport legs: the vessel's period in ms from the graph (0: an elevator, TravelLegs::LiftPeriodMs)
