@@ -17,6 +17,7 @@
 #include <unordered_set>
 
 #include "BotEventTypes.h"
+#include "BotEventTypes.h"
 #include "Chat.h"
 #include "ChatFilter.h"
 #include "ChatHelper.h"
@@ -25,7 +26,6 @@
 #include "Event.h"
 #include "ForceRebuff.h"
 #include "Item.h"
-#include "KnownTimes.h"
 #include "LFG.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
@@ -107,14 +107,14 @@ namespace EngineRules
 // EngineRules.h
 class DropMarks;
 struct Memory;
-}  // namespace EngineRules
+}
 namespace CombatTally
 {
 // CombatTallyState.h
 enum class CastRefusal : std::uint8_t;
 struct Fight;
 struct PowerGate;
-}  // namespace CombatTally
+}
 namespace Planner
 {
 struct BotState;  // PlannerBotState.h
@@ -134,13 +134,13 @@ struct BotEnthusiasm;
 struct FlagState;
 struct PlaceMemo;
 struct ThreatMemo;
-}  // namespace WorldPvp
+}
 
 namespace ItemUse
 {
 struct BotItems;
 struct BotUsable;
-}  // namespace ItemUse
+}
 
 namespace Awareness
 {
@@ -168,10 +168,6 @@ struct Free
 namespace Steering
 {
 struct Store;
-}
-namespace WantedThings
-{
-struct Store;  // WantedThings.h
 }
 
 namespace BotMotion
@@ -398,8 +394,7 @@ class PacketHandlingHelper
 public:
     void AddHandler(uint16 opcode, std::string const handler);
     void Handle(ExternalEventHelper& helper);
-    // Queues a packet that has a handler; true when it also brings the bot's next look (ClockFinds::LeftOutReason)
-    bool AddPacket(WorldPacket const& packet);
+    void AddPacket(WorldPacket const& packet);
 
 private:
     std::map<uint16, std::string> handlers;  // filled by the constructor, read only afterwards
@@ -470,8 +465,7 @@ enum : uint32
     Steer = 1u << 12,       // the steering layer has entries, or a test post waits for it (Steering::Update)
     Hidden = 1u << 13,      // an enemy that can hide is near, or was (HiddenMemory::Update clears it)
     TestCast = 1u << 14,    // a test's casts and hits wait or run (TestCaster::Update)
-    Sight = 1u << 15,       // things the bot may want are in view, or notes of them wait (WantedThings::Update)
-    Last = Sight,           // the highest bit: WorkTally.cpp names each up to it
+    Last = TestCast,        // the highest bit: WorkTally.cpp names each up to it
 };
 }  // namespace BotWork
 
@@ -636,7 +630,8 @@ public:
     bool CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell = true, Item* itemTarget = nullptr,
                       Item* castItem = nullptr);
     bool CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkHasSpell = true, Item* castItem = nullptr);
-    bool CanCastSpell(uint32 spellid, float x, float y, float z, bool checkHasSpell = true, Item* itemTarget = nullptr);
+    bool CanCastSpell(uint32 spellid, float x, float y, float z, bool checkHasSpell = true,
+                      Item* itemTarget = nullptr);
 
     Aura* GetAura(std::string const& spellName, Unit* unit, bool checkIsOwner = false, bool checkDuration = false,
                   int checkStack = -1);
@@ -656,7 +651,7 @@ public:
                      bool fixed = false);
 
     uint32 GetEquipGearScore(Player* player);
-    // uint32 GetEquipGearScore(Player* player, bool withBags, bool withBank);
+    //uint32 GetEquipGearScore(Player* player, bool withBags, bool withBank);
     static uint32 GetMixedGearScore(Player* player, bool withBags, bool withBank, uint32 topN = 0);
     bool HasSkill(SkillType skill);
     bool IsAllowedCommand(std::string const text);
@@ -703,7 +698,8 @@ public:
 
     bool HasCheat(BotCheatMask mask)
     {
-        return ((uint32)mask & (uint32)cheatMask) != 0 || ((uint32)mask & (uint32)sPlayerbotAIConfig.BotCheatMask) != 0;
+        return ((uint32)mask & (uint32)cheatMask) != 0 ||
+               ((uint32)mask & (uint32)sPlayerbotAIConfig.BotCheatMask) != 0;
     }
     BotCheatMask GetCheat() { return cheatMask; }
     void SetCheat(BotCheatMask mask) { cheatMask = mask; }
@@ -842,22 +838,6 @@ public:
     uint32 HoldDelayMs() const { return holdDelay; }
     // For a rule whose next moment only it knows: the bot looks again this soon, once. Said anew in each check
     void LookAgainIn(uint32 ms) { lookAgainMs = std::min(lookAgainMs, ms); }
-    // Logic cost LI27h: a wait outside a fight names its end (KnownTimes.h): the bot looks then, whatever looks before
-    void LookAt(BotEvents::Due due, uint32 inMs) { knownTimes.Name(due, getMSTime(), inMs); }
-    // Whether a time of this kind was named and lies ahead
-    bool TimeAhead(BotEvents::Due due) const { return knownTimes.Ahead(due, getMSTime()); }
-    // Logic cost LI27k: what the bot waits for hangs on its own walk (BotEvents::WAY_LOOK_MS); nothing while it stands
-    void LookOnWay(BotEvents::Due due, uint32 inMs = BotEvents::WAY_LOOK_MS);
-    // Whether a wait of `ms` since `sinceMs` goes on; it names its end
-    bool Waits(uint32 sinceMs, uint32 ms, BotEvents::Due due)
-    {
-        uint32 const left = BotEvents::WaitLeftMs(sinceMs, ms, getMSTime());
-        if (left)
-            LookAt(due, left);
-        return left != 0;
-    }
-    // Logic cost LI27j: this check ran an action that did something
-    void NoteActed() { acted = true; }
     Action* LastRan() const { return chainLast; }
     uint32 LastRanMs() const { return chainLastMs; }
     BotEvents::Cause LastCause() const { return lastCause; }
@@ -978,8 +958,8 @@ public:
     // When the bot last held off an attacker at hand (open-world fights VW13), 0: never. Not in the enthusiasm: a bot
     // that is not persistent has none
     uint32 heldOffMs{0};
-    // A flight holds back the visit of the zone it ends in (BotRecordMgr::OnZoneEnter, RecordRules::EntersZone); only
-    // the bot's map thread touches it
+    // A flight holds back the visit of the zone it ends in (BotRecordMgr::OnZoneEnter, RecordRules::EntersZone); only the
+    // bot's map thread touches it
     bool landingDue{false};
     // The item use path's timed use until its row (ItemUse.h), lazily; not saved
     std::unique_ptr<ItemUse::BotItems> botItems;
@@ -993,8 +973,6 @@ public:
     std::unique_ptr<HiddenMemory::Store, HiddenMemory::Free> hidden;
     // The steering layer's list, clock and order (Steering.h), at its first entries; not saved
     std::unique_ptr<Steering::Store> steering;
-    // The wanted things in the bot's view (WantedThings.h), from the start: the core's hooks write it on other threads
-    std::unique_ptr<WantedThings::Store> const wanted;
     // The record of the bot's last movement order (BotMotion.h), at its first launch; not saved
     std::unique_ptr<BotMotion::Store> motion;
     // The number of the last movement order that was looked at (BotMotion::SeeUnrecorded)
@@ -1057,7 +1035,6 @@ private:
         return player && player->GetSession() && player->IsInWorld() && !player->IsDuringRemoveFromWorld() &&
                !player->IsBeingTeleported();
     }
-
 protected:
     Player* bot;
     Player* master;
@@ -1069,16 +1046,9 @@ protected:
     BotState currentState;
     ChatHelper chatHelper;
     std::list<ChatCommandHolder> chatCommands;
-    // Any thread: the sender's. The command is queued and the bot looks at it at once, or at the command's own time
-    void QueueCommand(ChatCommandHolder const& command);
-    // The time to the first queued reply or command, 0 for one that is due; UINT32_MAX for none
-    uint32 ChatDueMs();
-    // Whether a chat line may get an answer (HandleChatPacket): no system line, no monster's, not the bot's own
-    bool Hears(WorldPacket const& packet) const;
     // Chat the bot hears (SMSG_MESSAGECHAT while Playerbots.RandomBotTalk) arrives on the sender's thread: the hook
     // only queues it, and the bot's own update decides on it (HandleChatPacket) and sends the replies that are due.
-    // chatLock (a leaf, never held while a packet, a reply or a command is handled) guards chatInbox, chatReplies and
-    // chatCommands
+    // chatLock (a leaf, never held while a packet or a reply is handled) guards chatInbox and chatReplies
     void HandleChatPacket(WorldPacket const& packet);
     std::mutex chatLock;
     std::vector<WorldPacket> chatInbox;
@@ -1109,7 +1079,6 @@ protected:
     // action the engine ran in this pass and the one that ran last before it
     std::atomic<uint32> events{0};
     bool wasMoving = false;
-    bool wasOutdoors = false;
     bool wasCasting = false;
     uint32 lastEngineMs = 0;  // the check the engine ran in last
     ObjectGuid lastVictim;
@@ -1123,23 +1092,6 @@ protected:
     uint32 lastWokenBy = 0;
     BotEvents::Cause sleepCause = BotEvents::Cause::Fallback;
     BotEvents::Cause lastCause = BotEvents::Cause::Fallback;
-    // LI27a: whether the last check ended the order's wait at its due time; whether the travel pace timed the sleep
-    // before it (GetReactDelay says which, SleepUntil keeps it)
-    bool lastOrderDue = false;
-    bool reactPaced = false;
-    bool sleepPaced = false;
-    bool lastPaced = false;
-    // LI27j: whether this check did something (NoteActed, a packet, a command, a new status); then the next look
-    // follows after the clock's delay, and whether the last look came that way
-    bool acted = false;
-    bool sleepFollows = false;
-    bool lastFollows = false;
-    // LI27k: whether this sleep is as long as a sleep gets (about 30 s), and whether the last one was; the habit's time
-    // that ends this sleep, and the habit whose time alone brought the last look (Count: none)
-    bool sleepNet = false;
-    bool lastNet = false;
-    BotEvents::HabitWait habitWait;
-    BotEvents::Due lastHabit = BotEvents::Due::Count;
     Action* chainRan = nullptr;
     Action* chainLast = nullptr;
     uint32 chainLastMs = 0;
@@ -1167,18 +1119,8 @@ protected:
     void AskEngineRules();
     // The sleep after a check: to the first timer or the regular check (Sleep: the timers the bot's state gives)
     void Sleep();
-    void SleepUntil(uint32 otherMs);
+    void SleepUntil(uint32 timerMs);
     uint32 NextTimerMs();
-    // A fight, a battleground and a real player's bot keep the clock's short looks (LI27k)
-    bool KeepsClock();
-    // LI27h: the first time a bot outside a fight waits for; UINT32_MAX for none
-    uint32 KnownMs();
-    // The first time the bot named itself; the habits' first goes to habitNext, for SleepUntil
-    uint32 NamedMs();
-    BotEvents::KnownTimes knownTimes;
-    BotEvents::HabitTime habitNext;
-    bool planWasAsked = false;                                // at the last sleep (BotEvents::PlanWait::askedNew)
-    uint32 trailWaitMs = std::numeric_limits<uint32>::max();  // since the way the bot came was last kept
     uint32 lookAgainMs = std::numeric_limits<uint32>::max();  // LookAgainIn, until the next sleep
     // The bot's last action left it busy: a wait, a cast, a global cooldown with its mash gap, out of combat a move
     bool TookTime();

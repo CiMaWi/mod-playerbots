@@ -8,12 +8,10 @@
 
 #include <algorithm>
 
-#include "BotEvents.h"
 #include "DungeonAsk.h"
 #include "Event.h"
 #include "EventLog.h"
 #include "FriendMgr.h"
-#include "GoalInterface.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
 #include "ObjectAccessor.h"
@@ -113,9 +111,6 @@ void AcceptInvitationAction::NotePersonInvite(Player* inviter, bool grouped)
                     });
     PersonInvites::Instance().Put(bot->GetGUID().GetCounter(), std::move(note));
     botAI->planner.AskPlan(Planner::ASK_OTHER, Planner::Asker::Invite);
-    // LI27c: no event brings the look that submits the job. The end of the jobs' spacing is a known time
-    // (PlayerbotAI::KnownMs)
-    botAI->Notify(BotEvents::Packet);
 }
 
 bool AcceptInvitationAction::NoteGroupedInvite(std::string const& inviterName)

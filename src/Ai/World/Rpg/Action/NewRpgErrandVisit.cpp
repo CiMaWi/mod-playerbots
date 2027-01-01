@@ -17,7 +17,6 @@
 #include "BankMailState.h"
 #include "BankRulesInput.h"
 #include "BankVisit.h"
-#include "BotEvents.h"
 #include "BotTravel.h"
 #include "CellImpl.h"
 #include "CraftVisit.h"
@@ -326,8 +325,6 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         }
         data->arrived = true;
     }
-    // LI27h: each check at a stop is one step of its work, and the next follows soon
-    botAI->LookAt(BotEvents::Due::Errand, BotEvents::STEP_CHECK_MS);
 
     using WorldTravel::ErrandStep;
     using WorldTravel::ErrandTask;

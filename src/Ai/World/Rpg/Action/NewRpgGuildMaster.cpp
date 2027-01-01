@@ -101,7 +101,7 @@ bool ActAtGuildMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::ErrandWo
         Planner::NoteErrandGot(botAI, Planner::Goals::ErrandPurpose::Charter);
         return true;
     }
-    else if (botAI->Waits(work.masterAskedMs, ANSWER_WAIT_MS, BotEvents::Due::Errand))
+    else if (GetMSTimeDiffToNow(work.masterAskedMs) < ANSWER_WAIT_MS)
         return false;
 
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip",

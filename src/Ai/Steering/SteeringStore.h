@@ -136,11 +136,6 @@ struct Store
     // AZ20b: the watch's last step found the bot only standing; when it last looked for one that stands (0: never)
     bool standLooks = false;
     std::uint32_t standLookMs = 0;
-    // LI27e, in a dungeon: a creature's reach was over the standing bot at the last look; the creature the watch woke
-    // it for (its entry) and when, until the AI looks (0: none waits)
-    bool postNear = false;
-    std::uint32_t postEntry = 0;
-    std::uint32_t postMs = 0;
     // The walk source (AS18b, AV4a): when it took the bot, the creatures that shut the route at its last give-up
     // (WalkBlocked), and the counters: questions, ways round
     SteeringRules::WayHeights keptHeights;  // the kept spline's points with their heights, for the scene

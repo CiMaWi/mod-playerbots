@@ -3215,7 +3215,6 @@ struct PlannedAnswer
     bool ends{false};
     StatusEnd::Outcome outcome{StatusEnd::Outcome::Finished};
     char const* word{nullptr};  // the Status row's word
-    std::uint32_t leftMs{0};    // it goes on: the ms until its time is over (logic cost LI27h)
 };
 
 // A status the planner started for its goal ends by the goal's condition, not by upstream's timer (3.19 (4)): a grind
@@ -3233,19 +3232,12 @@ inline PlannedAnswer PlannedEnd(Active const& goal, PlannedFacts const& in)
     using Goals::GoalKind;
     if (in.inFallback)
         return in.owns && !in.sick && !goal.Is() && FallbackStatus(in.status)
-                   ? PlannedAnswer{true, in.statusMs >= in.fallbackMs, StatusEnd::Outcome::TimedOut, "fallback_time",
-                                   in.fallbackMs - std::min(in.statusMs, in.fallbackMs)}
+                   ? PlannedAnswer{true, in.statusMs >= in.fallbackMs, StatusEnd::Outcome::TimedOut, "fallback_time"}
                    : PlannedAnswer{};
     // NR3 (NR.4): a sick bot's stone in (the errand option sick_hearth, its cast in a rest) has arrived once the bot
     // stands at its bind: the errand there is planned from the new place. A cast the bot never finished (a fight broke
     // it) is overrun. Planner-4 PW1: the stone home at the no-option bound (bound_hearth) ends the same way
     constexpr float MS_PER_MINUTE = 60000.0f;
-    auto const goesOn = [&goal, &in](float minutes)
-    {
-        float const left = minutes * MS_PER_MINUTE - static_cast<float>(in.nowMs - goal.startedMs);
-        return PlannedAnswer{true, false, StatusEnd::Outcome::Finished, nullptr,
-                             static_cast<std::uint32_t>(std::max(left, 0.0f)) + 1};
-    };
     if (in.owns && goal.source == Source::Planner && goal.kind == GoalKind::Errand &&
         Goals::HearthErrand(goal.errand) && in.status == StatusEnd::STATUS_REST)
     {
@@ -3254,7 +3246,7 @@ inline PlannedAnswer PlannedEnd(Active const& goal, PlannedFacts const& in)
         float const minutes = static_cast<float>(in.nowMs - goal.startedMs) / MS_PER_MINUTE;
         if (minutes >= ORDER_OVERRUN_FACTOR * goal.minutes)
             return {true, true, StatusEnd::Outcome::TimedOut, "order_overrun"};
-        return goesOn(ORDER_OVERRUN_FACTOR * goal.minutes);
+        return {true, false};
     }
     if (!in.owns || in.sick || goal.source != Source::Planner || goal.minutes <= 0.0f)
         return {};
@@ -3270,7 +3262,7 @@ inline PlannedAnswer PlannedEnd(Active const& goal, PlannedFacts const& in)
         return {true, true, StatusEnd::Outcome::Finished, "order_time"};
     if (minutes >= ORDER_OVERRUN_FACTOR * goal.minutes)
         return {true, true, StatusEnd::Outcome::TimedOut, "order_overrun"};
-    return goesOn(way || node ? ORDER_OVERRUN_FACTOR * goal.minutes : goal.minutes);
+    return {true, false};
 }
 
 // The bag the planner's running bag purchase is for, until it bought it: 0 = none (Planner::OrderedBag)

@@ -15,7 +15,6 @@
 #include "AssemblyConfig.h"
 #include "AssemblyMgr.h"
 #include "AssemblyRules.h"
-#include "BotStepRows.h"
 #include "BotTravel.h"
 #include "DungeonCatalog.h"
 #include "DungeonQuests.h"
@@ -80,7 +79,7 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
             return true;
         }
         else
-            return StandBy(data->asking + 1);
+            return true;
     }
     if (data->joined && !purpose)
     {
@@ -95,7 +94,7 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
         // The bot's own request (dungeons WD5e-ii) is asked at the world thread's next pass: no purpose yet is the
         // wait for it; a refused request leaves none, and the deadline's grace ends the wait
         if (asker && !data->joined && !purpose)
-            return StandBy();
+            return true;
         if (!purpose || (!asker && purpose->group != group->GetGUID().GetCounter()))
         {
             RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "purpose_ended"});
@@ -107,7 +106,7 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
         // Groups-4 GD.1: told to "wait here", it neither walks nor takes the finder's teleport in, and goes on once
         // freed. A chat command's wait does not pause the plan, so it is asked here
         if (purpose->withPerson && botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
-            return StandBy();
+            return true;
         // Groups-3 GC9: a person that goes in ends the wait at the meeting place; until then it lasts past the set-out,
         // and a member that stays outside keeps none (GC10)
         bool const meets = GroupPurposeMgr::Meets(*purpose, bot);
@@ -164,7 +163,7 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
                           data->city->GetPositionZ());
         }
         if (!meets)
-            return StandBy();  // Assembling again (a member was lost): the bot waits for the slot's new member
+            return true;  // Assembling again (a member was lost): the bot waits for the slot's new member
         return Gather(*data, purpose->map, purpose->x, purpose->y, purpose->z);
     }
     RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = "left"});
@@ -201,11 +200,7 @@ bool NewRpgDoJoinAction::Meet(NewRpgInfo::DoJoin::GuildMeet& meet)
             Planner::NoteAttendance(botAI, bot, GuildRules::ATTEND_ARRIVED, meet.guild, meet.start, 0.0f);
             GuildBook::Instance().PushArrival(meet.guild, bot->GetGUID().GetCounter());
         }
-        bool const waited = std::exchange(meet.arrived, true);
-        uint32 const until = meeting->time.start + GuildRules::MEETING_WAIT;
-        if (waited)
-            return StandBy(until);
-        botAI->LookAt(BotEvents::Due::Join, (until - now) * IN_MILLISECONDS);
+        meet.arrived = true;
         return true;
     }
 
@@ -250,20 +245,12 @@ bool NewRpgDoJoinAction::WalkToAsk(NewRpgInfo::DoJoin& data)
     return true;
 }
 
-bool NewRpgDoJoinAction::StandBy(uint32 untilSeconds)
-{
-    BotStepRows::tally.onlyWaited = true;
-    if (uint32 const now = Now(); untilSeconds > now)
-        botAI->LookAt(BotEvents::Due::Join, (untilSeconds - now) * IN_MILLISECONDS);
-    return true;
-}
-
 bool NewRpgDoJoinAction::Gather(NewRpgInfo::DoJoin const& data, uint32 map, float x, float y, float z)
 {
     // Within the meeting radius the bot waits; the world thread sees who stands there (AssemblyMgr's look)
     if (bot->GetMapId() == map &&
         AssemblyRules::AtMeeting(bot->GetPositionX() - x, bot->GetPositionY() - y, bot->GetPositionZ() - z))
-        return StandBy();
+        return true;
 
     // The way there, a trip like any other: refused or given up (death included), the bot cannot come. A test's
     // nomeet refuses it before the walk
@@ -376,7 +363,7 @@ bool NewRpgDoJoinAction::Stand(uint32 map, float x, float y, float z)
 {
     if (bot->GetMapId() == map &&
         AssemblyRules::AtMeeting(bot->GetPositionX() - x, bot->GetPositionY() - y, bot->GetPositionZ() - z))
-        return StandBy();
+        return true;
     WalkOrStay(WorldPosition(map, x, y, z), MEET_REACH_YARDS);
     return true;
 }
@@ -402,13 +389,12 @@ bool NewRpgDoJoinAction::TeleportIn(NewRpgInfo::DoJoin& data)
 {
     uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
     if (now < data.finderAt || !bot->IsAlive() || bot->IsInCombat() || bot->IsBeingTeleported())
-        return StandBy(data.finderAt);
+        return true;
 
     data.finderAt = now + TELEPORT_RETRY_SECONDS;
     WorldPacket* packet = new WorldPacket(CMSG_LFG_TELEPORT, 1);
     *packet << false;  // in, not out
     bot->GetSession()->QueuePacket(packet);
-    botAI->LookAt(BotEvents::Due::Join, TELEPORT_RETRY_SECONDS * IN_MILLISECONDS);
     return true;
 }
 
@@ -462,11 +448,5 @@ GroupPurposeRules::InsideMove NewRpgDoJoinAction::HoldInside(PlayerbotAI* botAI)
 bool NewRpgDoJoinAction::PastDeadline(PlayerbotAI* botAI)
 {
     auto const* const data = std::get_if<NewRpgInfo::DoJoin>(&botAI->rpgInfo.data);
-    if (!data)
-        return false;
-    uint32 const now = Now();
-    if (now > data->deadline)
-        return true;
-    botAI->LookAt(BotEvents::Due::Status, (data->deadline - now + 1) * IN_MILLISECONDS);
-    return false;
+    return data && Now() > data->deadline;
 }

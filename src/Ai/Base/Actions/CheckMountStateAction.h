@@ -54,8 +54,6 @@ public:
 
     bool Execute(Event event) override;
     bool isUseful() override;
-    // Logic cost LI27k: the place or the moment allows no mount: a bot on foot that could ride asks again on its way
-    void AskOnWay() const;
     bool isPossible() override { return true; }
     bool Mount();
 

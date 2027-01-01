@@ -58,10 +58,6 @@ protected:
     uint32 holdDelay = 0;
     // nextAICheckDelay is the quest order's wait (SetOrderWait), which pollClock ends
     bool orderWait = false;
-    // No clock of the order but the net (ORDER_NET_MS) ends this wait
-    bool orderByNet = false;
-    // The order's wait ended at its due time since the last check: that check is a known time's (ClockFinds.h)
-    bool orderDue = false;
     bool orderWaitAsked = false;
     BotEvents::PollClock pollClock;
     bool thinkDelay = false;

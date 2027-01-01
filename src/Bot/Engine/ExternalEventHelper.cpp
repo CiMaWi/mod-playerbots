@@ -5,8 +5,6 @@
  */
 
 #include "ExternalEventHelper.h"
-
-#include "BotStepRows.h"
 #include "ChatHelper.h"
 #include "Playerbots.h"
 #include "Trigger.h"
@@ -55,9 +53,6 @@ void ExternalEventHelper::HandlePacket(std::map<uint16, std::string>& handlers, 
     Trigger* trigger = aiObjectContext->GetTrigger(name);
     if (!trigger)
         return;
-
-    if (BotStepRows::tally.finding)
-        BotStepRows::tally.packet = name;
 
     WorldPacket p(packet);
     trigger->ExternalEvent(p, owner);

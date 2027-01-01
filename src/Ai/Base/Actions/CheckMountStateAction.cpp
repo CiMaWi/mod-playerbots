@@ -184,7 +184,6 @@ bool CheckMountStateAction::Execute(Event event)
         MountRules::Verdict const verdict = AskMountPolicy(bot, botAI, MountRules::Kind::Ground);
         if (!verdict.allowed)
         {
-            AskOnWay();
             botAI->GetTravel().TraceTravelMount(path, verdict.why);
             return false;
         }
@@ -331,29 +330,12 @@ bool CheckMountStateAction::Execute(Event event)
     return false;
 }
 
-// Whether the bot standing at this height of its place is outdoors (as WorldObject::IsOutdoors reads its own height)
-static bool OutdoorsAt(Player* bot, float z)
-{
-    PositionFullTerrainStatus status;
-    bot->GetMap()->GetFullTerrainStatusForPosition(bot->GetPhaseMask(), bot->GetPositionX(), bot->GetPositionY(), z,
-                                                   bot->GetCollisionHeight(), status);
-    return status.outdoors;
-}
-
-void CheckMountStateAction::AskOnWay() const
-{
-    if (!bot->IsMounted() && (bot->GetLevel() >= sPlayerbotAIConfig.UseGroundMountAtMinLevel || RidesTravelForm(bot)) &&
-        botAI->HasStrategy("mount", BOT_STATE_NON_COMBAT) && TestConstraints::MountsOnItsOwn(botAI->testConstraints))
-        botAI->LookOnWay(BotEvents::Due::Ride);
-}
-
 bool CheckMountStateAction::isUseful()
 {
     // Not useful when:
-    if (botAI->IsInVehicle() || bot->isDead() || bot->HasUnitState(UNIT_STATE_IN_FLIGHT) || bot->InArena())
+    if (botAI->IsInVehicle() || bot->isDead() || bot->HasUnitState(UNIT_STATE_IN_FLIGHT) ||
+        !bot->IsOutdoors() || bot->InArena())
         return false;
-    if (!bot->IsOutdoors())
-        return false;  // coming out wakes the bot (PlayerbotAI::TakeEvents)
 
     // A mount's cast takes the place of the bot's running cast or channel (a hearthstone, a craft): no mount until it
     // ends (needs-and-errands-3 NR3c: a sick bot's stone ended interrupted:other in the update it began, when this
@@ -382,17 +364,13 @@ bool CheckMountStateAction::isUseful()
         !bot->IsMounted() && botInShapeshiftForm != FORM_TRAVEL && botInShapeshiftForm != FORM_FLIGHT && botInShapeshiftForm != FORM_FLIGHT_EPIC)
         return false;
 
-    // A bot slightly below its floor reads outdoors inside a building too (the tunnels of WSG and AV), so the floor
-    // itself is asked. Below it alone is no reason: the navmesh a bot walks on lies some cm under the ground in many
-    // open places (LI27h). Under water: no mount
-    float const posZ = bot->GetPositionZ();
-    float floorZ = posZ;
-    float const level = bot->GetMapWaterOrGroundLevel(bot->GetPositionX(), bot->GetPositionY(), posZ, &floorZ);
-    if (!bot->IsMounted() && !bot->HasWaterWalkAura() && posZ < level && (floorZ < level || !OutdoorsAt(bot, floorZ)))
-    {
-        AskOnWay();
+    // In addition to checking IsOutdoors, also check whether bot is clipping below floor slightly because that will
+    // cause bot to falsly indicate they are outdoors. This fixes bug where bot tries to mount indoors (which seems
+    // to mostly be an issue in tunnels of WSG and AV)
+    float posZ = bot->GetPositionZ();
+    float groundLevel = bot->GetMapWaterOrGroundLevel(bot->GetPositionX(), bot->GetPositionY(), posZ);
+    if (!bot->IsMounted() && !bot->HasWaterWalkAura() && posZ < groundLevel)
         return false;
-    }
 
     // Not useful when bot does not have mount strat and is not currently mounted
     if (!GET_PLAYERBOT_AI(bot)->HasStrategy("mount", BOT_STATE_NON_COMBAT) && !bot->IsMounted())
@@ -480,10 +458,7 @@ bool CheckMountStateAction::RunFormEnds() const
 bool CheckMountStateAction::Mount()
 {
     if (!MountRules::RetryDue(failedAt, getMSTime()))
-    {
-        botAI->Waits(failedAt, MountRules::RETRY_MS, BotEvents::Due::Mount);
         return false;
-    }
     failedAt = 0;
     if (uint32 const form = RunForm())
     {
@@ -542,17 +517,10 @@ bool CheckMountStateAction::Mount()
 
     // Travel form's global cooldown is the mounts' own (the same category)
     SpellInfo const* const form = sSpellMgr->GetSpellInfo(SPELL_TRAVEL_FORM);
-    uint32 const coolingMs = form ? bot->GetSpellHistory()->GetRemainingGlobalCooldown(form) : 0;
-    facts.cooling = coolingMs != 0;
-    if (facts.cooling)
-        botAI->LookAt(BotEvents::Due::Mount, coolingMs);
+    facts.cooling = form && bot->GetSpellHistory()->HasGlobalCooldown(form);
     facts.rides = bot->isMoving();
     if (MountRules::Failed(facts))
-    {
         failedAt = std::max<uint32>(getMSTime(), 1);
-        if (!mountData.allSpells.empty() || !items.empty())
-            botAI->LookAt(BotEvents::Due::Mount, MountRules::RETRY_MS);
-    }
     return false;
 }
 

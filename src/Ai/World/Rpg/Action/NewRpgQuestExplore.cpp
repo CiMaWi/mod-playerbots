@@ -160,7 +160,7 @@ bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition
     ExploreAct const act =
         trigger ? Planner::QuestExec::ExploreVerdict(
                       bot->IsInAreaTriggerRadius(trigger), data.held.actedAt != 0,
-                      data.held.actedAt && !botAI->Waits(data.held.actedAt, QUEST_TRIGGER_HOLD_MS, BotEvents::Due::Act))
+                      data.held.actedAt && GetMSTimeDiffToNow(data.held.actedAt) >= QUEST_TRIGGER_HOLD_MS)
                 : ExploreAct::Tried;
     switch (act)
     {

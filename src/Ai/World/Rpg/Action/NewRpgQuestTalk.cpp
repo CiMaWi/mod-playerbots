@@ -291,14 +291,6 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
     switch (act)
     {
         case TalkAct::Hold:
-            // LI27h: the next page, the end of the hold, the next look for the act's foes
-            if (data.held.actedAt)
-            {
-                botAI->Waits(data.held.actedAt, QUEST_TALK_PAGE_MS, BotEvents::Due::Act);
-                botAI->Waits(data.held.actedAt, Planner::QuestActs::HoldMs(work.act), BotEvents::Due::Act);
-                if (!work.act.foes.empty())
-                    botAI->LookAt(BotEvents::Due::Act, QUEST_FOES_LOOK_MS);
-            }
             // The act is done and its foes come: the first one there is fought, without a mark on the act's creature
             if (data.held.actedAt && !work.act.foes.empty() && GetMSTimeDiffToNow(data.lastScan) >= QUEST_FOES_LOOK_MS)
             {

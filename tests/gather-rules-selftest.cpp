@@ -327,12 +327,6 @@ void PassCases()
     Gather::Verdict const far = Gather::JudgeNode({sells, 2000.0f}, maxed);
     Check(!far.take && far.cause == PassCause::DetourTooLong, "judge: the same node far off is a detour too long");
     Node poor = NodeAt(11, HERBALISM, 1, 0.0f, 0.0f, 300, 1.0f, 0);
-    // Logic cost LI27k: the soonest a walk makes the detour pay, two yards less for each one walked
-    float const gone = 2.0f * std::max(maxed.rates.runSpeed, Gather::MIN_RUN_SPEED) *
-                       static_cast<float>(Gather::DetourFitsMs(far, {sells, 2000.0f}, maxed)) / 1000.0f;
-    Check(!Gather::JudgeNode({sells, 2001.0f - gone}, maxed).take &&
-              Gather::JudgeNode({sells, 1999.0f - gone}, maxed).take,
-          "a detour too long: when it can pay at the soonest");
     Check(Gather::JudgeNode({poor, 4.0f}, maxed).cause == PassCause::NotWorthIt,
           "judge: a node worth nothing is not worth it, however near");
     Node deadly = sells;
@@ -1662,9 +1656,6 @@ void SightCases()
     memory.Note(7, 1000, 300000);
     Check(memory.Away(7, 1000 + 299999) && !memory.Away(7, 1000 + 300000), "memory: away until its respawn");
     Check(!memory.Away(8, 1000) && !memory.Away(0, 1000), "memory: a spawn not noted is not away");
-    Check(memory.LeftMs(7, 1000) == 300000 && memory.LeftMs(7, 300999) == 1 && !memory.LeftMs(7, 301000) &&
-              !memory.LeftMs(8, 1000) && !memory.LeftMs(0, 1000),
-          "memory: what is left of a respawn ends as the spawn is back");
     memory.Note(9, 0xFFFFFF00u, 1000);
     Check(memory.Away(9, 0x100u) && !memory.Away(9, 0x400u), "memory: the clock's wrap");
     memory.Note(7, 500000, 300000);

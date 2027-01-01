@@ -9,7 +9,6 @@
 
 #include <cstdint>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "BotEvents.h"
@@ -182,20 +181,6 @@ struct Tally
     std::uint32_t valueHandleHits = 0;
     // LI19: nanoseconds in Engine::DoNextAction, counted only with the PerfMonitor on
     std::uint64_t engineNs = 0;
-    // LI27a: what the check did, for its find (ClockFinds.h); reset as the check begins. `finding`: the check can have
-    // one, and only then the names are kept. The action is the first executed one that is no no-op, unlike `action`
-    bool finding = false;
-    bool command = false;
-    bool reply = false;
-    bool planned = false;
-    std::string packet;
-    std::string findAction;
-    bool findOfHabit = false;  // a habit's trigger started it (ClockFinds::IsHabit)
-    // LI27h: the action only waited (its Execute says true to keep the turn): no find. Read after each action
-    bool onlyWaited = false;
-    // LI27k: the action did something whose own time was still ahead (a trip's next piece of way, ordered while this
-    // one runs): the look was only sooner, so it is no find. Read after each action
-    bool sooner = false;
 };
 
 inline thread_local Tally tally;

@@ -29,8 +29,6 @@ public:
     virtual bool IsActive() { return false; }
     virtual bool IsBuffTrigger() { return false; }
     virtual bool IsDebuffTrigger() { return false; }
-    // Once it fired there may be more to do at its next check, which no event tells: the bot looks then (LI27h, LI27k)
-    virtual bool ComesAgain() { return IsBuffTrigger() && !IsDebuffTrigger(); }
     // Answers an event the natural reaction times (cure, dispel): asked at once while the answer to an
     // aura is due or a friend has a new one
     virtual bool IsReactionTrigger() { return false; }
@@ -46,13 +44,8 @@ public:
     virtual std::string const GetTargetName() { return "self target"; }
 
     bool needCheck(uint32 now);
-    // The ms to the next check needCheck lets through, 0 for every tick
-    uint32 CheckLeftMs(uint32 now);
     // The interval needCheck uses now, in ms; 0 = every tick. Changes nothing
     uint32 CheckIntervalMs();
-    // LI27h: the bot waits for this trigger's next check (a buff it gave or lost): every look before it names it again,
-    // since the buff triggers share one known time (BotEvents::Due::Buff)
-    bool nextCheckWanted = false;
     // Holds at single checks only, longer apart than two presses (the pace, PacePass.h: upkeep, no button of the
     // moment)
     virtual bool IsCheckedSeldom() const { return checkInterval >= SELDOM_CHECK_MS; }

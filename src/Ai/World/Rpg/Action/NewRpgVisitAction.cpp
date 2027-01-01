@@ -7,7 +7,6 @@
 #include "NewRpgVisitAction.h"
 
 #include "BankMailState.h"
-#include "BotEvents.h"
 #include "BotMotion.h"
 #include "BotTravel.h"
 #include "GoToRules.h"
@@ -48,9 +47,6 @@ bool NewRpgVisitAction::isUseful()
 bool NewRpgVisitAction::Execute(Event /*event*/)
 {
     BankMail::VisitStep const step = BankMail::StepVisit(botAI);
-    // LI27h: the server's answer shows from the next world tick on, and no event tells of it
-    if (step.result == BankMail::VisitResult::Pending)
-        botAI->LookAt(BotEvents::Due::Errand, BotEvents::STEP_CHECK_MS);
     if (step.result != BankMail::VisitResult::Walk)
         return step.result != BankMail::VisitResult::Idle;
 
@@ -79,8 +75,6 @@ bool NewRpgVisitAction::Execute(Event /*event*/)
         ::GoTo::Answer answer = ::GoTo::Answer::Going;
         std::optional<bool> const away = Away(toEnd ? spotEnd : WorldPosition(step.mapId, step.x, step.y, step.z),
                                               toEnd ? spotReach : step.reach, &answer);
-        if (answer != ::GoTo::Answer::Going)
-            botAI->LookAt(BotEvents::Due::Errand, BotEvents::STEP_CHECK_MS);
         if (botAI->testConstraints)
             ProbeWalk("spot", WalkWord(answer));
         // An auction visit ends at a failed walk to the spawn too (auction house AH4); the other kinds wait for their
@@ -105,10 +99,7 @@ bool NewRpgVisitAction::Execute(Event /*event*/)
         ProbeWalk("reach", WalkWord(answer));
     bool const there = answer == ::GoTo::Answer::There;
     if (there)
-    {
         botAI->bankMail.visit.approached = true;
-        botAI->LookAt(BotEvents::Due::Errand, BotEvents::STEP_CHECK_MS);  // the use is the next check's
-    }
     bool const shortOfReach = there && !step.inReach;
     if (BankMail::ApproachEndsVisit(answer == ::GoTo::Answer::Failed, shortOfReach, shortOfReach && Moving(bot),
                                     shortOfReach && Moving(botAI->GetWorldObject(step.object))))

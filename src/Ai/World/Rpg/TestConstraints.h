@@ -142,16 +142,6 @@ constexpr Set ASPLAYER = Bit(46);
 // the scripted mover of `aw redirect` runs: the bot follows its course and nothing else acts on it (awareness-2 AS1;
 // bit 47: 46 is taken on the awareness branch)
 constexpr Set REDIRECT = Bit(47);
-// neither the regular look (1.5 to 4.5 s) nor the standing look (250 ms) comes: the bot looks on events, timers and
-// the order's known time only; its travel pace's looks stay (logic cost LI27a)
-constexpr Set NOCLOCK = Bit(70);
-constexpr std::uint32_t NO_CLOCK_MS = 60 * 60 * 1000;
-// the clock as it was: a regular look every 1.5 to 4.5 s and a standing one every 250 ms, after a look that did nothing
-// too; the comparison arm of logic cost LI27k, until that plan ends
-constexpr Set OLDCLOCK = Bit(80);
-// a wanted thing that comes near enough does not wake the bot (WantedThings.h, logic cost LI27g); 77 and 78 are taken
-// on an unlanded plan branch
-constexpr Set NOSIGHT = Bit(79);
 // The quest log keeps a client's 25 slots (the core's Player::SetUnlimitedQuestLog off)
 constexpr Set CLIENTLOG = Bit(48);  // 46 is taken on an unlanded plan branch
 // the steering layer's test source adds its entries (`aw steer`, awareness-2 AS5b; bit 49: 46 is another branch's)
@@ -309,12 +299,6 @@ constexpr Row ROWS[] = {
     {"freewalk", Kind::Other, FREEWALK,
      "route follower: a walk leg's rest is one teleport to its last waypoint, its rows a walk's"},
     {"often", Kind::Other, OFTEN, "often trigger (OftenTrigger::IsActive): fires at every check, no roll, no delay"},
-    {"noclock", Kind::Other, NOCLOCK,
-     "PlayerbotAI::SleepUntil: no regular and no standing look and none by a habit's or the loot scan's time; events, "
-     "timers, the order's wait and the travel pace wake it"},
-    {"oldclock", Kind::Other, OLDCLOCK,
-     "PlayerbotAI::SleepUntil: after a look that did nothing too, the clock's next one comes after its short delay"},
-    {"nosight", Kind::Other, NOSIGHT, "WantedThings::Update: a wanted thing in view wakes nobody; the list goes on"},
     {"noprofession", Kind::Other, NOPROFESSION, "errand start: no profession offer and no tool shop offer in the plan"},
     {"ghoststall", Kind::Other, GHOSTSTALL,
      "find corpse and spirit healer: a walk of the dead is taken as under way with no move (its progress test "
@@ -579,12 +563,6 @@ inline bool WalksFree(Set set) { return (set & FREEWALK) != 0; }
 // often, read by the `often` trigger (OftenTrigger::IsActive, GenericTriggers.cpp; nothing to apply or undo): it fires
 // at every check. `very often` shares the trigger's name and stays random
 inline bool OftenFires(Set set) { return (set & OFTEN) != 0; }
-// noclock, read by the scheduler's sleep (PlayerbotAI::SleepUntil; nothing to apply or undo)
-inline bool ClockStopped(Set set) { return (set & NOCLOCK) != 0; }
-// oldclock, read by the scheduler's sleep and its rows (nothing to apply or undo)
-inline bool ClockOld(Set set) { return (set & OLDCLOCK) != 0; }
-// nosight, read by the compare of the wanted things (WantedThings::Update; nothing to apply or undo)
-inline bool SightStopped(Set set) { return (set & NOSIGHT) != 0; }
 // noprofession, read by the errand start (NewRpgErrandStart.cpp, after CollectOffers; nothing to apply or undo): the
 // plan gets neither the profession offers nor the tool shop offer
 inline bool ProfessionErrandsOffered(Set set) { return !(set & NOPROFESSION); }

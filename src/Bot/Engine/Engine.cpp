@@ -17,14 +17,12 @@
 #include "Action.h"
 #include "AttackAction.h"
 #include "Awareness.h"
-#include "BotEvents.h"
 #include "BotSkill.h"
 #include "BotStepRows.h"
 #include "BotTravel.h"
 #include "ByteBuffer.h"
 #include "CandidateRules.h"
 #include "CastSource.h"
-#include "ClockFinds.h"
 #include "CombatNames.h"
 #include "CombatRecord.h"
 #include "CombatStepRows.h"
@@ -1165,8 +1163,6 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
         std::vector<TriggerNode*>& nodes;
         bool const minimal;
         uint32 const now;
-        // LI27h: a buff the bot gave ended: a look for it that comes too early names its own time
-        bool const buffEnded;
 
         std::size_t Count() const { return nodes.size(); }
         bool HasNode(std::size_t index) const { return nodes[index] != nullptr; }
@@ -1186,13 +1182,7 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
         bool Check(std::size_t index, Trigger* trigger, Event& event) const
         {
             if (!engine.testMode && !trigger->needCheck(now))
-            {
-                if (buffEnded && trigger->IsBuffTrigger() && !trigger->IsDebuffTrigger())
-                    trigger->nextCheckWanted = true;
-                if (trigger->nextCheckWanted)
-                    engine.botAI->LookAt(BotEvents::Due::Buff, trigger->CheckLeftMs(now));
                 return false;
-            }
 
             if (minimal && nodes[index]->getFirstRelevance() < 100)
                 return false;
@@ -1210,18 +1200,11 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
             if (pmo)
                 pmo->finish();
 
-            trigger->nextCheckWanted = false;
             if (!event)
                 return false;
 
             if (trigger->IsBuffTrigger() && !trigger->IsDebuffTrigger())
                 engine.botAI->forceRebuff.NoteBuffProposed();
-            // LI27h: another mate may need it too: the trigger's next check
-            if (uint32 const left = trigger->ComesAgain() ? trigger->CheckLeftMs(now) : 0)
-            {
-                trigger->nextCheckWanted = true;
-                engine.botAI->LookAt(BotEvents::Due::Buff, left);
-            }
 
             engine.LogAction("T:%s", trigger->getName().c_str());
             return true;
@@ -1241,8 +1224,7 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
         }
     };
 
-    Ops ops{*this, nodes, minimal, getMSTime(),
-            !botAI->GetBot()->IsInCombat() && (botAI->LastWokenBy() & (BotEvents::AuraOff | BotEvents::AuraGone)) != 0};
+    Ops ops{*this, nodes, minimal, getMSTime()};
     // With no chat command pending every chat command trigger is unset: checking or resetting it is a no-op.
     TriggerPass::Run(ops, lists, firedTriggers, !aiObjectContext->HasPendingChatCommands());
 }
@@ -1412,20 +1394,6 @@ bool Engine::ListenAndExecute(Action* action, Event event)
     // LG16: the action that took the check's step = the first executed one (counter only, PerfMonitor on)
     if (actionExecuted && BotStepRows::tally.action.empty() && PerfMonitor::IsEnabled())
         BotStepRows::tally.action = action->getName();
-    // LI27a: the first that did something, for the check's find
-    bool const onlyWaited = std::exchange(BotStepRows::tally.onlyWaited, false);
-    bool const sooner = std::exchange(BotStepRows::tally.sooner, false);
-    if (actionExecuted && !onlyWaited && !ClockFinds::NoOpReason(action->getName()))
-    {
-        botAI->NoteActed();
-        if (BotStepRows::tally.finding && sooner && PerfMonitor::IsEnabled())
-            PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, "Clock sooner: " + action->getName()));
-        else if (BotStepRows::tally.finding && BotStepRows::tally.findAction.empty() && !sooner)
-        {
-            BotStepRows::tally.findAction = action->getName();
-            BotStepRows::tally.findOfHabit = ClockFinds::IsHabit(EventSourceAccess::Of(event));
-        }
-    }
 
     actionExecuted = actionExecutionListeners.OverrideResult(action, actionExecuted, event);
     actionExecutionListeners.After(action, actionExecuted, event);

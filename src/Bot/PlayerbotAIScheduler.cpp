@@ -15,35 +15,27 @@
 #include "AwarenessStore.h"
 #include "BotEvents.h"
 #include "BotMotion.h"
-#include "BotMotionRules.h"
 #include "BotTactics.h"
-#include "ClockFinds.h"
 #include "CombatTallyState.h"
 #include "GameTime.h"
-#include "GoalInterface.h"
 #include "GroupClaimsBot.h"
-#include "KnownTimes.h"
-#include "LastMovementValue.h"
 #include "LastSpellCastValue.h"
 #include "NewRpgHelpers.h"
 #include "PartyMemberToHeal.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
 #include "PlannerBotState.h"
-#include "PlannerInternal.h"
 #include "PlannerPool.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "QuestGroupBoard.h"
-#include "QuestOrderWait.h"
 #include "ReactionEngine.h"
 #include "ReactionParams.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "TacticHooks.h"
-#include "TestConstraints.h"
 #include "Timer.h"
 #include "Tune.h"
 #include "World.h"
@@ -57,15 +49,6 @@ bool EnemyOn(Player const& bot)
         return true;
     Pet const* const pet = bot.GetPet();
     return pet && !pet->getAttackers().empty();
-}
-
-// Nothing more to do at this check, whatever its last step was. A Feign Death ends the turn (KC.84; only its aura sets
-// this state on a player): enemies act after the bot, and one struck in the same update would hold the bot in the fight
-// it has just left
-bool CannotGoOn(Player const& bot)
-{
-    return !bot.IsInWorld() || !bot.IsAlive() || bot.IsBeingTeleported() || bot.IsInFlight() ||
-           bot.IsNonMeleeSpellCast(false, false, true) || bot.HasUnitState(UNIT_STATE_DIED);
 }
 }  // namespace
 
@@ -111,12 +94,6 @@ void PlayerbotAI::TakeEvents(bool isCasting)
     if (wasMoving && !moving)
         seen |= BotEvents::MoveEnd;
     wasMoving = moving;
-
-    // LI27k: on foot out of a building, where no mount goes
-    bool const outdoors = bot->IsOutdoors();
-    if (outdoors && !wasOutdoors && !inCombat && !bot->IsMounted())
-        seen |= BotEvents::Work;
-    wasOutdoors = outdoors;
 
     bool const casting = bot->IsNonMeleeSpellCast(false, false, true);
     if (wasCasting && !casting)
@@ -279,70 +256,15 @@ bool PlayerbotAI::SleepsOutGap(uint32 nowMs)
     return true;
 }
 
-// The looks that stay as they were: a fight's, a battleground's, a real player's bot's; and a dungeon party's, whose
-// members go by where the others walk and what they need, which no event tells (LI27k)
-bool PlayerbotAI::KeepsClock()
-{
-    return bot->IsInCombat() || currentState == BOT_STATE_COMBAT || bot->InBattleground() || HasGameClientMaster() ||
-           (bot->GetGroup() && bot->GetMap()->IsDungeon());
-}
-
-void PlayerbotAI::LookOnWay(BotEvents::Due due, uint32 inMs)
-{
-    if (bot->isMoving() && !bot->IsInFlight())
-        LookAt(due, std::max(inMs, BotEvents::WAY_LEAST_MS));
-}
-
-uint32 PlayerbotAI::NamedMs()
-{
-    uint32 const next = knownTimes.NextMs(getMSTime(), habitNext);
-    // A habit's time is a clock too: under the test constraint `noclock` it brings no look
-    if (TestConstraints::ClockStopped(testConstraints))
-        habitNext = {};
-    return next;
-}
-
-uint32 PlayerbotAI::KnownMs()
-{
-    // A battleground's rules and a real player's bot keep their own short looks
-    if (bot->InBattleground() || HasGameClientMaster())
-        return BotEvents::NO_TIME;
-
-    uint32 const now = getMSTime();
-    uint32 next = NamedMs();
-    // The pause after an ability: the next one (another mate to strengthen) can go
-    if (uint32 left = 0; GcdRunning(&left))
-        next = BotEvents::Sooner(next, left);
-    // A hold of the bot's own moves (a mount's cast and its margin): a walk under way ends by its own event
-    if (!bot->isMoving())
-        next = BotEvents::Sooner(next, BotMotionRules::HoldLeftMs(
-                                           aiObjectContext->GetValue<LastMovement&>("last movement")->Get().hold, now));
-
-    BotEvents::PlanWait plan;
-    plan.lastJobMs = planner.lastSnapshotMs;
-    plan.jobOut = planner.pending && planner.jobVersion == planner.stateVersion;
-    plan.asked = planner.snapshotDue;
-    plan.askedNew = !std::exchange(planWasAsked, planner.snapshotDue);
-    plan.spacingMs = Planner::GoalApply::MIN_SNAPSHOT_MS;
-    plan.keepMs = Planner::RESULT_KEEP_MS;
-    if (planner.goals && (planner.goals->inFallback || Planner::GoalApply::StoneWaits(*planner.goals)))
-        plan.fallbackMs = Planner::FallbackAskMsOf(testConstraints);
-    return std::min(next, BotEvents::PlanDueMs(plan, now));
-}
-
 // The first thing the bot waits for and can foresee: its cast's end, and in combat the end of its global cooldown,
 // the next cooldown to end, the energy a trigger found missing, a short wait an action asked for (a turn before a
-// cast), its next chat reply; outside a fight what KnownMs names. UINT32_MAX for none. A small habit's time is not in
-// it but in habitNext
+// cast). UINT32_MAX for none
 uint32 PlayerbotAI::NextTimerMs()
 {
-    habitNext = {};
-    // LI27c: a reply or a command put off to its time and the look a rule asked for, for a dead bot too; LI27j: and the
-    // times it named
-    uint32 const chatMs = ChatDueMs();
-    uint32 next = std::min(chatMs, std::exchange(lookAgainMs, std::numeric_limits<uint32>::max()));
+    uint32 next = std::numeric_limits<uint32>::max();
+    uint32 const askedMs = std::exchange(lookAgainMs, next);
     if (!bot->IsAlive())
-        return bot->InBattleground() || HasGameClientMaster() ? next : std::min(next, NamedMs());
+        return next;
 
     if (Spell* const spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         spell && spell->getState() == SPELL_STATE_PREPARING)
@@ -361,11 +283,12 @@ uint32 PlayerbotAI::NextTimerMs()
         return std::min(left, std::max<uint32>(lookMs, sPlayerbotAIConfig.ReactDelay));
     }
 
+    next = askedMs;
     // A bot on its way sleeps for seconds: under water no longer than its breath allows (water-movement WM8b)
     if (motion)
         next = std::min(next, motion->breath.lookMs);
     if (!bot->IsInCombat())
-        return std::min(next, KnownMs());
+        return next;
 
     // With the pace the wait goes on past the global cooldown, to the end of the mash gap (WakeForDue)
     if (uint32 left = 0; !PaceRuns() && GcdRunning(&left))
@@ -453,7 +376,6 @@ void PlayerbotAI::WakeForDue()
     if (dueMs == std::numeric_limits<uint32>::max())
         return;
 
-    habitWait.Other(dueMs);
     Spell const* const own = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
     if (!(own && own->getState() == SPELL_STATE_PREPARING) && WakeIn(dueMs))
         sleepCause = BotEvents::Cause::Timer;
@@ -462,42 +384,14 @@ void PlayerbotAI::WakeForDue()
         reactionEngine->ReactBy(dueMs);
 }
 
-void PlayerbotAI::SleepUntil(uint32 otherMs)
+void PlayerbotAI::SleepUntil(uint32 timerMs)
 {
-    BotEvents::HabitTime const habit = std::exchange(habitNext, {});
-    uint32 const timerMs = std::min(otherMs, habit.ms);
     bool const asked = std::exchange(orderWaitAsked, false);
-    orderByNet = false;
-    uint32 const reactMs = GetReactDelay();
-    sleepPaced = reactPaced;
-    // LI27a: under the test constraint `noclock` neither the regular nor the standing look comes; the travel pace's
-    // looks, events, timers and the order's wait stay
-    bool const noClock = TestConstraints::ClockStopped(testConstraints) && !sleepPaced;
-    // Without the clock the order's own time takes the poll's place, or a later known time would hide it
-    bool const orderAsks = asked && reactMs == BotEvents::STEP_CHECK_MS && !holdDelay && !thinkDelay;
-    uint32 const orderMs =
-        noClock && orderAsks ? NewRpgHelpers::OrderWaitMs(this, getMSTime(), TestConstraints::NO_CLOCK_MS) : 0;
-    // LI27j, LI27k: where the clock goes on (ClockFinds::ClockGoesOn) its next look is no find's. Elsewhere the bot
-    // waits for events and known times, and looks by itself only after about 30 s
-    bool const stands = reactMs == BotEvents::STEP_CHECK_MS;
-    bool const goesOn = ClockFinds::ClockGoesOn({acted, asked, stands && rpgInfo.GetStatus() == RPG_DO_QUEST,
-                                                 bot->isDead(), rpgInfo.GetStatus() == RPG_DO_JOIN});
-    sleepFollows = goesOn && !orderAsks && !sleepPaced;
-    if (sleepFollows && !acted && PerfMonitor::IsEnabled())
-        PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, "Scheduler clock kept"));
-    bool const netOnly = !goesOn && !sleepPaced && !KeepsClock() && !TestConstraints::ClockOld(testConstraints);
-    // A habit's time before every other, where no look of the clock follows in any case
-    habitWait = {};
-    if (habit.ms < otherMs && !sleepFollows && !sleepPaced)
-        habitWait = {habit.due, getMSTime(), habit.ms, otherMs};
-    uint32 const fallbackMs = noClock   ? (orderMs ? BotEvents::STEP_CHECK_MS : TestConstraints::NO_CLOCK_MS)
-                              : netOnly ? urand(BotEvents::NET_LEAST_MS, BotEvents::NET_MOST_MS)
-                                        : reactMs;
+    uint32 const fallbackMs = GetReactDelay();
     bool byTimer = false;
     uint32 const sleepMs = BotEvents::SleepMs(fallbackMs, timerMs, byTimer);
     if (!byTimer)
     {
-        sleepNet = netOnly;
         YieldThread(bot, fallbackMs);
         if (holdDelay >= fallbackMs)
             sleepCause = BotEvents::Cause::Hold;
@@ -506,28 +400,12 @@ void PlayerbotAI::SleepUntil(uint32 otherMs)
             sleepCause = fallbackMs <= BotEvents::STEP_CHECK_MS ? BotEvents::Cause::Step : BotEvents::Cause::Fallback;
             // Logic cost LH18: a check that ended in the order's wait names its next one, where the poll's step would
             // follow it. It stays a `step` check (the `Standing poll:` rows)
-            if (orderAsks)
+            if (asked && fallbackMs == BotEvents::STEP_CHECK_MS && !holdDelay && !thinkDelay)
             {
                 uint32 const now = getMSTime();
-                // No later than what else the bot can foresee (LI27c: its next chat reply)
-                constexpr uint32 NET_MS = Planner::QuestFieldExec::ORDER_NET_MS;
-                // A time that falls into the net's own step of the poll is that time's look, not the net's
-                constexpr uint32 PAST_NET_MS = NET_MS + BotEvents::STEP_CHECK_MS;
-                uint32 const leftMs = noClock ? orderMs : NewRpgHelpers::OrderWaitMs(this, now, PAST_NET_MS);
-                uint32 const waitMs = noClock ? leftMs : std::min(leftMs, NET_MS);
-                uint32 const dueMs = std::min(waitMs, timerMs);
-                // LI27j: no known time ended this wait, so what the look finds is the clock's
-                orderByNet = !noClock && leftMs == PAST_NET_MS && timerMs > waitMs;
-                sleepNet = orderByNet;
-                if (leftMs < PAST_NET_MS)
-                    habitWait.Other(leftMs);
-                uint32 const stepMs = noClock ? BotEvents::STEP_CHECK_MS : nextAICheckDelay;
-                if (dueMs > stepMs)
-                    SetOrderWait(dueMs, stepMs, now);
-                else if (noClock && dueMs && WakeIn(dueMs))
-                    sleepCause = BotEvents::Cause::Timer;
-                else
-                    sleepFollows = true;  // its time lies within the poll's next step: that step is a known time's
+                uint32 const dueMs = NewRpgHelpers::OrderWaitMs(this, now);
+                if (dueMs > nextAICheckDelay)
+                    SetOrderWait(dueMs, nextAICheckDelay, now);
             }
         }
         return;
@@ -540,7 +418,12 @@ void PlayerbotAI::SleepUntil(uint32 otherMs)
 
 bool PlayerbotAI::TookTime()
 {
-    if (nextAICheckDelay || CannotGoOn(*bot))
+    if (nextAICheckDelay || !bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported() || bot->IsInFlight() ||
+        bot->IsNonMeleeSpellCast(false, false, true))
+        return true;
+    // A Feign Death ends the turn (KC.84; only its aura sets this state on a player): enemies act after the bot, and
+    // one struck in the same update would hold the bot in the fight it has just left
+    if (bot->HasUnitState(UNIT_STATE_DIED))
         return true;
     // Out of combat the move is the work; in combat a bot runs and strikes, and waits for its global cooldown and the
     // mash gap after it
@@ -562,11 +445,6 @@ bool PlayerbotAI::TookTime()
 // for it (ChainOn); it ends at an action that takes time and after BotEvents::CHAIN_PASSES.
 void PlayerbotAI::RunWorkChain(bool minimal)
 {
-    // Logic cost LI27g: something new came near enough. The step that finds it may be the last check's too, and the
-    // next pass is the one that takes it
-    bool const sighted = (lastWokenBy & BotEvents::Sight) != 0;
-    if (sighted)
-        chainLast = nullptr;
     for (uint32 pass = 1; pass <= BotEvents::CHAIN_PASSES; ++pass)
     {
         Action* const ran = std::exchange(chainRan, nullptr);
@@ -577,11 +455,7 @@ void PlayerbotAI::RunWorkChain(bool minimal)
             chainLast = ran;
             chainLastMs = getMSTime();
         }
-        // A walking bot takes what it saw in this check, or it has passed it by the next one: while the steps ask to go
-        // on, the walk under way is not their work
-        bool const walksOn = sighted && asked && !bot->IsInCombat();
-        bool const tookTime = walksOn ? nextAICheckDelay || CannotGoOn(*bot) : TookTime();
-        if (minimal || HasGameClientMaster() || !BotEvents::ChainGoesOn(pass, fresh, tookTime))
+        if (minimal || HasGameClientMaster() || !BotEvents::ChainGoesOn(pass, fresh, TookTime()))
             return;
         if (PerfMonitor::IsEnabled())
             PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, "Scheduler chain pass"));

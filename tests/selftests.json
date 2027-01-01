@@ -3114,13 +3114,6 @@
             "success": "shelter-rules: \\d+ passed, 0 failed"
         },
         {
-            "file": "wanted-selftest.cpp",
-            "includes": [
-                "src/Bot/Engine"
-            ],
-            "success": "wanted selftest: (\\d+)/\\1 checks passed"
-        },
-        {
             "file": "ward-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival"

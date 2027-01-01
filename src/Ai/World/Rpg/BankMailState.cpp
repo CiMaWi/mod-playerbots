@@ -12,7 +12,6 @@
 #include "AuctionIndex.h"
 #include "BankMailService.h"
 #include "BankRulesInput.h"
-#include "BotEvents.h"
 #include "GameTime.h"
 #include "Item.h"
 #include "Mail.h"
@@ -183,10 +182,7 @@ void WatchVisits(PlayerbotAI* botAI)
     AuctionVisitData const& auction = botAI->bankMail.auctionData;
     in.reached = visit.kind != VisitKind::Auction || !auction.tried.empty() || auction.buying;
     if (std::optional<VisitEnd> const end = WatchVisit(in))
-    {
         EndVisit(botAI, *end);
-        botAI->Notify(BotEvents::Work);  // LI27h: the errand goes on with its next stop
-    }
     // The watch runs before the engine, so it sees the fight before the engine stops the cast
     else if (CutByFight(visit.kind, visit.phase == VisitPhase::Await, in.inCombat))
         botAI->bankMail.craftData.cut = true;

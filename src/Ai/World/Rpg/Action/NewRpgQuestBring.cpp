@@ -340,7 +340,7 @@ bool NewRpgDoQuestAction::PutOn(NewRpgInfo::DoQuest& data, float yards)
     if (ItemUse::Pending(bot))
         return true;
     // A refused use leaves the work its turn until the next ask
-    if (data.wearAskedAt && botAI->Waits(data.wearAskedAt, WEAR_ASK_MS, BotEvents::Due::Act))
+    if (data.wearAskedAt && GetMSTimeDiffToNow(data.wearAskedAt) < WEAR_ASK_MS)
         return false;
     data.wearAskedAt = getMSTime();
     Item* const item = bot->GetItemByEntry(record->wearItem);
@@ -405,8 +405,7 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
         float const reach = bring.reach > 0.0f ? bring.reach : Planner::QuestFieldExec::POINT_YARDS;
         if (bring.how != BringHow::Make && yards > reach)
             return WalkOn(data, place, yards, false, data.place, reach);
-        if (data.held.useAskedAt &&
-            botAI->Waits(data.held.useAskedAt, std::max(BRING_ASK_MS, data.useWaitMs), BotEvents::Due::Act))
+        if (data.held.useAskedAt && GetMSTimeDiffToNow(data.held.useAskedAt) < std::max(BRING_ASK_MS, data.useWaitMs))
             return false;
         // The parts are used up and more items are wanted: the order's next count drops this
         if (bring.how == BringHow::Make && !HoldsParts(bot, data.questId, *index, *objective))

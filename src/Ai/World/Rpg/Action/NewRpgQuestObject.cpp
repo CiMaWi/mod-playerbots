@@ -259,9 +259,8 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
         // a used object for the handler's credit. Then it is written off and the log says whether it counted
         bool const chest = go && go->GetGoType() == GAMEOBJECT_TYPE_CHEST && !data.bringing;
         uint32 const since = GetMSTimeDiffToNow(data.held.actedAt);
-        if (chest ? botAI->Waits(data.held.actedAt, QUEST_OBJECT_LOOT_HOLD_MS, BotEvents::Due::Act) &&
-                        !LootObject(bot, data.held.targetGuid).IsEmpty()
-                  : botAI->Waits(data.held.actedAt, QUEST_OBJECT_USE_HOLD_MS, BotEvents::Due::Act))
+        if (chest ? since < QUEST_OBJECT_LOOT_HOLD_MS && !LootObject(bot, data.held.targetGuid).IsEmpty()
+                  : since < QUEST_OBJECT_USE_HOLD_MS)
             return true;
         if (!data.held.selected && TalksToObject(bot, data))
         {
@@ -270,12 +269,11 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
             return true;
         }
         // What a script's click brings out is fought when it comes, and the object is not clicked again before that
-        if (!chest && botAI->Waits(data.held.actedAt, FoesHoldMs(data), BotEvents::Due::Act))
+        if (!chest && since < FoesHoldMs(data))
         {
-            if (botAI->Waits(data.lastScan, IN_MILLISECONDS, BotEvents::Due::Act))
+            if (GetMSTimeDiffToNow(data.lastScan) < IN_MILLISECONDS)
                 return true;
             data.lastScan = getMSTime();
-            botAI->LookAt(BotEvents::Due::Act, IN_MILLISECONDS);
             ObjectGuid const clicked = data.held.targetGuid;
             bool const sought = SeekFoes(data);
             // The look may have ended the status, and data with it
@@ -360,7 +358,7 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
         return true;
     }
 
-    if (data.held.useAskedAt && botAI->Waits(data.held.useAskedAt, QUEST_OBJECT_RETRY_MS, BotEvents::Due::Act))
+    if (data.held.useAskedAt && GetMSTimeDiffToNow(data.held.useAskedAt) < QUEST_OBJECT_RETRY_MS)
         return true;
     char const* way = "loot";
     if (act == ObjectAct::Loot)

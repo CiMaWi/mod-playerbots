@@ -10,11 +10,8 @@
 #include <string>
 
 #include "Awareness.h"
-#include "BotEvents.h"
-#include "BotStepRows.h"
 #include "CastWatch.h"
 #include "CharmInfo.h"
-#include "ClockFinds.h"
 #include "CombatTallyState.h"
 #include "CombatTarget.h"
 #include "Corpse.h"
@@ -29,7 +26,6 @@
 #include "NewRpgTriggers.h"
 #include "ObjectGuid.h"
 #include "PartyMemberWithoutItemValue.h"
-#include "PerfMonitor.h"
 #include "PetRules.h"
 #include "PetsAction.h"
 #include "Player.h"
@@ -325,73 +321,17 @@ bool RandomTrigger::IsActive()
         return false;
 
     lastCheck = getMSTime();
-    if ((rand() % Sides()) != 0)
-        return false;
+    int32 k = (int32)(probability / sPlayerbotAIConfig.RandomChangeMultiplier);
+    if (k < 1)
+        k = 1;
 
-    CountFired();
-    return true;
-}
-
-int32 RandomTrigger::Sides() const
-{
-    return std::max<int32>(1, static_cast<int32>(probability / sPlayerbotAIConfig.RandomChangeMultiplier));
-}
-
-void RandomTrigger::CountFired()
-{
-    if (PerfMonitor::IsEnabled())
-    {
-        uint32 const status =
-            BotStepRows::StatusIndex(static_cast<int>(botAI->rpgInfo.GetStatus()), bot->IsInCombat(), bot->IsAlive());
-        PerfMonitor::CountCall(
-            sPerfMonitor.acquire(PERF_MON_TOTAL, ClockFinds::ChanceName(getName(), BotStepRows::StatusWord(status))));
-    }
-}
-
-bool HabitTrigger::IsActive()
-{
-    if (bot->IsInCombat() || bot->InBattleground())
-    {
-        turn.Forget();
-        return RandomTrigger::IsActive();
-    }
-
-    uint32 const now = getMSTime();
-    bool const comes = turn.Drawn() && !turn.LeftMs(now);
-    if (comes || !turn.Drawn())
-    {
-        double const u = (rand() + 1.0) / (RAND_MAX + 1.0);
-        turn.Draw(now, BotEvents::HabitGapMs(Sides(), BotEvents::HabitRollMs(sPlayerbotAIConfig.RepeatDelay), u));
-    }
-    if (comes)
-        CountFired();
-    return comes;
+    return (rand() % k) == 0;
 }
 
 bool OftenTrigger::IsActive()
 {
-    return TestConstraints::OftenFires(botAI->testConstraints) || HabitTrigger::IsActive();
+    return TestConstraints::OftenFires(botAI->testConstraints) || RandomTrigger::IsActive();
 }
-
-bool LootScanTrigger::IsActive()
-{
-    // Nothing to loot from a flight. Its landing ends a move, which brings a look, and the scan is due at it (LI27k)
-    if (bot->IsInFlight())
-    {
-        scannedMs = 0;
-        return false;
-    }
-
-    uint32 const now = getMSTime();
-    bool const due =
-        TestConstraints::OftenFires(botAI->testConstraints) || !scannedMs || getMSTimeDiff(scannedMs, now) >= RIDE_MS;
-    if (due)
-        scannedMs = std::max<uint32>(now, 1);
-    botAI->Waits(scannedMs, WAKE_MS, BotEvents::Due::Scan);
-    return due;
-}
-
-bool WantedInSightTrigger::IsActive() { return (botAI->LastWokenBy() & BotEvents::Sight) != 0; }
 
 bool AndTrigger::IsActive() { return ls && rs && ls->IsActive() && rs->IsActive(); }
 

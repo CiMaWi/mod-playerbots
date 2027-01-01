@@ -617,7 +617,7 @@ bool NewRpgDoFishAction::Execute(Event /*event*/)
     {
         if (!data.lootMs)
             data.lootMs = std::max<uint32>(getMSTime(), 1);
-        if (botAI->Waits(data.lootMs, LOOT_WAIT_MS, BotEvents::Due::Gather))
+        if (GetMSTimeDiffToNow(data.lootMs) < LOOT_WAIT_MS)
         {
             Trace(data, "loot");
             return true;
@@ -839,7 +839,7 @@ bool NewRpgDoFishAction::Watch(NewRpgInfo::DoFish& data)
     }
     if (fishing && GetMSTimeDiffToNow(data.castMs) < CAST_STALL_MS)
         return true;
-    if (!data.channelSeen && botAI->Waits(data.castMs, CAST_START_MS, BotEvents::Due::Gather))
+    if (!data.channelSeen && GetMSTimeDiffToNow(data.castMs) < CAST_START_MS)
         return true;
     // The channel ended without a bite (the fish got away), or the cast never started (no water ahead, refused)
     if (data.channelSeen)
@@ -929,7 +929,7 @@ void NewRpgDoFishAction::RetryGear(PlayerbotAI* botAI)
 {
     // A new trip keeps the pole in hand; its own end gives the weapons back
     if (std::holds_alternative<NewRpgInfo::DoFish>(botAI->rpgInfo.data) ||
-        botAI->Waits(botAI->fishGear.triedMs, GEAR_RETRY_MS, BotEvents::Due::Gather))
+        GetMSTimeDiffToNow(botAI->fishGear.triedMs) < GEAR_RETRY_MS)
         return;
     RestoreGear(botAI);
     if (!botAI->fishGear.pending)

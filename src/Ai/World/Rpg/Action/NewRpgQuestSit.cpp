@@ -28,13 +28,10 @@
 #include "Playerbots.h"
 #include "PullAsk.h"
 #include "QuestFieldExec.h"
-#include "QuestGroupBoard.h"
-#include "QuestGroupConfig.h"
 #include "QuestOrderWait.h"
 #include "Random.h"
 #include "RpgNavMeshSnap.h"
 #include "Timer.h"
-#include "WantedThings.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 
@@ -93,41 +90,14 @@ bool NewRpgHelpers::StoodInOrderWait(PlayerbotAI* botAI)
     return doing && doing->order.wait.sitting && botAI->GetBot()->IsStandState();
 }
 
-namespace
-{
-// Logic cost LI27j: the ms until a look of the waiting order can find what no event tells. Now: a sought thing stands
-// in sight (left, tapped, out of reach: any of it may change), a group's member (its mates' fights, spot and party), or
-// an order that names nothing it seeks. Else only the look for players to group with (SightLook) has a time
-uint32 LookLeftMs(PlayerbotAI* botAI, NewRpgInfo::DoQuest const& data, uint32 now)
-{
-    Player* const bot = botAI->GetBot();
-    if (bot->GetGroup() || WantedThings::OrderInSight(botAI) ||
-        (data.order.seeks.empty() && data.order.order.word != Planner::QuestOrderWord::HandIn))
-        return 0;
-    if (!QuestGroupBoard::MayForm(botAI))
-        return Planner::QuestFieldExec::NOT_DUE;
-    uint32 const last = data.order.sightLookMs;
-    return last ? Planner::QuestFieldExec::Left(getMSTimeDiff(last, now),
-                                                QuestGroupConfigStorage().SightSeconds * IN_MILLISECONDS)
-                : 0;
-}
-}  // namespace
-
-bool NewRpgHelpers::OrderLooksOnWay(PlayerbotAI* botAI)
-{
-    auto const* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    return doing && (!doing->held.targetGuid.IsEmpty() || !LookLeftMs(botAI, *doing, getMSTime()));
-}
-
-uint32 NewRpgHelpers::OrderWaitMs(PlayerbotAI* botAI, uint32 now, uint32 mostMs)
+uint32 NewRpgHelpers::OrderWaitMs(PlayerbotAI* botAI, uint32 now)
 {
     namespace Exec = Planner::QuestFieldExec;
     auto const* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
     // A pull that stands has looks of its own pace; a real player's bot answers at the poll's
     if (!doing || botAI->HasGameClientMaster() || Steering::StandsForPull(botAI) || StoodInOrderWait(botAI))
         return 0;
-    Exec::WaitStamps stamps{
-        .lastScan = doing->lastScan, .lookLeftMs = LookLeftMs(botAI, *doing, now), .relookAt = doing->relookAt};
+    Exec::WaitStamps stamps{.lastScan = doing->lastScan, .relookAt = doing->relookAt};
     if (doing->relookAt)
         stamps.flightMs = Awareness::ReadAfterFlight(botAI).flightLeftMs;
     if (std::optional<std::int64_t> const left = Awareness::WaitSecondsLeft(botAI))
@@ -136,7 +106,7 @@ uint32 NewRpgHelpers::OrderWaitMs(PlayerbotAI* botAI, uint32 now, uint32 mostMs)
     Exec::WaitDues const dues = Exec::DuesOf(doing->order, stamps, now);
     if (Exec::AsksGiverAnew(dues))
         botAI->GetAiObjectContext()->GetValue<ObjectGuid>("new rpg quest giver")->Reset();
-    return Exec::NextDueMs(dues, mostMs);
+    return Exec::NextDueMs(dues);
 }
 
 // Planner PN44 (PN.50): the wait's next place (QuestFieldExec::DrawPlace) put on the mesh round its spawn; a place the

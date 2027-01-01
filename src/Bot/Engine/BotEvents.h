@@ -17,9 +17,7 @@
 //  - an event: what happened to it or around it (the server's hooks in BotEvents.cpp, the state edges its own update
 //    sees) is noted as a bit, and its next update turns the bits into a wake;
 //  - a timer: the end of what it waits for and can foresee (its cast, its global cooldown, a cooldown, its energy);
-//  - the fallback: the regular check, for everything no event tells (an enemy that moved, a ground effect). Outside a
-//    fight it follows a look that did something after 1.5 to 4.5 s (ClockFinds::ClockGoesOn), and else comes only after
-//    about 30 s (NET_LEAST_MS): it catches a forgotten event, and what it finds is written down (ClockFinds.h).
+//  - the fallback: the regular check, for everything no event tells (an enemy that moved, a ground effect).
 // What the AI then does is decided as before, by the engines' triggers and their relevance: an event says when to
 // look, never what to do. A check goes on while its actions take no time (PlayerbotAI::RunWorkChain).
 // Pure rules: no bots, no server, so tests/bot-events-selftest.cpp drives them.
@@ -35,25 +33,23 @@ enum Kind : std::uint32_t
     AuraOff = 1u << 5,      // an aura left it (a control's end, a buff run out)
     AuraGone = 1u << 6,     // an aura it had put on another unit ended (a damage-over-time effect, a control)
     EnemyCast = 1u << 7,    // a unit it fights began a spell, or one began a spell at it
-    AllyHurt = 1u << 8,     // a group member's health fell through a band, or it died or came back to life
+    AllyHurt = 1u << 8,     // a group member's health fell through a band, or it died
     Kill = 1u << 9,         // a unit it fought died (its kill, its group's, its kill credit)
     Hit = 1u << 10,         // its own hit landed (a rage user's rage comes with it)
     CastEnd = 1u << 11,     // its cast or channel ended: done, failed or interrupted (the edge)
     MoveEnd = 1u << 12,     // it stopped moving (the edge)
     VictimGone = 1u << 13,  // the unit it attacked is no longer its victim (the edge)
-    Packet = 1u << 14,      // someone wants something of it: a packet it answers, a command, heard chat
+    Packet = 1u << 14,      // a packet it waits for came (the loot window)
     Died = 1u << 15,        // it died
     Steer = 1u << 16,       // the steering layer's state changed, an entry of a high rank broke, or it handed back
     Work = 1u << 17,        // its work changed outside its check: its plan's job finished, its group's spot moved, a
-                            // flight's end raised a danger for its order (logic cost LG17), or it came out of a
-                            // building on foot (LI27k: it may mount)
+                            // flight's end raised a danger for its order (logic cost LG17)
     AllyAura = 1u << 18,    // another unit's aura the bot can remove came onto a group member
     Reach = 1u << 19,       // the unit it attacks came into its melee reach, went out of its front there, or came or
                             // went a step of range (PlaceChanged)
     EnemyHeld = 1u << 20,   // an enemy player near is held (or rooted) by it or its group, or came free
     EnemyBuff = 1u << 21,   // a buff that can be dispelled came onto a player it attacks
-    Sight = 1u << 22,       // a thing it may want came near enough (WantedThings.h, logic cost LI27g)
-    KindEnd = 1u << 23
+    KindEnd = 1u << 22
 };
 
 // What ends a wait an action asked for too (a meal, a pause), unless the bot casts: as upstream's combat edges did
@@ -75,10 +71,6 @@ inline bool EndsWait(std::uint32_t events, bool orderWait)
 
 // The regular check in combat (it was 500 ms as the only wake)
 constexpr std::uint32_t FALLBACK_COMBAT_MS = 1000;
-// The regular check outside a fight after a look that did nothing (LI27k): drawn anew for each sleep, so that the bots'
-// looks stay spread. Bots in a battleground or with a real player keep their short looks
-constexpr std::uint32_t NET_LEAST_MS = 25 * 1000;
-constexpr std::uint32_t NET_MOST_MS = 35 * 1000;
 // A standing bot with work whose action neither took time nor named its wait looks again this soon
 constexpr std::uint32_t STEP_CHECK_MS = 250;
 // A bot whose kick is due and cannot go yet looks again this soon, while the bar runs
@@ -248,8 +240,6 @@ inline char const* Name(std::uint32_t bit)
             return "enemy held";
         case EnemyBuff:
             return "enemy buff";
-        case Sight:
-            return "sight";
         default:
             return "?";
     }

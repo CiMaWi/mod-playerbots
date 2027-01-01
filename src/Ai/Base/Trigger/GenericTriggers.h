@@ -8,7 +8,6 @@
 #define PLAYERBOTS_GENERICTRIGGERS_H
 
 #include "HealthTriggers.h"
-#include "KnownTimes.h"
 #include "LifeRules.h"
 #include "Player.h"
 #include "RangeTriggers.h"
@@ -270,7 +269,6 @@ public:
     NoFoodTrigger(PlayerbotAI* botAI) : Trigger(botAI, "no food trigger", 10) {}
 
     bool IsActive() override;
-    bool ComesAgain() override { return true; }  // another stack
 };
 
 class NoDrinkTrigger : public Trigger
@@ -279,7 +277,6 @@ public:
     NoDrinkTrigger(PlayerbotAI* botAI) : Trigger(botAI, "no drink trigger", 10) {}
 
     bool IsActive() override;
-    bool ComesAgain() override { return true; }  // another stack
 };
 
 class LightAoeTrigger : public AoeTrigger
@@ -443,63 +440,15 @@ public:
     bool IsCheckedSeldom() const override { return true; }
 
 protected:
-    // The rolls' sides: 1 chance in this many
-    int32 Sides() const;
-    // LI27a: how often each chance trigger fires, by the bot's status (a counter only)
-    void CountFired();
-
     int32 probability;
     uint32 lastCheck;
 };
 
-// LI27i: `often`, `very often`, `random` and `seldom`. Outside a fight and a battleground, whose looks stay, the habit
-// draws the time of its next turn (BotEvents::HabitTurn), on average as often as the die gave it
-class HabitTrigger : public RandomTrigger
+// `often`: random as every RandomTrigger; a test's `often` constraint makes it fire at every check
+class OftenTrigger : public RandomTrigger
 {
 public:
-    HabitTrigger(PlayerbotAI* botAI, std::string const name, int32 probability)
-        : RandomTrigger(botAI, name, probability)
-    {
-    }
-
-    bool IsActive() override;
-
-private:
-    BotEvents::HabitTurn turn;
-};
-
-// `often`: a habit; a test's `often` constraint makes it fire at every check
-class OftenTrigger : public HabitTrigger
-{
-public:
-    OftenTrigger(PlayerbotAI* botAI) : HabitTrigger(botAI, "often", 5) {}
-
-    bool IsActive() override;
-};
-
-// Logic cost LI27j: the scan for loot around the bot has a time of its own: every WAKE_MS, the mean of the old chance
-// at a standing bot's looks. A look that comes anyway from RIDE_MS on takes the scan along
-class LootScanTrigger : public Trigger
-{
-public:
-    LootScanTrigger(PlayerbotAI* botAI) : Trigger(botAI, "loot scan") {}
-
-    bool IsActive() override;
-    bool IsCheckedSeldom() const override { return true; }
-
-private:
-    static constexpr uint32 RIDE_MS = 8000;
-    static constexpr uint32 WAKE_MS = 10000;
-
-    uint32 scannedMs = 0;  // 0: due at the next look
-};
-
-// A wanted thing came near enough and brought this check (WantedThings.h). The scans that wait for a chance or for the
-// next second at other checks look at once: the thing asks for one look only. O(1)
-class WantedInSightTrigger : public Trigger
-{
-public:
-    WantedInSightTrigger(PlayerbotAI* botAI) : Trigger(botAI, "wanted in sight") {}
+    OftenTrigger(PlayerbotAI* botAI) : RandomTrigger(botAI, "often", 5) {}
 
     bool IsActive() override;
 };

@@ -129,7 +129,7 @@ bool NewRpgBaseAction::CallQuestPerson()
     RpgMemos& memo = botAI->rpgMemos;
     if (bot->IsInCombat() || bot->IsInFlight() || !bot->IsAlive())
         return false;
-    if (memo.calledAt && botAI->Waits(memo.calledAt, CALL_WAIT_MS, BotEvents::Due::Act))
+    if (memo.calledAt && GetMSTimeDiffToNow(memo.calledAt) < CALL_WAIT_MS)
     {
         if (!memo.calledAtObject.IsEmpty() && PickOption(bot, memo.calledAtObject))
         {

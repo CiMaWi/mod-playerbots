@@ -18,7 +18,6 @@
 #include <vector>
 
 #include "Awareness.h"
-#include "BotStepRows.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
@@ -84,7 +83,6 @@
 #include "Timer.h"
 #include "TravelGraph.h"
 #include "TravelMgr.h"
-#include "WantedThings.h"
 #include "World.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
@@ -204,7 +202,7 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
     Planner::QuestFieldExec::OpenTakes(run.open, run.order,
                                        [&](uint32 questId) { return Takeable(bot, *record, questId); });
     NewRpgInternal::KeepKillValues(GET_PLAYERBOT_AI(bot), needs);  // questing-2 QS25b: the pick's values
-    std::vector<Planner::QuestOrderSeek> const sought = std::exchange(run.seeks, {});
+    run.seeks.clear();
     uint32 at = 0;
     for (Planner::QuestFields::Need const& need : needs)
     {
@@ -216,14 +214,6 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
         ++at;
     }
     AddHelps(bot, run);  // groups-guilds WS13b: after the takes, with their seeks
-    // Logic cost LI27g: a kind of target the last count did not seek may stand in view already
-    if (std::any_of(run.seeks.begin(), run.seeks.end(),
-                    [&sought](Planner::QuestOrderSeek const& seek)
-                    {
-                        return std::none_of(sought.begin(), sought.end(), [&seek](Planner::QuestOrderSeek const& old)
-                                            { return old.entry == seek.entry && old.object == seek.object; });
-                    }))
-        WantedThings::NoteBotChanged(GET_PLAYERBOT_AI(bot), WantedRules::Bit(WantedRules::Order));
     // questing WQ33: a need's refused stand points stay counted until it gains a credit
     Planner::QuestFieldExec::CarryRefusals(before, run.open);
     Planner::QuestFieldExec::NoteCounted(run, getMSTime());
@@ -544,16 +534,7 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
     }
 
     auto* data = std::get_if<NewRpgInfo::DoQuest>(&info.data);
-    if (!data)
-        return false;
-    // LI27k: on the order's own trip each piece of way has its look (NewRpgTravelAction::NameNextPiece), so what the
-    // order notes before it, but for a target found, it notes only sooner
-    bool const onWay = botAI->GetTravel().TripHolder() == RPG_DO_QUEST &&
-                       (botAI->TimeAhead(BotEvents::Due::Walk) || NewRpgTravelAction(botAI).InLastYards());
-    bool const did = DoOrder(*data);
-    auto const* const after = std::get_if<NewRpgInfo::DoQuest>(&info.data);
-    BotStepRows::tally.sooner = onWay && (!after || after->held.targetGuid.IsEmpty());
-    return did;
+    return data && DoOrder(*data);
 }
 
 namespace
@@ -1275,10 +1256,7 @@ void NewRpgInternal::MarkOrderNeeds(PlayerbotAI* botAI, Planner::QuestOrder cons
     // Once per take and count, so an order's walks still end; an aim that does not move keeps the arrival
     if (run.open.size() != counted)
         AimOrder(bot, *doing);
-    std::size_t const sought = run.seeks.size();
     AddHelps(bot, run);  // groups-guilds WS13b: the share's help needs, with their seeks (no aim: they are the field's)
-    if (run.seeks.size() > sought)
-        WantedThings::NoteBotChanged(botAI, WantedRules::Bit(WantedRules::Order));
 }
 
 bool NewRpgInternal::OrderWorking(PlayerbotAI* botAI, Planner::QuestOrder const& order)

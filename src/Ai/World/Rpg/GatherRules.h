@@ -613,18 +613,6 @@ struct Verdict
     double net{0.0};  // its worth less its minutes; REFUSED at a refused place
 };
 
-// Logic cost LI27k: the ms in which a detour that is too long can pay at the soonest: a yard the bot walks takes two
-// off it at most, the way there and the way back
-inline std::uint32_t DetourFitsMs(Verdict const& verdict, Seen const& seen, Gatherer const& bot)
-{
-    constexpr double HALF_MINUTE_MS = 30000.0;
-    constexpr double MOST_MS = 600000.0;
-    double const minuteCost = Materials::MinuteCost(seen.node.risk, bot.rates);
-    if (verdict.net >= 0.0 || minuteCost <= 0.0)
-        return 0;
-    return static_cast<std::uint32_t>(std::min(-verdict.net / minuteCost * HALF_MINUTE_MS, MOST_MS));
-}
-
 // A target too far above or below to reach (planner-4 PW17): the game's reach is three-dimensional, so height refuses a
 // target only where the bot stands within reach of it on the ground (flatYards) and it is still beyond that reach above
 // or below (another floor). A far target is judged like any other: the bot walks up to it and looks again there. A

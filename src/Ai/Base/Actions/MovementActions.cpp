@@ -1086,14 +1086,8 @@ bool MovementAction::IsMovingAllowed(WorldObject* target)
 bool MovementAction::IsDuplicateMove(float x, float y, float z)
 {
     LastMovement const& lastMove = *context->GetValue<LastMovement&>("last movement");
-    if (!BotMotionRules::RepeatsWithin(lastMove.msTime, sPlayerbotAIConfig.MaxWaitForMove, getMSTime()) ||
-        lastMove.lastMoveShort.GetExactDist(x, y, z) > 0.01f)
-        return false;
-
-    // LI27h: a walk that a cast or an item use cut short goes on once its order counts as new, and no event tells that
-    if (!bot->isMoving())
-        botAI->Waits(lastMove.msTime, sPlayerbotAIConfig.MaxWaitForMove + 1, BotEvents::Due::Move);
-    return true;
+    return BotMotionRules::RepeatsWithin(lastMove.msTime, sPlayerbotAIConfig.MaxWaitForMove, getMSTime()) &&
+           lastMove.lastMoveShort.GetExactDist(x, y, z) <= 0.01f;
 }
 
 bool MovementAction::IsWaitingForLastMove(MovementPriority priority)
@@ -2623,14 +2617,6 @@ bool MoveToLootAction::Execute(Event /*event*/)
             return MoveToLootRules::Refused(steered);
         return FoundNoWay() ? MoveToLootRules::Order::NoWay : MoveToLootRules::Order::Held;
     };
-
-    // The trip goes on by itself once the bot has no loot target
-    struct RenewScope
-    {
-        bool& renews;
-        RenewScope(bool& r, bool on) : renews(r) { renews = on; }
-        ~RenewScope() { renews = false; }
-    } const renewScope(renewsWalk, MoveToLootRules::TakesTripWalk(botAI->GetTravel().Trip(), walkLoot == loot.guid));
 
     // One failed path search ends the walk round the target: an unreachable one costs a search, not nine (PN41)
     refusal = Refusal::None;

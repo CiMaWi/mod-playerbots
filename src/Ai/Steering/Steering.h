@@ -51,7 +51,7 @@ struct LandingCircle;
 // the layer's third state: a raw order that moves the bot outside a fight arms it (and makes the store); while armed
 // and no source has entries, it reads the near picture every WATCH_MS and keeps which creatures have the bot's
 // attention. It issues no order and refuses none. AZ20b: a bot that only stands is watched too, every STAND_WATCH_MS
-// (WatchStand); LI27e: in a dungeon too, where it only wakes the bot. The store itself is in SteeringStore.h.
+// (WatchStand). The store itself is in SteeringStore.h.
 namespace Steering
 {
 struct FlightWay;

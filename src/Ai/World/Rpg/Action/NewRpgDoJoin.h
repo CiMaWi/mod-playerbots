@@ -68,9 +68,6 @@ public:
     static constexpr float GIVER_PLACE_REACH_YARDS = 5.0f;
 
 private:
-    // The bot only waits, which is no find of a look (ClockFinds.h): for an event (the purpose's publish, the walk's
-    // end), and for untilSeconds (game time) where that is given
-    bool StandBy(uint32 untilSeconds = 0);
     // WS20b2: the asker's walk to the offer's place; on arrival its want goes to the world thread
     // (AssemblyMgr::PushWant) and the wait for its purpose begins (DoJoin::asking)
     bool WalkToAsk(NewRpgInfo::DoJoin& data);

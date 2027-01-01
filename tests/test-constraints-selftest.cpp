@@ -414,22 +414,6 @@ bool RowWorks(Row const& row)
     if (name == "often")
         return untouched && OftenFires(OFTEN) && OftenFires(HOLD | OFTEN) && !OftenFires(0) &&
                !OftenFires(STATES & ~OFTEN) && !OftenFires(HOLD) && (OFTEN & HOLD) == 0 && !EndsStatus(0, OFTEN);
-    // Only noclock stops the clock's looks; nothing on the bot changes, the hold never sets it, it ends no status
-    if (name == "noclock")
-        return untouched && ClockStopped(NOCLOCK) && ClockStopped(HOLD | NOCLOCK) && !ClockStopped(0) &&
-               !ClockStopped(STATES & ~NOCLOCK) && !ClockStopped(HOLD) && (NOCLOCK & HOLD) == 0 &&
-               !EndsStatus(0, NOCLOCK);
-    // Only oldclock keeps the old clock; nothing on the bot changes, the hold never sets it, it ends no status
-    if (name == "oldclock")
-        return untouched && ClockOld(OLDCLOCK) && ClockOld(HOLD | OLDCLOCK) && !ClockOld(0) &&
-               !ClockOld(STATES & ~OLDCLOCK) && !ClockOld(HOLD) && !ClockStopped(OLDCLOCK) && (OLDCLOCK & HOLD) == 0 &&
-               !EndsStatus(0, OLDCLOCK);
-    // Only nosight stops the wakes of wanted things; nothing on the bot changes, the hold never sets it, it ends no
-    // status
-    if (name == "nosight")
-        return untouched && SightStopped(NOSIGHT) && SightStopped(HOLD | NOSIGHT) && !SightStopped(0) &&
-               !SightStopped(STATES & ~NOSIGHT) && !SightStopped(HOLD) && (NOSIGHT & HOLD) == 0 &&
-               !EndsStatus(0, NOSIGHT);
     // Only noprofession drops the profession and tool offers; nothing on the bot changes, the hold never sets it, it
     // ends no status
     if (name == "noprofession")
@@ -751,10 +735,7 @@ void TestTable()
               "planner, status, errand, hearth, noquest, nofight, nodamage, flyfail, flyabort, nodestroy, notaxi, "
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
-              "freewalk, often, noclock, oldclock, nosight, noprofession, ghoststall, slowplan, noauction, joins, "
-              "nomeet, "
-              "leavehold, "
-              "nogrind, "
+              "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
               "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly, nofar, straight, "

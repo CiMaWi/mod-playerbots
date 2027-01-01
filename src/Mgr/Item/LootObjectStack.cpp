@@ -119,13 +119,6 @@ bool LootTarget::operator<(LootTarget const& other) const { return guid < other.
 
 bool LootTarget::IsReady() const { return Acore::Time::SteadyNow() >= _retryUntil; }
 
-uint32 LootTarget::RetryLeftMs() const
-{
-    return IsReady()
-               ? 0
-               : static_cast<uint32>(std::chrono::ceil<Milliseconds>(_retryUntil - Acore::Time::SteadyNow()).count());
-}
-
 void LootTarget::Defer()
 {
     _retryCount = std::min<uint8>(_retryCount + 1, MAX_LOOT_RETRY_ATTEMPTS);
@@ -554,11 +547,6 @@ bool LootObjectStack::Add(ObjectGuid guid, float reach)
     if (availableLoot.size() >= MAX_LOOT_OBJECT_COUNT)
         return false;
 
-    // Logic cost LI27g: the pass that added it may have read "nearest loot" (kept 500 ms) before; the check's next pass
-    // finds the new target, not only the next look
-    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
-        botAI->GetAiObjectContext()->GetValue<LootObject>("nearest loot")->Reset();
-
     LootTarget target(guid);
     target.reach = reach;
     return availableLoot.insert(target).second;
@@ -945,9 +933,6 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
 
         if (!i->IsReady() || (guards && guid.IsGameObject()))
         {
-            // Logic cost LI27k: no event tells that a put off loot can be tried again
-            if (uint32 const left = i->RetryLeftMs(); left && botAI)
-                botAI->LookAt(BotEvents::Due::Loot, left);
             ++i;
             continue;
         }

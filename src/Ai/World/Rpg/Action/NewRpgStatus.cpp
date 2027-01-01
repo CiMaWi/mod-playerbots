@@ -140,8 +140,6 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
     if (NewRpgDoJoinAction::HoldInside(botAI) != GroupPurposeRules::InsideMove::Outside)
         return false;
     NewRpgStatus status = info.GetStatus();
-    // LI27h: whether the status's time is over; one that runs names its end
-    auto const over = [&](uint32 duration) { return !botAI->Waits(info.startT, duration + 1, BotEvents::Due::Status); };
     // Resurrection sickness (upkeep §3.5): a sick bot rests until the sickness ends. Any other status ends, an errand
     // and a trip as given up (errand_sick, abort:sick); a flight in the air lands first. The status pick, the errand
     // start and the travel orders keep it resting. A goal that started after the last rise goes on (NR3: once recover
@@ -258,13 +256,13 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
         case RPG_WANDER_RANDOM:
         {
             // WANDER_RANDOM -> IDLE: a planned grind spot by its order, a fallback by its length (StatusOver)
-            if (Planner::StatusOver(botAI, status, over(statusWanderRandomDuration)))
+            if (Planner::StatusOver(botAI, status, info.HasStatusPersisted(statusWanderRandomDuration)))
                 return true;
             break;
         }
         case RPG_WANDER_NPC:
         {
-            if (Planner::StatusOver(botAI, status, over(statusWanderNpcDuration)))
+            if (Planner::StatusOver(botAI, status, info.HasStatusPersisted(statusWanderNpcDuration)))
                 return true;
             break;
         }
@@ -286,7 +284,8 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
         case RPG_REST:
         {
             // REST -> IDLE: after its length; a sick bot's wait lasts until the sickness ends
-            if (Planner::StatusOver(botAI, status, Upkeep::RestEnds(over(statusRestDuration), sick), sick))
+            if (Planner::StatusOver(botAI, status, Upkeep::RestEnds(info.HasStatusPersisted(statusRestDuration), sick),
+                                    sick))
                 return true;
             break;
         }
@@ -300,7 +299,7 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
         case RPG_DO_GATHER:
         {
             // DO_GATHER -> IDLE: a planned gather by its order's minutes, else by the timer
-            if (Planner::StatusOver(botAI, status, over(statusDoGatherDuration)))
+            if (Planner::StatusOver(botAI, status, info.HasStatusPersisted(statusDoGatherDuration)))
                 return true;
             break;
         }
@@ -326,16 +325,12 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
             auto const* errands = std::get_if<NewRpgInfo::Errands>(&info.data);
             BotTravel const& travel = botAI->GetTravel();
             HeldTrip const* trip = travel.TripHolder() == StatusEnd::STATUS_ERRANDS ? travel.Trip() : nullptr;
-            uint32 const spentMs = StatusEnd::NoTripMs(GetMSTimeDiffToNow(info.startT), errands ? errands->tripMs : 0,
-                                                       trip ? GetMSTimeDiffToNow(trip->tripStartMs) : 0);
-            if (spentMs > WorldTravel::ERRAND_DEADLINE_MS)
+            if (StatusEnd::NoTripMs(GetMSTimeDiffToNow(info.startT), errands ? errands->tripMs : 0,
+                                    trip ? GetMSTimeDiffToNow(trip->tripStartMs) : 0) > WorldTravel::ERRAND_DEADLINE_MS)
             {
                 RpgStatus::End(botAI, StatusEnd::Outcome::TimedOut);
                 return true;
             }
-            // While a trip of the status runs the clock stands, and its rest would be named anew at each look
-            if (!trip)
-                botAI->LookAt(BotEvents::Due::Status, WorldTravel::ERRAND_DEADLINE_MS - spentMs + 1);
             break;
         }
         default:
@@ -467,7 +462,7 @@ bool NewRpgWanderNpcAction::Execute(Event /*event*/)
             return true;
         }
 
-        if (data.lastReach && botAI->Waits(data.lastReach, npcStayTime, BotEvents::Due::Act))
+        if (data.lastReach && GetMSTimeDiffToNow(data.lastReach) < npcStayTime)
             return false;
 
         // has reached the npc for more than `npcStayTime`, select the next target

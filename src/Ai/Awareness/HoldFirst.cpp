@@ -230,9 +230,6 @@ void StepPromise(PlayerbotAI* botAI)
     {
         store->promise = HoldFirstRules::Stepped(promise, state, bot->IsInCombat());
         CallPetsOff(botAI, promise.held);
-        // LI27h: nothing tells the bot of a change in what the promise needs
-        constexpr std::uint32_t PROMISE_LOOK_MS = 1500;
-        botAI->LookAt(BotEvents::Due::Promise, PROMISE_LOOK_MS);
         return;
     }
 

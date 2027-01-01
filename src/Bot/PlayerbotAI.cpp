@@ -56,7 +56,6 @@
 #include "CheckMountStateAction.h"
 #include "ChunkPass.h"
 #include "ClassQuestCompletion.h"
-#include "ClockFinds.h"
 #include "CombatNames.h"
 #include "CombatRecord.h"
 #include "CombatStepRows.h"
@@ -74,7 +73,6 @@
 #include "EquipPushRecord.h"
 #include "EventLog.h"
 #include "EventProcessor.h"
-#include "EventWanted.h"
 #include "ExternalEventHelper.h"
 #include "FightEnthusiasm.h"
 #include "FleeRules.h"
@@ -178,7 +176,6 @@
 #include "UseBuffsStrategy.h"
 #include "Vehicle.h"
 #include "WalkState.h"
-#include "WantedThings.h"
 #include "WorkTally.h"
 #include "WorldLog.h"
 #include "WorldLogBotState.h"
@@ -386,23 +383,19 @@ void PacketHandlingHelper::Handle(ExternalEventHelper& helper)
     }
 }
 
-bool PacketHandlingHelper::AddPacket(WorldPacket const& packet)
+void PacketHandlingHelper::AddPacket(WorldPacket const& packet)
 {
     if (packet.empty())
-        return false;
+        return;
     // assert(handlers);
     // assert(packet);
     // assert(packet.GetOpcode());
     // The opcode test first and without the lock: most packets have no handler
-    auto const handler = handlers.find(packet.GetOpcode());
-    if (handler == handlers.end())
-        return false;
+    if (handlers.find(packet.GetOpcode()) == handlers.end())
+        return;
 
-    {
-        std::lock_guard<std::mutex> const guard(queueLock);
-        queue.push(WorldPacket(packet));
-    }
-    return !ClockFinds::LeftOutReason(handler->second);
+    std::lock_guard<std::mutex> const guard(queueLock);
+    queue.push(WorldPacket(packet));
 }
 
 PlayerbotAI::PlayerbotAI()
@@ -417,7 +410,6 @@ PlayerbotAI::PlayerbotAI()
       powerGate(rpgState->powerGate),
       rpgMemos(rpgState->rpgMemos),
       objectiveMemory(rpgState->objectiveMemory),
-      wanted(std::make_unique<WantedThings::Store>()),
       bot(nullptr),
       master(nullptr),
       accountId(0),
@@ -449,7 +441,6 @@ PlayerbotAI::PlayerbotAI(Player* bot)
       powerGate(rpgState->powerGate),
       rpgMemos(rpgState->rpgMemos),
       objectiveMemory(rpgState->objectiveMemory),
-      wanted(std::make_unique<WantedThings::Store>()),
       forceRebuff(bot),
       bot(bot),
       master(nullptr),
@@ -464,8 +455,6 @@ PlayerbotAI::PlayerbotAI(Player* bot)
 {
     if (!bot->isTaxiCheater() && HasCheat((BotCheatMask::taxi)))
         bot->SetTaxiCheater(true);
-
-    AddWork(BotWork::Sight);  // what came into view before the bot had its AI
 
     accountId = bot->GetSession()->GetAccountId();
     aiObjectContext = AiFactory::createAiObjectContext(bot, this);
@@ -513,8 +502,6 @@ PlayerbotAI::PlayerbotAI(Player* bot)
     botOutgoingPacketHandlers.AddHandler(SMSG_TRADE_STATUS_EXTENDED, "trade status extended");
     botOutgoingPacketHandlers.AddHandler(SMSG_LOOT_RESPONSE, "loot response");
     botOutgoingPacketHandlers.AddHandler(SMSG_ITEM_PUSH_RESULT, "item push result");
-    // LI27c: an open roll is voted by this wake, not by chance at a look (the trigger "very often")
-    botOutgoingPacketHandlers.AddHandler(SMSG_LOOT_START_ROLL, "loot roll");
     botOutgoingPacketHandlers.AddHandler(SMSG_LOOT_ROLL_WON, "loot roll won");
     botOutgoingPacketHandlers.AddHandler(SMSG_PARTY_COMMAND_RESULT, "party command");
     botOutgoingPacketHandlers.AddHandler(SMSG_LEVELUP_INFO, "levelup");
@@ -621,15 +608,6 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (motion)
         BotMotion::Update(*motion, *bot);
 
-    // LT1b: the way the bot came, a flight's fallback point and a lead's way back (not while it flees). On its own
-    // clock (LI27h), first in the first update: however seldom the bot looks, its trail has the same steps
-    trailWaitMs = trailWaitMs < Awareness::TRAIL_LOOK_MS ? trailWaitMs + elapsed : trailWaitMs;
-    if (trailWaitMs >= Awareness::TRAIL_LOOK_MS)
-    {
-        trailWaitMs = 0;
-        Awareness::KeepTrail(this);
-    }
-
     // A slow update names its longest timed part (StallLog.h): the parts before the engine have rows of their own
     StallScope const updateScope("PlayerbotAI::UpdateAI", nullptr, bot);
 
@@ -671,10 +649,6 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             Steering::Update(this, bot);
         }
 
-        // Logic cost LI27g: what the bot may want in its view against its place; one near enough wakes it below
-        if (frame.early & BotWork::Sight)
-            WantedThings::Update(this);
-
         // A bank, mail or craft visit ends at its deadline, at death or on another map even while the engine that steps
         // it does not run (in combat, dead); its bit goes when no visit runs
         if (GetWork() & BotWork::Visit)
@@ -695,11 +669,6 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // The scheduler's record of this check: what brought it (the idle line, the counts by cause)
     lastCause = std::exchange(sleepCause, BotEvents::Cause::Fallback);
     lastWokenBy = std::exchange(wokenBy, 0);
-    lastOrderDue = std::exchange(orderDue, false);
-    lastPaced = std::exchange(sleepPaced, false);
-    lastFollows = std::exchange(sleepFollows, false);
-    lastNet = std::exchange(sleepNet, false);
-    lastHabit = std::exchange(habitWait, {}).Brought(getMSTime());
     if (PerfMonitor::IsEnabled())
         PerfMonitor::CountCall(
             sPerfMonitor.acquire(PERF_MON_TOTAL, std::string("Scheduler check: ") + BotEvents::CauseName(lastCause)));
@@ -1113,37 +1082,12 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
     uint64 const stepEngineNs = BotStepRows::tally.engineNs;
     bool const stepCombat = bot->IsInCombat();
     bool const stepAlive = bot->IsAlive();
-    acted = false;
-    NewRpgStatus const statusBefore = rpgInfo.GetStatus();
-    uint32 const statusSince = rpgInfo.startT;
-    // An event noted in this update, after the scheduler took the others, would have brought the next one's look
-    ClockFinds::Look const look{lastCause,
-                                lastWokenBy | events.load(std::memory_order_relaxed),
-                                lastOrderDue,
-                                lastPaced,
-                                lastFollows,
-                                lastNet,
-                                lastHabit,
-                                TestConstraints::ClockOld(testConstraints)       ? "old"
-                                : TestConstraints::SightStopped(testConstraints) ? "blind"
-                                                                                 : nullptr};
-    // A bot whose short looks stay has no finds
-    bool const finding = ClockFinds::Counts(look) && !KeepsClock();
-    uint32 const sinceLookMs = lastEngineMs ? nowMs - lastEngineMs : 0;
-    bool const walking = bot->isMoving();
-    uint32 const timesCome = knownTimes.Come(nowMs);
-    if (stepRows || finding)
-        stepBefore = SnapStep(bot, rpgInfo);
     if (stepRows)
+    {
+        stepBefore = SnapStep(bot, rpgInfo);
+        BotStepRows::tally.part = BotStepRows::PartOther;
         BotStepRows::tally.action.clear();
-    BotStepRows::tally.part = BotStepRows::PartOther;
-    BotStepRows::tally.finding = finding;
-    BotStepRows::tally.findAction.clear();
-    BotStepRows::tally.findOfHabit = false;
-    BotStepRows::tally.packet.clear();
-    BotStepRows::tally.command = false;
-    BotStepRows::tally.reply = false;
-    BotStepRows::tally.planned = false;
+    }
 
     // What the bot had in view at its last check is still its event (Reaction.h, Away)
     constexpr uint32 LONG_WAIT_MS = 1000;
@@ -1163,12 +1107,8 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         UpdateAIInternal(elapsed, minimal);
 
     RunWorkChain(minimal);
-    if (currentState == BOT_STATE_NON_COMBAT && !bot->IsInCombat())
-        WantedThings::Looked(this);
     Steering::EndTurn(this, askedGiveUp);
     botSkill->Reactions().Looked();
-    if (rpgInfo.GetStatus() != statusBefore || rpgInfo.startT != statusSince)
-        acted = true;
 
     if (stepRows && PerfMonitor::IsEnabled())
     {
@@ -1177,25 +1117,6 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
                                      !(SnapStep(bot, rpgInfo) == stepBefore));
         uint32 const status = BotStepRows::StatusIndex(stepBefore.status, stepCombat, stepAlive);
         if (PerformanceData* row = StepRow(BotStepRows::StepIndex(lastCause, status, outcome)))
-            row->RecordNs(BotStepRows::tally.engineNs - stepEngineNs);
-        // What the look's own times were (KnownTimes.h)
-        if (lastCause == BotEvents::Cause::Timer)
-            for (std::size_t due = 0; timesCome >> due; ++due)
-                if (timesCome >> due & 1u)
-                    PerfMonitor::CountCall(sPerfMonitor.acquire(
-                        PERF_MON_TOTAL, std::string(stepCombat ? "Scheduler due: combat " : "Scheduler due: ") +
-                                            std::string(BotEvents::DUE_WORDS[due])));
-        // LI27k: the looks of each test arm by what brought them: what the clock costs beside the 30 s look; out with
-        // `oldclock`
-        bool const regular = lastCause == BotEvents::Cause::Fallback && !look.paced && !look.net;
-        std::string const armRow = std::string("Scheduler arm: ") + (look.arm ? look.arm : "net") + ", " +
-                                   (stepCombat                  ? "combat"
-                                    : ClockFinds::ByHabit(look) ? "scan"
-                                    : look.paced                ? "pace"
-                                    : look.net                  ? "net"
-                                    : regular && look.follows   ? "follows"
-                                                                : BotEvents::CauseName(lastCause));
-        if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, armRow))
             row->RecordNs(BotStepRows::tally.engineNs - stepEngineNs);
         // A standing poll (a short check of a bot at its order): the order's part the check ended in
         if (lastCause == BotEvents::Cause::Step && (status == RPG_DO_QUEST || status == RPG_ERRANDS))
@@ -1210,31 +1131,6 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         if (lastCause == BotEvents::Cause::Event && outcome == BotStepRows::Outcome::None)
             for (std::uint32_t const bit : BotStepRows::EmptyEventKinds(lastWokenBy))
                 PerfMonitor::CountCall(EmptyEventRow(bit, status));
-    }
-
-    // LI27a: a find of the clock or of a habit's look. LI27k: with its place in the world log, on every server
-    if (finding)
-    {
-        BotStepRows::tally.finding = false;
-        uint32 const status = BotStepRows::StatusIndex(stepBefore.status, stepCombat, stepAlive);
-        ClockFinds::Done done{BotStepRows::tally.command, BotStepRows::tally.reply, BotStepRows::tally.planned,
-                              BotStepRows::tally.packet, BotStepRows::tally.findAction};
-        done.habits = BotStepRows::tally.findOfHabit;
-        std::string const found = ClockFinds::Found(look, done);
-        if (!found.empty() && ClockFinds::IsLogged(look) && EventLog::Wanted(EventLog::EventType::ClockFind))
-            EventLog::Emit(bot, EventLog::EventType::ClockFind, (ClockFinds::CauseWord(look) + ": " + found).c_str(),
-                           status, sinceLookMs);
-        if (!found.empty() && PerfMonitor::IsEnabled())
-        {
-            done.how = BotStepRows::OutcomeWord(BotStepRows::StepOutcome(BotStepRows::tally.moves != stepMoves,
-                                                                         BotStepRows::tally.casts != stepCasts,
-                                                                         !(SnapStep(bot, rpgInfo) == stepBefore)));
-            done.how += walking ? ", walking" : ", standing";
-            if (BotStepRows::tally.part != BotStepRows::PartOther)
-                done.how = std::string(BotStepRows::PartWord(BotStepRows::tally.part)) + " " + done.how;
-            PerfMonitor::CountCall(sPerfMonitor.acquire(
-                PERF_MON_TOTAL, ClockFinds::FindName(look, BotStepRows::StatusWord(status), done)));
-        }
     }
 
     // A cast begun in this check: its window prices a reaction to what begins meanwhile (ReactionBusyState)
@@ -1408,12 +1304,10 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     // after it; the replies not due yet go back in front of any queued meanwhile
     std::vector<WorldPacket> heard;
     std::list<ChatQueuedReply> replies;
-    bool commands = false;
     {
         std::lock_guard<std::mutex> const guard(chatLock);
         heard.swap(chatInbox);
         replies.splice(replies.end(), chatReplies);
-        commands = !chatCommands.empty();
     }
 
     for (WorldPacket const& packet : heard)
@@ -1434,7 +1328,6 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
             }
 
             ChatReplyAction::ChatReplyDo(bot, it->m_type, it->m_guid1, it->m_msg, it->m_chanName, it->m_name);
-            BotStepRows::tally.reply = true;
             it = replies.erase(it);
         }
 
@@ -1445,7 +1338,7 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
         }
     }
 
-    if (commands)
+    if (!chatCommands.empty())
     {
         PerfMonitorScope const commandsScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAI commands"));
         HandleCommands();
@@ -1502,6 +1395,8 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
         Awareness::OnFightTick(this);
     // awareness-5 AX7d1: the promise to hold a neighbour first, before the engine reads it
     Awareness::StepPromise(this);
+    // LT1b: the way the bot came, a flight's fallback point and a lead's way back (not while it flees)
+    Awareness::KeepTrail(this);
 
     DoNextAction(minimal);
 }
@@ -1510,77 +1405,39 @@ void PlayerbotAI::HandleCommands()
 {
     ExternalEventHelper helper(aiObjectContext);
 
-    // One by one, each taken out under chatLock and handled after it, those queued meanwhile too; the ones not due yet
-    // go back in front
-    std::list<ChatCommandHolder> later;
-    std::list<ChatCommandHolder> taken;
-    while (true)
+    for (auto it = chatCommands.begin(); it != chatCommands.end();)
     {
-        taken.clear();
-        {
-            std::lock_guard<std::mutex> const guard(chatLock);
-            if (chatCommands.empty())
-            {
-                chatCommands.splice(chatCommands.begin(), later);
-                return;
-            }
-            taken.splice(taken.begin(), chatCommands, chatCommands.begin());
-        }
-
-        auto const it = taken.begin();
-        time_t const checkTime = it->GetTime();
+        time_t& checkTime = it->GetTime();
         if (checkTime && GetEpochTime().count() < checkTime)
         {
-            later.splice(later.end(), taken);
+            ++it;
             continue;
         }
 
         // The sender may have logged out or lost permission while the command waited; drop it silently.
         Player* owner = ObjectAccessor::FindPlayer(it->GetOwnerGuid());
         if (!owner || !GetSecurity()->CheckLevelFor(it->GetRequiredLevel(), true, owner))
+        {
+            it = chatCommands.erase(it);
             continue;
+        }
 
         std::string const& command = it->GetCommand();
         if (command.empty())
+        {
+            it = chatCommands.erase(it);
             continue;
+        }
 
-        bool const parsed = helper.ParseChatCommand(command, owner);
-        if (parsed)
-            BotStepRows::tally.command = true;
-        if (!parsed && it->GetType() == CHAT_MSG_WHISPER)
+        if (!helper.ParseChatCommand(command, owner) && it->GetType() == CHAT_MSG_WHISPER)
         {
             // ostringstream out; out << "Unknown command " << command;
             // TellPlayer(out);
             // helper.ParseChatCommand("help");
         }
+
+        it = chatCommands.erase(it);
     }
-}
-
-void PlayerbotAI::QueueCommand(ChatCommandHolder const& command)
-{
-    {
-        std::lock_guard<std::mutex> const guard(chatLock);
-        chatCommands.push_back(command);
-    }
-    Notify(BotEvents::Packet);
-}
-
-uint32 PlayerbotAI::ChatDueMs()
-{
-    std::lock_guard<std::mutex> const guard(chatLock);
-    if (chatReplies.empty() && chatCommands.empty())
-        return std::numeric_limits<uint32>::max();
-
-    // Their times are whole seconds of the system clock (GetEpochTime)
-    time_t due = std::numeric_limits<time_t>::max();
-    for (ChatQueuedReply const& reply : chatReplies)
-        due = std::min(due, reply.m_time);
-    for (ChatCommandHolder& command : chatCommands)
-        due = std::min(due, command.GetTime());
-    int64 const nowMs =
-        std::chrono::duration_cast<std::chrono::milliseconds>(Acore::Time::SystemNow().time_since_epoch()).count();
-    int64 const leftMs = static_cast<int64>(due) * IN_MILLISECONDS - nowMs;
-    return static_cast<uint32>(std::clamp<int64>(leftMs, 0, std::numeric_limits<uint32>::max()));
 }
 
 // Filled before any map thread runs, so that two of them never fill it at once
@@ -1595,7 +1452,8 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fr
     if (BotKind::LeaderAsksLeave(bot, &fromPlayer, type, text))
     {
         currentChat = std::pair<ChatMsg, time_t>(CHAT_MSG_WHISPER, 0);
-        QueueCommand(ChatCommandHolder("guild leave", fromPlayer.GetGUID(), PLAYERBOT_SECURITY_DENY_ALL, type));
+        chatCommands.push_back(
+            ChatCommandHolder("guild leave", fromPlayer.GetGUID(), PLAYERBOT_SECURITY_DENY_ALL, type));
         return;
     }
 
@@ -1708,7 +1566,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fr
             }
         }
 
-        QueueCommand(
+        chatCommands.push_back(
             ChatCommandHolder(remaining, fromPlayer.GetGUID(), requiredLevel, type, GetEpochTime().count() + index));
     }
     else if (filtered == "reset")
@@ -1759,7 +1617,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fr
 
     else
     {
-        QueueCommand(ChatCommandHolder(filtered, fromPlayer.GetGUID(), requiredLevel, type));
+        chatCommands.push_back(ChatCommandHolder(filtered, fromPlayer.GetGUID(), requiredLevel, type));
     }
 }
 
@@ -1956,7 +1814,8 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
     if (BotKind::LeaderAsksLeave(bot, fromPlayer, type, text))
     {
         currentChat = std::pair<ChatMsg, time_t>(CHAT_MSG_WHISPER, 0);
-        QueueCommand(ChatCommandHolder("guild leave", fromPlayer->GetGUID(), PLAYERBOT_SECURITY_DENY_ALL, type));
+        chatCommands.push_back(
+            ChatCommandHolder("guild leave", fromPlayer->GetGUID(), PLAYERBOT_SECURITY_DENY_ALL, type));
         return;
     }
 
@@ -2057,7 +1916,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
             }
         }
 
-        QueueCommand(
+        chatCommands.push_back(
             ChatCommandHolder(remaining, fromPlayer->GetGUID(), requiredLevel, type, GetEpochTime().count() + index));
     }
     else if (filtered == "reset")
@@ -2123,7 +1982,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
     }
     else
     {
-        QueueCommand(ChatCommandHolder(filtered, fromPlayer->GetGUID(), requiredLevel, type));
+        chatCommands.push_back(ChatCommandHolder(filtered, fromPlayer->GetGUID(), requiredLevel, type));
     }
 }
 
@@ -2145,6 +2004,10 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
         packet.read<uint8>(5) == SPELL_FAILED_UNIT_NOT_INFRONT)
         CountTactic(TacticCounter::FaceFails);
     ItemUse::NoteHandlerAnswer(botItems.get(), packet);  // WI26: the item handler's answer to a use in flight
+
+    // The work chain (questing WQ55): the loot window the bot asked for is open, its next check takes the loot
+    if (packet.GetOpcode() == SMSG_LOOT_RESPONSE)
+        Notify(BotEvents::Packet);
 
     switch (packet.GetOpcode())
     {
@@ -2189,31 +2052,17 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
 
             return;
         }
-        case SMSG_TEXT_EMOTE:  // one that names the bot brings its look, the others' come in masses (LI27c)
-        {
-            botOutgoingPacketHandlers.AddPacket(packet);
-            // The source (uint64), the emote, its variant and the name's length (uint32 each), the name
-            constexpr size_t NAME_AT = 20;
-            std::string const& name = bot->GetName();
-            if (packet.size() > NAME_AT + name.size() &&
-                name == reinterpret_cast<char const*>(packet.contents() + NAME_AT))
-                Notify(BotEvents::Packet);
-            return;
-        }
         case SMSG_MESSAGECHAT:  // do not react to self or if not ready to reply
         {
-            if (!sPlayerbotAIConfig.RandomBotTalk || !Hears(packet))
+            if (!sPlayerbotAIConfig.RandomBotTalk)
                 return;
 
-            // The sender's thread: only queued, the bot's own update decides (HandleChatPacket), and at once (LI27c); a
-            // bot that has not updated meanwhile keeps the first CHAT_INBOX_LIMIT
-            {
-                std::lock_guard<std::mutex> const guard(chatLock);
-                if (chatInbox.size() >= CHAT_INBOX_LIMIT)
-                    return;
+            // The sender's thread: only queued, the bot's own update decides (HandleChatPacket); a bot that has not
+            // updated meanwhile keeps the first CHAT_INBOX_LIMIT
+            std::lock_guard<std::mutex> const guard(chatLock);
+            if (chatInbox.size() < CHAT_INBOX_LIMIT)
                 chatInbox.push_back(packet);
-            }
-            Notify(BotEvents::Packet);
+
             return;
         }
         case SMSG_FORCE_MOVE_ROOT:    // CMSG_FORCE_MOVE_ROOT_ACK
@@ -2311,9 +2160,7 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
             NoteItemPush(this, packet);  // PW18: a wearable push noted for the upgrade check; the trigger reads it too
             [[fallthrough]];
         default:
-            // What someone wants of the bot, and what it waits for (the loot window, questing WQ55), wakes it (LI27c)
-            if (botOutgoingPacketHandlers.AddPacket(packet))
-                Notify(BotEvents::Packet);
+            botOutgoingPacketHandlers.AddPacket(packet);
     }
 }
 
@@ -2348,32 +2195,6 @@ int32 PlayerbotAI::CalculateGlobalCooldown(uint32 spellid)
         return sPlayerbotAIConfig.GlobalCoolDown;
 
     return sPlayerbotAIConfig.ReactDelay;
-}
-
-bool PlayerbotAI::Hears(WorldPacket const& packet) const
-{
-    // The type (uint8), the language (uint32), the sender (uint64), 4 unused bytes, a channel line's channel
-    constexpr size_t HEAD = 17;
-    constexpr std::string_view WORLD_CHANNEL{"World", 6};  // with its closing zero
-    if (packet.size() <= HEAD || packet.read<uint32>(1) == static_cast<uint32>(LANG_ADDON) ||
-        ObjectGuid(packet.read<uint64>(5)) == bot->GetGUID())
-        return false;
-
-    switch (packet.read<uint8>(0))
-    {
-        case CHAT_MSG_CHANNEL:
-            return packet.size() < HEAD + WORLD_CHANNEL.size() ||
-                   std::string_view(reinterpret_cast<char const*>(packet.contents() + HEAD), WORLD_CHANNEL.size()) !=
-                       WORLD_CHANNEL;
-        case CHAT_MSG_SAY:
-        case CHAT_MSG_PARTY:
-        case CHAT_MSG_YELL:
-        case CHAT_MSG_WHISPER:
-        case CHAT_MSG_GUILD:
-            return true;
-        default:
-            return false;
-    }
 }
 
 // The bot's own update: the chat it heard (queued by HandleBotOutgoingPacket), with its pause and reply rolls
@@ -2494,14 +2315,12 @@ void PlayerbotAI::HandleChatPacket(WorldPacket const& packet)
 
 void PlayerbotAI::HandleMasterIncomingPacket(WorldPacket const& packet)
 {
-    if (masterIncomingPacketHandlers.AddPacket(packet))
-        Notify(BotEvents::Packet);
+    masterIncomingPacketHandlers.AddPacket(packet);
 }
 
 void PlayerbotAI::HandleMasterOutgoingPacket(WorldPacket const& packet)
 {
-    if (masterOutgoingPacketHandlers.AddPacket(packet))
-        Notify(BotEvents::Packet);
+    masterOutgoingPacketHandlers.AddPacket(packet);
 }
 
 void PlayerbotAI::ChangeEngine(BotState type)
@@ -6852,9 +6671,7 @@ void PlayerbotAI::RecordQuestAbandoned(uint32 questId, QuestAbandonReason reason
 uint32 PlayerbotAI::GetReactDelay()
 {
     // Out of combat travel sets its own pace (BotTravel::PaceMs: a transport leg's scan, the loot's pace)
-    std::optional<uint32> const paceMs = bot->IsInCombat() ? std::nullopt : botTravel->PaceMs();
-    reactPaced = paceMs.has_value();
-    if (paceMs)
+    if (std::optional<uint32> const paceMs = bot->IsInCombat() ? std::nullopt : botTravel->PaceMs())
         return *paceMs;
     // A standing bot with work looks again soon (questing WQ55): the regular check's seconds are for a bot on its
     // way, which the end of its move wakes, and for one without work. Work is a quest, an errand trip, a plan
@@ -6926,8 +6743,8 @@ uint32 PlayerbotAI::ComputeReactDelay()
     if (bot->IsInCombat() || currentState == BOT_STATE_COMBAT)
         return base * 5;
 
-    // Out of combat and outside a match, every bot checks 1.5 to 4.5 s after a look that did something, resting or not;
-    // after any other look SleepUntil waits for an event or a known time, about 30 s at most (LI27k)
+    // Out of combat and outside a match, every bot checks every 1.5 to 4.5 s, resting or not: a fallback, since events,
+    // the end of a move and STEP_CHECK_MS wake it. As often as the average bot when skill still stretched it (VS12)
     return base * urand(15, 45);
 }
 

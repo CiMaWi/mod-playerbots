@@ -61,7 +61,6 @@
 #include "Timer.h"
 #include "TravelGraph.h"
 #include "UpkeepNeedRules.h"
-#include "WantedThings.h"
 #include "WorldLog.h"
 
 namespace Planner
@@ -730,12 +729,9 @@ bool EndGiverSkips(PlayerbotAI* botAI, std::function<bool(ObjectGuid const&)> co
 {
     if (!botAI->planner.goals)
         return false;
-    bool const ended = FailureBook::OrderedToWhere(
-                           botAI->planner.goals->failures,
-                           [&match](std::uint64_t giver) { return match(ObjectGuid(giver)); }, GameMs()) > 0;
-    if (ended)
-        WantedThings::NoteBotChanged(botAI);
-    return ended;
+    return FailureBook::OrderedToWhere(
+               botAI->planner.goals->failures, [&match](std::uint64_t giver) { return match(ObjectGuid(giver)); },
+               GameMs()) > 0;
 }
 
 void NoteGatherDanger(PlayerbotAI* botAI, std::uint32_t zone)
@@ -1206,11 +1202,7 @@ bool StatusOver(PlayerbotAI* botAI, uint32 status, bool timerOver, bool sick)
         answer = GoalApply::PlannedEnd(goals->slot.Query(), facts);
     }
     if (answer.planned ? !answer.ends : !timerOver)
-    {
-        if (answer.leftMs)
-            botAI->LookAt(BotEvents::Due::Status, answer.leftMs);
         return false;
-    }
     if (TestProbe::On(botAI->testConstraints))  // a test bot's trace (WT63e): what ended the status
         LOG_INFO("playerbots", "[Probe] {} status {} end {} after {} ms", bot->GetName(), status,
                  answer.planned ? answer.word : "timer", GetMSTimeDiffToNow(botAI->rpgInfo.startT));

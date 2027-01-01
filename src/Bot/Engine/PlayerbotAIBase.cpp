@@ -51,10 +51,7 @@ void PlayerbotAIBase::TickDelay(uint32 elapsed)
     nextAICheckDelay = nextAICheckDelay > elapsed ? nextAICheckDelay - elapsed : 0;
     holdDelay = holdDelay > elapsed ? holdDelay - elapsed : 0;
     if (orderWait && pollClock.Tick(elapsed, getMSTime()))
-    {
         nextAICheckDelay = 0;
-        orderDue = !orderByNet;
-    }
     if (!nextAICheckDelay)
     {
         orderWait = false;
