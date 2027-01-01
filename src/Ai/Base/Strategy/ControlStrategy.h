@@ -96,10 +96,10 @@ struct CcWished
     float ReachYards = 0.0f;  // between the centres
 };
 
-// Read-only: nothing the trigger keeps changes. A target up to `farther` yards beyond the reach counts where no moon
-// names one. `underway`: the bot walks for it already, so neither the patient hold nor a refused cast's wait ends the
-// wish. Rows that need stealth, combo points or a form are left out. Not cached: the caller asks at most
-// every CC_READY_REFRESH_MS
+// Read-only but for the begin of a mate's danger: nothing else the trigger keeps changes. A target up to `farther`
+// yards beyond the reach counts where no moon names one. `underway`: the bot walks for it already, so neither the
+// patient hold nor a refused cast's wait ends the wish. Rows that need stealth, combo points or a form are left out.
+// Not cached: the caller asks at most every CC_READY_REFRESH_MS
 CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway);
 
 // Casts the picked row's highest known rank on the trigger's target (a CrowdControl action of the skill strategy's

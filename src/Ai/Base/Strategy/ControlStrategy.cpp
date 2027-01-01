@@ -28,6 +28,7 @@
 #include "GenericSpellActions.h"
 #include "Group.h"
 #include "GroupClaimsBot.h"
+#include "Live.h"
 #include "Map.h"
 #include "Pet.h"
 #include "PetRules.h"
@@ -35,13 +36,17 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ProtectRules.h"
 #include "PvpTestCounters.h"
 #include "ReachRule.h"
+#include "SkillChoice.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Steering.h"
 #include "Timer.h"
+#include "Tune.h"
+#include "WorldLog.h"
 
 namespace
 {
@@ -311,7 +316,32 @@ struct CcTargetPick
     Unit* unit = nullptr;
     ControlChoice::Use use = ControlChoice::Use::Any;
     bool onMoon = false;
+    bool urgent = false;  // one of ours is about to die: no patience
 };
+
+// Whether the bot thinks of a mate in danger when it has a control ready: one draw for each danger, by its Teamwork
+// [E]. Itself it never forgets
+bool CcThinksOfMate(PlayerbotAI* botAI, Player* bot, CcBotState& state, uint32 nowMs)
+{
+    constexpr uint8 AT_SKILL_1 = 40;
+    constexpr uint8 AT_SKILL_99 = 98;
+    constexpr uint64 KEY = ChoiceKey("holds who attacks a mate");
+    BotSkill const& skill = botAI->GetBotSkill();
+    uint8 const chance = SkillUseChance(AT_SKILL_1, AT_SKILL_99, skill.GetAttribute(BotAttribute::Teamwork),
+                                        sPlayerbotAIConfig.SkillGate.CurveExponent);
+    return SkillAnswer(skill.Full(), true, chance, bot->GetGUID().GetCounter(), KEY,
+                       SplitMix64(ControlChoice::BeganAt(state.MateDanger, nowMs)));
+}
+
+// The seconds one of ours has left, measured as SurvivalProtect.cpp does: the heals under way are looked for only
+// where it would die without them
+float CcLiveS(PlayerbotAI* botAI, Player* ours)
+{
+    Live::Reading const unhealed = Live::Unhealed(botAI, ours);
+    if (!unhealed.known || unhealed.burstS >= ProtectRules::DANGER_SECONDS)
+        return unhealed.burstS;
+    return Live::Of(botAI, ours).liveS;
+}
 
 // The bot's own arrow is still on its way to the unit
 bool CcArrowUnderway(CcBotState const& state, Unit const* unit, uint32 nowMs)
@@ -357,8 +387,10 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     bool const stunsOwn = bot->getClass() != CLASS_ROGUE;
     bool const sparesDamaged = CcHere(botAI, TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs);
     std::vector<Player*> const mates = ReachRule::MembersInReach(bot);
+    bool const guards = Tune::Value(botAI, Tune::Key::CcGuard, bot->InArena());
 
     std::vector<Unit*> units;
+    std::vector<float> lives;
     std::vector<ControlChoice::Enemy> enemies;
     std::size_t kept = ControlChoice::Choice::NONE;
     Unit* const mark = group && botAI->GetTacticContext() != TacticContext::Arena
@@ -389,8 +421,27 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
             kept = enemies.size();
         if (unit == mark && !enemy.held && !enemy.claimed)
             marked = enemies.size();
+        float liveS = 0.0f;
+        if (guards && !enemy.healer)
+        {
+            ObjectGuid const attacked = unit->GetTarget();
+            Player* ours = attacked == bot->GetGUID() ? bot : nullptr;
+            for (Player* const mate : mates)
+                if (!ours && mate->GetGUID() == attacked && mate->IsInMap(bot) && mate->IsAlive())
+                    ours = mate;
+            if (ours)
+            {
+                enemy.attacks = ours == bot                 ? ControlChoice::Attacked::Self
+                                : PlayerbotAI::IsHeal(ours) ? ControlChoice::Attacked::Healer
+                                                            : ControlChoice::Attacked::Mate;
+                liveS = CcLiveS(botAI, ours);
+                enemy.danger =
+                    liveS < ProtectRules::DANGER_SECONDS && (ours == bot || CcThinksOfMate(botAI, bot, state, nowMs));
+            }
+        }
         units.push_back(unit);
         enemies.push_back(enemy);
+        lives.push_back(liveS);
     }
 
     auto const lands = [&](std::size_t index, ControlChoice::Use use)
@@ -406,15 +457,26 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         input.DistanceYards = std::max(0.0f, input.DistanceYards - farther.value_or(0.0f));
         return PickCc(input, state.Spells, state.Params) != CC_NO_ROW && (farther || Steering::SeesToAct(bot, unit));
     };
+    auto const note = [&](std::size_t index, ControlChoice::Job job)
+    {
+        state.PickJob = job;
+        state.PickAttacks = enemies[index].attacks;
+        state.PickLiveS = lives[index];
+        state.PickDanger = enemies[index].danger;
+    };
+    state.PickJob = ControlChoice::Job::None;
     if (marked != ControlChoice::Choice::NONE)
     {
         ControlChoice::Use const use = enemies[marked].teamDot ? ControlChoice::Use::Solid : ControlChoice::Use::Any;
         if (lands(marked, use))
-            return CcTargetPick{units[marked], use, false};
+        {
+            note(marked, ControlChoice::JobOf(enemies[marked]));
+            return CcTargetPick{units[marked], use};
+        }
     }
 
     ControlChoice::Choice const choice = ControlChoice::Choose(enemies, kept, lands);
-    if (choice.job == ControlChoice::Job::Kill)
+    if (choice.index != ControlChoice::Choice::NONE && enemies[choice.index].ownTarget)
     {
         if (state.CcTarget == units[choice.index]->GetGUID())
             state.CcTarget = ObjectGuid::Empty;
@@ -430,7 +492,9 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     }
     if (choice.index == ControlChoice::Choice::NONE)
         return {};
-    return CcTargetPick{units[choice.index], ControlChoice::UseOf(enemies[choice.index]), false};
+    note(choice.index, choice.job);
+    return CcTargetPick{units[choice.index], ControlChoice::UseOf(enemies[choice.index]), false,
+                        ControlChoice::Guards(enemies[choice.index])};
 }
 
 // The team's CC target of the plan: the moon in an arena (DT.1: the group's icon). False without one; a moon that is
@@ -651,6 +715,7 @@ bool CcReadyTrigger::IsActive()
     state.ReadyMask = ready;
     CcParams const& params = state.Params;
     CcTargetPick pick;
+    state.PickJob = ControlChoice::Job::None;
     if (ready && !CcMoonTarget(botAI, bot, pick))
         pick = CcChooseTarget(botAI, bot, state, comboMask, nowMs);
     Unit* const ccTarget = pick.unit;
@@ -669,6 +734,7 @@ bool CcReadyTrigger::IsActive()
     {
         target = current;
         pick.use = ControlChoice::Use::Any;
+        state.PickJob = ControlChoice::Job::None;
     }
 
     // No CC on a target immune to all (cyclone, banish, a bubble); a root on it is seen in PickCc (no root on top,
@@ -689,7 +755,7 @@ bool CcReadyTrigger::IsActive()
 
     bool const killWindow =
         current && current != target && current->IsAlive() && current->GetHealthPct() <= CC_KILL_WINDOW_PCT;
-    bool const holdable = pick.use != ControlChoice::Use::Stay;
+    bool const holdable = pick.use != ControlChoice::Use::Stay && !pick.urgent;
     if ((holdable && CcHolds(params, nowMs - state.ReadySinceMs, killWindow)) || CcHealerNeeded(botAI, bot))
         return false;
 
@@ -773,6 +839,8 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
             if (pick.unit)
                 break;
         }
+        // The one thing kept: the wish and the trigger draw once for the same danger
+        tactics.GetCcState().MateDanger = state.MateDanger;
     }
     Unit* const target = pick.unit;
     CcParams const& params = state.Params;
@@ -788,7 +856,7 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     bool const killWindow =
         current && current != target && current->IsAlive() && current->GetHealthPct() <= CC_KILL_WINDOW_PCT;
-    if (!underway && pick.use != ControlChoice::Use::Stay &&
+    if (!underway && pick.use != ControlChoice::Use::Stay && !pick.urgent &&
         CcHolds(params, state.ReadySinceMs ? nowMs - state.ReadySinceMs : 0, killWindow))
         return {};
 
@@ -878,6 +946,11 @@ bool TeamCcAction::Execute(Event /*event*/)
         state.ArrowMs = getMSTime();
         GroupClaims::WriteControl(botAI, target, state.Spells[row].AuraSpellId, CC_ARROW_SPRINGS_MS);
     }
+
+    if (state.PickJob != ControlChoice::Job::None && WorldLog::Active())
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ControlChoice, ControlChoice::WordOf(state.PickJob),
+                           ControlChoice::WordOf(state.PickAttacks), state.PickLiveS,
+                           {{"danger", state.PickDanger ? 1.0f : 0.0f}}, state.KnownSpell[row]);
 
     // G4d: one line per cast (the run counts the casts per spell; the records' cc.cast counts per DR group)
     if (sLog->ShouldLog("playerbots", LogLevel::LOG_LEVEL_TRACE))

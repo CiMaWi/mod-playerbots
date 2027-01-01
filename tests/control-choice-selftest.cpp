@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "ControlChoice.h"
+#include "ControlRules.h"
 
 namespace
 {
@@ -56,6 +57,14 @@ Enemy Claimed()
 {
     Enemy enemy;
     enemy.claimed = true;
+    return enemy;
+}
+
+Enemy Attacker(Attacked attacks, bool danger)
+{
+    Enemy enemy;
+    enemy.attacks = attacks;
+    enemy.danger = danger;
     return enemy;
 }
 
@@ -139,6 +148,77 @@ void Kill()
           "a healer's own low health is no other's kill");
 }
 
+void Guards()
+{
+    Enemy own;
+    own.ownTarget = true;
+    Enemy const attacker = Attacker(Attacked::Healer, true);
+
+    Choice choice = Pick({own, Healer(), attacker});
+    Check(choice.index == 2 && choice.job == Job::Guard, "who kills the healer goes before the own target");
+    std::vector<Enemy> const withKept = {Healer(), attacker};
+    Check(Choose(std::span<Enemy const>(withKept), 0, EVERY).index == 1, "and before the enemy chosen before");
+
+    Enemy ownAttacker = attacker;
+    ownAttacker.ownTarget = true;
+    choice = Pick({Healer(), ownAttacker});
+    Check(choice.index == 1 && choice.job == Job::Guard && UseOf(ownAttacker) == Use::Stay,
+          "the own target that kills the healer is a guard's too, and gets only what leaves it open to damage");
+    std::vector<Enemy> const noStun = {Healer(), ownAttacker};
+    Check(Choose(std::span<Enemy const>(noStun), Choice::NONE, BREAKABLE_ONLY).index == 0,
+          "without a control for the attacker the enemy healer");
+
+    Enemy const atSelf = Attacker(Attacked::Self, true);
+    Enemy const atMate = Attacker(Attacked::Mate, true);
+    Check(Pick({atMate, atSelf, attacker}).index == 2, "of three in danger the healer first");
+    Check(Pick({atMate, atSelf}).index == 1, "then the bot itself");
+    std::vector<Enemy> const both = {attacker, attacker};
+    Check(Choose(std::span<Enemy const>(both), 1, EVERY).index == 1, "of two on the healer the one chosen before");
+    Enemy caster = attacker;
+    caster.ranged = true;
+    Check(Pick({attacker, caster}).index == 1, "else the one worth more");
+
+    Enemy const calm = Attacker(Attacked::Healer, false);
+    Check(Pick({calm, own}).index == 1, "nobody in danger: the own target first");
+    choice = Pick({Enemy{}, Attacker(Attacked::Mate, false), Attacker(Attacked::Self, false), calm});
+    Check(choice.index == 3 && choice.job == Job::Guard, "nobody in danger: of the melee the one at the healer");
+    Enemy castingCaster = Attacker(Attacked::Healer, false);
+    castingCaster.ranged = castingCaster.casting = true;
+    Check(Pick({castingCaster, Healer()}).index == 1, "nobody in danger: still under the enemy healer");
+
+    Enemy healer = Healer();
+    healer.attacks = Attacked::Healer;
+    healer.danger = true;
+    choice = Pick({healer, own});
+    Check(choice.index == 1 && choice.job == Job::Kill && JobOf(healer) == Job::Healer,
+          "an enemy healer is nobody's attacker");
+
+    Enemy mates = attacker;
+    mates.mateOn = true;
+    Check(UseOf(mates) == Use::Solid, "a guard too breaks nothing under a mate's damage");
+
+    // A stun is in both owners' tables: the press of one is the claim the other reads
+    Enemy claimed = attacker;
+    claimed.claimed = true;
+    ControlRules::ReliefInput relief;
+    relief.kind = ControlRules::ReliefKind::Stun;
+    relief.victimOk = true;
+    Check(UseOf(attacker) != Use::None && ControlRules::ReliefDue(relief) == ControlRules::Word::None,
+          "a free attacker is open to both owners");
+    relief.claimed = true;
+    Check(UseOf(claimed) == Use::None && ControlRules::ReliefDue(relief) == ControlRules::Word::Claimed,
+          "a claimed one to neither");
+}
+
+void Occasions()
+{
+    Occasion occasion;
+    std::uint32_t const first = BeganAt(occasion, 1000);
+    Check(first == 1000 && BeganAt(occasion, 1250) == first && BeganAt(occasion, 1250 + OCCASION_GAP_MS) == first,
+          "a danger that lasts or comes back at once is one occasion");
+    Check(BeganAt(occasion, 1251 + 2 * OCCASION_GAP_MS) != first, "after a pause it is a new one");
+}
+
 void Interrupts()
 {
     Check(InterruptYards(8) > 20.0f && InterruptYards(7) > 20.0f, "a mage and a shaman interrupt from afar");
@@ -168,6 +248,8 @@ void Search()
             enemy.claimed = flip(15);
             enemy.leftAlone = flip(15);
             enemy.healthPct = static_cast<std::uint8_t>(random() % 101);
+            enemy.attacks = static_cast<Attacked>(random() % 4);
+            enemy.danger = enemy.attacks != Attacked::Nobody && flip(30);
             reach[i] = static_cast<std::uint8_t>(random() % 8);  // a bit for each of Stay, Solid, Any
         }
         if (!enemies.empty() && flip(70))
@@ -188,6 +270,9 @@ void Search()
         bad += chosen.held || chosen.claimed || chosen.leftAlone || use == Use::None || !lands(choice.index, use);
         bad += (chosen.mateOn || chosen.teamDot || chosen.ownTarget) && use == Use::Any;
         bad += choice.job != JobOf(chosen);
+        for (std::size_t i = 0; i < enemies.size(); ++i)
+            bad += Guards(enemies[i]) && UseOf(enemies[i]) != Use::None && lands(i, UseOf(enemies[i])) &&
+                   (!Guards(chosen) || chosen.attacks < enemies[i].attacks);
 
         // the mate of the chooser sees its claim and takes another enemy or none
         std::vector<Enemy> next = enemies;
@@ -203,6 +288,8 @@ int main()
     Uses();
     Jobs();
     Kill();
+    Guards();
+    Occasions();
     Interrupts();
     Search();
     std::cout << "control-choice: " << passed << " passed, " << failed << " failed\n";

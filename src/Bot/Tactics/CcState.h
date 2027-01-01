@@ -13,6 +13,7 @@
 
 #include "ArenaCc.h"
 #include "Common.h"
+#include "ControlChoice.h"
 #include "ObjectGuid.h"
 
 // One bot's crowd-control state (G4b, PLAN 3.15): the cached CcParams, what it remembers of the CC it saw land
@@ -52,6 +53,12 @@ struct CcBotState
     // cc ready's answer until PickUntilMs: the row and the unit it goes on
     int8 PickRow = CC_NO_ROW;
     ObjectGuid PickTarget;
+    // What that control is for, for the world log: no job where the group's mark or a wrong look named the unit
+    ControlChoice::Job PickJob = ControlChoice::Job::None;
+    ControlChoice::Attacked PickAttacks = ControlChoice::Attacked::Nobody;
+    float PickLiveS = 0.0f;  // the seconds to live of the one the unit attacks
+    bool PickDanger = false;
+    ControlChoice::Occasion MateDanger;  // one draw of Teamwork for each
     // The bot's last freezing arrow: its target and when
     ObjectGuid ArrowTarget;
     uint32 ArrowMs = 0;

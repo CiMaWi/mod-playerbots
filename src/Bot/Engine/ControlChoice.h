@@ -17,6 +17,15 @@
 // pvp/control, "Trials"
 namespace ControlChoice
 {
+// Whom of ours an enemy has selected; of two in danger the later word goes first
+enum class Attacked : std::uint8_t
+{
+    Nobody,
+    Mate,
+    Self,
+    Healer  // a mate that heals
+};
+
 // What an enemy player shows. Nothing hidden: no cooldown, no talent
 struct Enemy
 {
@@ -30,6 +39,8 @@ struct Enemy
     bool claimed = false;    // a mate casts a control at it or has just pressed one
     bool leftAlone = false;  // no control for another reason; it still counts as the one about to die
     std::uint8_t healthPct = 100;
+    Attacked attacks = Attacked::Nobody;
+    bool danger = false;  // the one it attacks is about to die, and the bot thinks of helping
 };
 
 // The controls an enemy may get
@@ -45,6 +56,7 @@ enum class Use : std::uint8_t
 enum class Job : std::uint8_t
 {
     None,
+    Guard,   // it holds an enemy off the one of ours he attacks
     Kill,    // it holds the enemy the bot fights
     Healer,  // it keeps a healer from its work
     Caster,
@@ -57,11 +69,67 @@ struct Weights
     float healerInKill = 2.0f;  // more for a healer while another enemy is about to die
     float ranged = 1.0f;
     float casting = 1.0f;
+    float attacks = 0.3f;  // times the rank of whom it attacks; with the two above still under a healer
 };
 inline constexpr Weights WEIGHTS{};
 
 // Another enemy at or below this health % is about to die: its healers matter most now
 constexpr std::uint8_t KILL_PCT = 60;
+
+// A mate in danger: from when on, and when the bot last saw one so. One draw of its skill for each
+// (ControlStrategy.cpp)
+struct Occasion
+{
+    std::uint32_t beganMs = 0;
+    std::uint32_t seenMs = 0;
+};
+
+// A danger that comes back within it is the same occasion: each heal lifts the mate over the line for a moment
+constexpr std::uint32_t OCCASION_GAP_MS = 5000;
+
+// When the occasion seen at nowMs began; notes the look
+constexpr std::uint32_t BeganAt(Occasion& occasion, std::uint32_t nowMs)
+{
+    if (!occasion.seenMs || nowMs - occasion.seenMs > OCCASION_GAP_MS)
+        occasion.beganMs = nowMs;
+    occasion.seenMs = nowMs ? nowMs : 1;
+    return occasion.beganMs;
+}
+
+// The world log's words
+constexpr char const* WordOf(Job job)
+{
+    switch (job)
+    {
+        case Job::Guard:
+            return "guard";
+        case Job::Kill:
+            return "kill";
+        case Job::Healer:
+            return "healer";
+        case Job::Caster:
+            return "caster";
+        case Job::Melee:
+            return "melee";
+        default:
+            return "none";
+    }
+}
+
+constexpr char const* WordOf(Attacked attacked)
+{
+    switch (attacked)
+    {
+        case Attacked::Mate:
+            return "mate";
+        case Attacked::Self:
+            return "self";
+        case Attacked::Healer:
+            return "healer";
+        default:
+            return "nobody";
+    }
+}
 
 // From where an enemy of the class stops a cast (Classes of SharedDefines.h): these five from afar, the others in
 // melee. A death knight's one strangle in two minutes holds nobody back
@@ -92,12 +160,19 @@ constexpr Use UseOf(Enemy const& enemy)
     return Use::Any;
 }
 
+// It is about to kill one of ours: held before anything else. An enemy healer kills nobody
+constexpr bool Guards(Enemy const& enemy) { return enemy.danger && !enemy.healer && enemy.attacks != Attacked::Nobody; }
+
 constexpr Job JobOf(Enemy const& enemy)
 {
+    if (Guards(enemy))
+        return Job::Guard;
     if (enemy.ownTarget)
         return Job::Kill;
     if (enemy.healer)
         return Job::Healer;
+    if (enemy.attacks != Attacked::Nobody)
+        return Job::Guard;
     return enemy.ranged ? Job::Caster : Job::Melee;
 }
 
@@ -115,18 +190,33 @@ constexpr float WorthOf(Enemy const& enemy, bool killOpen, Weights const& weight
     float worth = enemy.casting ? weights.casting : 0.0f;
     if (enemy.healer)
         worth += weights.healer + (killOpen ? weights.healerInKill : 0.0f);
-    else if (enemy.ranged)
-        worth += weights.ranged;
+    else
+        worth += (enemy.ranged ? weights.ranged : 0.0f) + weights.attacks * static_cast<float>(enemy.attacks);
     return worth;
 }
 
-// The bot's own target first, then the enemy chosen before (`kept`) while a control still lands on it, then the one
-// worth most, the earlier of two equals. `lands(index, use)` says whether a ready control of that kind lands on the
-// enemy now; it is asked only where the answer matters. An enemy that is out of reach still counts for the kill
+// Who is about to kill one of ours first (Guards), by whom he attacks; then the bot's own target, then the enemy chosen
+// before (`kept`) while a control still lands on it, then the one worth most, the earlier of two equals. `lands(index,
+// use)` says whether a ready control of that kind lands on the enemy now; it is asked only where the answer matters. An
+// enemy that is out of reach still counts for the kill
 template <typename Lands>
 Choice Choose(std::span<Enemy const> enemies, std::size_t kept, Lands&& lands, Weights const& weights = WEIGHTS)
 {
     auto const open = [&](std::size_t i) { return UseOf(enemies[i]) != Use::None && lands(i, UseOf(enemies[i])); };
+    std::size_t guard = Choice::NONE;
+    auto const before = [&](std::size_t i, std::size_t than)
+    {
+        if (enemies[i].attacks != enemies[than].attacks)
+            return enemies[i].attacks > enemies[than].attacks;
+        return than != kept &&
+               (i == kept || WorthOf(enemies[i], false, weights) > WorthOf(enemies[than], false, weights));
+    };
+    for (std::size_t i = 0; i < enemies.size(); ++i)
+        if (Guards(enemies[i]) && (guard == Choice::NONE || before(i, guard)) && open(i))
+            guard = i;
+    if (guard != Choice::NONE)
+        return Choice{guard, Job::Guard};
+
     for (std::size_t i = 0; i < enemies.size(); ++i)
         if (enemies[i].ownTarget && open(i))
             return Choice{i, Job::Kill};

@@ -46,6 +46,9 @@
 //  free.away: 1 and a short freeing tool takes a root or slow off a bot that would walk away from its melee attacker
 //    in every match, 0 never; without it never (parked, pvp-2 VZ8: no gain measured); counter: the decision rows
 //    `survive` with the reason `away`
+//  cc.guard: 1 and a control goes first to the enemy player that is about to kill the bot's healer, the bot or a mate
+//    (ControlChoice.h, Guard) in every match, 0 never; without it in arenas; counter: the decision rows
+//    `control_choice` with the choice `guard`
 //  pace: 0 and the bot's presses have no mash gap and no hesitation (Pace.h): the arm without them of a comparison;
 //    counter: the trace's `press` rows
 //  hold.ready: 0 and a bot presses in the moment a hold on it ends; without it in arenas a human's time later
@@ -73,6 +76,7 @@
     X(Feet, "feet", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(FeetRanged, "feet.ranged", Tune::ON_OFF, 0.0f, 1.0f)                      \
     X(FreeAway, "free.away", Tune::ON_OFF, 0.0f, 1.0f)                          \
+    X(CcGuard, "cc.guard", Tune::ON_OFF, 0.0f, 1.0f)                            \
     X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(HoldReady, "hold.ready", Tune::ON_OFF, 0.0f, 1.0f)                        \
     X(ChaseLag, "chase.lag", "ms", 0.0f, 1000.0f)                               \
