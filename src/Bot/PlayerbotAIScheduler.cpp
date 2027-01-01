@@ -208,8 +208,9 @@ bool PlayerbotAI::GcdRunning(uint32* leftMs)
 
 bool PlayerbotAI::PaceRuns() const
 {
-    return currentState == BOT_STATE_COMBAT && bot->IsAlive() && !botSkill->Full() &&
-           Tune::Value(this, Tune::Key::Pace, true);
+    // A long hold may outlast the fight's state: its end is the pace's all the same (HoldEnd.h)
+    return (currentState == BOT_STATE_COMBAT || Pace::HandsWait(botSkill->GetPace(), getMSTime())) && bot->IsAlive() &&
+           !botSkill->Full() && Tune::Value(this, Tune::Key::Pace, true);
 }
 
 uint32 PlayerbotAI::BusyMs()
@@ -361,7 +362,7 @@ void PlayerbotAI::WakeForDue()
 {
     uint32 const nowMs = getMSTime();
     uint32 dueMs = botSkill->Reactions().NextDue(nowMs);
-    if (bot->IsInCombat() && PaceRuns())
+    if ((bot->IsInCombat() || Pace::HandsWait(botSkill->GetPace(), nowMs)) && PaceRuns())
     {
         // The pace's look: the end of the gap, of a button's hold or of the hands' wait (HoldEnd.h)
         Pace::State& pace = botSkill->GetPace();

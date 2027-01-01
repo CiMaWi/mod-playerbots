@@ -8,13 +8,15 @@
 #define PLAYERBOTS_HOLDEND_H
 
 #include <algorithm>
+#include <cmath>
 
 #include "Pace.h"
 #include "Reaction.h"
 
 // The first press after a hold (a loss of control; for who casts a silence too), in arenas. A player sees the end
 // coming or is surprised by it, and in neither case presses in the very moment the hold ends. So the hands wait once:
-// - an end foreseen (the hold ran out): the bot's reaction to something it expected, as to a cast it predicted;
+// - an end foreseen (the hold ran out): the reaction ran during the hold, so the bot needs about the shortest time a
+//   human's answer takes, never less, and more by the spread its reactions have;
 // - an end by surprise (dispelled, broken by damage): its ordinary reaction;
 // - a hold the bot broke itself: no wait, it chose the moment.
 // Only presses wait (Pace.h holds them, and its timer names the moment); the bot walks and turns at once. Pure, as
@@ -51,9 +53,16 @@ inline uint32 WaitMs(SkillReaction::Bot const& bot, ReactionParams const& params
     if (kind == Kind::None)
         return 0;
 
-    uint32 const drawMs = SkillReaction::DrawMs(bot, params, key);
-    return SkillReaction::TransitMs(params) +
-           (kind == Kind::Foreseen ? AnticipatedMs(drawMs, bot.Types.AnticipateShare, params.MinMs) : drawMs);
+    if (kind == Kind::Surprise)
+        return SkillReaction::TransitMs(params) + SkillReaction::DrawMs(bot, params, key);
+
+    // The bot's own spread round the shortest time, the sooner half turned over to the later side
+    SkillReaction::Bot ready = bot;
+    ready.State.Mu = std::log(static_cast<float>(params.MinMs));
+    float const shortest = static_cast<float>(params.MinMs);
+    float const drawn = static_cast<float>(ReactionMs(ready.State, 1, SkillReaction::KeyHash(ready, key)));
+    float const waits = drawn < shortest ? shortest * shortest / drawn : drawn;
+    return SkillReaction::TransitMs(params) + static_cast<uint32>(waits + 0.5f);
 }
 
 // The hold ended at nowMs. update: the server update it ended in, any number that is another one in the next

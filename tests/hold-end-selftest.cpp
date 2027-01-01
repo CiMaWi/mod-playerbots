@@ -76,7 +76,6 @@ void RunWaits()
 {
     bool never = true;
     bool soonest = true;
-    bool apart = true;
     bool same = true;
     bool varies = false;
     for (uint64 guid = 1; guid <= 500; ++guid)
@@ -87,13 +86,11 @@ void RunWaits()
             uint32 const surprise = HoldEnd::WaitMs(bot, PARAMS, Sheep(guid, base), Kind::Surprise);
             never = never && HoldEnd::WaitMs(bot, PARAMS, Sheep(guid, base), Kind::None) == 0;
             soonest = soonest && foreseen >= SOONEST && surprise >= SOONEST;
-            apart = apart && (foreseen < surprise || (foreseen == surprise && surprise == SOONEST));
             same = same && foreseen == HoldEnd::WaitMs(bot, PARAMS, Sheep(guid, base), Kind::Foreseen);
             varies = varies || foreseen != HoldEnd::WaitMs(bot, PARAMS, Sheep(guid, base + 5000), Kind::Foreseen);
         }
     Check(never, "no hold, no wait");
     Check(soonest, "never sooner than a human can");
-    Check(apart, "the end that was foreseen is answered sooner than the surprise");
     Check(same && varies, "one draw a hold");
 
     uint32 const weak = Median(20, Kind::Foreseen);
@@ -101,6 +98,11 @@ void RunWaits()
     uint32 const weakSurprise = Median(20, Kind::Surprise);
     uint32 const strongSurprise = Median(80, Kind::Surprise);
     Check(weak > strong && weakSurprise > strongSurprise, "a slow bot comes later");
+    Check(strong < strongSurprise && weak < weakSurprise,
+          "ready for the end it foresaw, a bot is sooner than surprised");
+    Check(Median(99, Kind::Foreseen) < Median(99, Kind::Surprise), "the best one too");
+    // Ready, it needs no reaction: about the shortest time there is, however slow its reactions are
+    Check(weak < SOONEST + PARAMS.MinMs / 2, "the reaction ran during the hold");
     std::printf("middle waits: foreseen %u at 80, %u at 20; surprise %u, %u\n", strong, weak, strongSurprise,
                 weakSurprise);
 }
@@ -115,9 +117,9 @@ Pace::State Fighting()
     return state;
 }
 
-bool Goes(Pace::State& state, PacePass::Row const& row, uint32 nowMs, uint32 busyMs = 0)
+bool Goes(Pace::State& state, PacePass::Row const& row, uint32 nowMs, uint32 busyMs = 0, bool fight = true)
 {
-    PacePass::Pass<int> pass(state, Pace::Hesitation(), 0, busyMs, true, true, nowMs);
+    PacePass::Pass<int> pass(state, Pace::Hesitation(), 0, busyMs, fight, true, nowMs);
     return pass.Goes(row, Pace::Load(), [] { return true; });
 }
 
@@ -138,6 +140,7 @@ void RunHands()
         Check(!Goes(state, press, base) && !Goes(state, press, base + WAIT - 1), "no press before the hands are ready");
         Check(!Goes(state, dated, base + WAIT - 1), "nor an answer: the two waits run side by side");
         Check(!Goes(state, press, base + 50, 200), "nor beside a global cooldown that still runs");
+        Check(!Goes(state, press, base + 60, 0, false), "nor when the fight went on without the bot and left it");
         Pace::State moving = Fighting();
         HoldEnd::Ended(moving, kind, WAIT, base, UPDATE);
         Check(Goes(moving, move, base), "the feet go at once");

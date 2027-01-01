@@ -125,11 +125,11 @@ void BotSkill::NoteAuraEnd(Aura const* aura, bool expired)
     if (info->IsPositive() || !CcKindOfAura(info->GetAllEffectsMechanicMask(), CcAuraBits(info), kind))
         return;
 
-    // A silence holds only who casts
+    // A banish holds a warlock in demon form; a silence only who casts
     auto const casts = [this] { return PlayerbotAI::IsCaster(bot) || PlayerbotAI::IsHeal(bot); };
     HoldEnd::Facts facts;
     facts.Arena = true;
-    facts.Held = CcKindLosesControl(kind) || (kind == CcKind::Silence && casts());
+    facts.Held = CcKindLosesControl(kind) || kind == CcKind::Banish || (kind == CcKind::Silence && casts());
     if (!facts.Held)
         return;
 

@@ -62,7 +62,8 @@ public:
     {
         Pace::BeginCheck(state, engine, busyMs, nowMs);
         bool const free = Pace::IsFree(state, nowMs);
-        _inGap = (!free && busyMs == 0) || Pace::HandsWait(state, nowMs);
+        _inGap = !free && busyMs == 0;
+        _handsWait = Pace::HandsWait(state, nowMs);
         _hands = noPause && free;
         _keeps = asks && _hands;
     }
@@ -73,7 +74,14 @@ public:
     template <typename LoadNow, typename CooldownOver>
     bool Goes(Row const& row, LoadNow&& load, CooldownOver&& cooldownOver)
     {
-        if (!_asks || !row.Press)
+        if (!row.Press)
+            return true;
+
+        // After a hold (HoldEnd.h), also where the fight left the bot meanwhile
+        if (_handsWait)
+            return false;
+
+        if (!_asks)
             return true;
 
         if (_inGap)
@@ -130,6 +138,7 @@ private:
     uint32 _nowMs = 0;
     bool _asks = false;
     bool _inGap = false;
+    bool _handsWait = false;
     bool _hands = false;  // free to press, in the combat engine
     bool _keeps = false;
     bool _pressed = false;
