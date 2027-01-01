@@ -17,8 +17,6 @@ struct TraceConfig
 {
     bool Enable = false;
     uint32 MaxUnits = 8;             // most units traced at once
-    uint32 SampleEvery = 1;          // one match in N is traced (0 = none)
-    bool Organic = false;            // organic arena matches chosen by SampleEvery are traced too
     std::string Dir;                 // the directory of the trace files; empty = <LogsDir>/natural
     uint32 IntervalMs = 100;         // the sample interval
     uint32 MaxRowsPerUnit = 200000;  // rows kept per traced unit

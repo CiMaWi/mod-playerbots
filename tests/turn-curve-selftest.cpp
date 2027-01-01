@@ -4,7 +4,7 @@
  * or (at your option) any later version.
  */
 
-// A running bot's turn into an order (awareness INTERFACE.md §7, AV9b): PlanTurn (src/Bot/Tactics/NaturalPath.h) and
+// A running bot's turn into an order (awareness INTERFACE.md §7, AV9b): PlanTurn (src/Ai/Steering/NaturalPath.h) and
 // the keep-outs of the curve, CurveKeeps (src/Ai/Steering/SteeringRules.h), over drawn orders and pictures; each wrong
 // rule must be caught by its invariant:
 //  C1 the curve starts at the bot and ends at the order's end, and never bends by more than half of the turn at once

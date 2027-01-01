@@ -18,7 +18,6 @@
 #include "Battleground.h"
 #include "BattlegroundDS.h"
 #include "BotMotion.h"
-#include "BotTactics.h"
 #include "BotTravel.h"
 #include "CheckMountStateAction.h"
 #include "Corpse.h"
@@ -39,7 +38,6 @@
 #include "MoveSplineInit.h"
 #include "MoveSplineInitArgs.h"
 #include "MovementGenerator.h"
-#include "NaturalMove.h"
 #include "NaturalTurn.h"
 #include "NearMoveProbe.h"
 #include "NearMoveRules.h"
@@ -820,48 +818,6 @@ bool MovementAction::MoveTo(WorldObject* target, float distance, MovementPriorit
     return MoveTo(target->GetMapId(), dx, dy, dz, false, false, false, false, priority);
 }
 
-namespace
-{
-// G2b (NaturalMove.h): the point a chaser runs to where NaturalTrackHere says so. Every call puts the target's true
-// position into the bot's ring; the point is the target as the bot saw it, predicted by its Foresight, moved back to
-// the seen point when a wall lies between the two (as the old lead rule). False (the true position) while the bot is
-// stuck (StuckMs: out of reach, neither closing nor running) or has nothing seen yet.
-bool TrackChasePoint(PlayerbotAI* botAI, Player* bot, Unit* target, float reach, uint32 nowMs, float& x, float& y,
-                     float& z, TrackPrediction& prediction)
-{
-    PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalMove::Track")
-                                                    : nullptr);
-    TrackConfig const& config = sPlayerbotAIConfig.NaturalTrack;
-    TrackBotState& state = botAI->GetTactics().GetTrackState();
-    TrackObserve(state, config, target->GetGUID().GetRawValue(), nowMs, x, y, z);
-    if (TrackAimTrue(state, bot->GetExactDist(target), reach, bot->GetPositionX(), bot->GetPositionY(), nowMs,
-                     config.StuckMs))
-        return false;
-
-    prediction = TrackPredict(state.Ring, state.Params, config, nowMs,
-                              TrackHash(bot->GetGUID().GetCounter(), nowMs, state.Calls++));
-    if (prediction.Mode == TrackMode::None)
-        return false;
-
-    float px = prediction.Point.X;
-    float py = prediction.Point.Y;
-    float pz = prediction.Point.Z;
-    if (TrackDistance2d(prediction.Point, prediction.Seen) > TRACK_SAME_YARDS &&
-        !target->GetMap()->CheckCollisionAndGetValidCoords(target, prediction.Seen.X, prediction.Seen.Y,
-                                                           prediction.Seen.Z, px, py, pz))
-    {
-        px = prediction.Seen.X;
-        py = prediction.Seen.Y;
-        pz = prediction.Seen.Z;
-    }
-
-    x = px;
-    y = py;
-    z = pz;
-    return true;
-}
-}  // namespace
-
 bool MovementAction::ReachCombatTo(Unit* target, float distance)
 {
     tooDeep = false;
@@ -879,15 +835,6 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
     float ty = target->GetPositionY();
     float tz = target->GetPositionZ();
 
-    float const reach = distance + (bot->GetCombatReach() + target->GetCombatReach());
-
-    // G2b: with the natural tracking the lagged, predicted point, and no 3-yard lead (SkipLeadRule); combat chases
-    // only (a friendly target, the heal and resurrect reach, keeps the exact point and stays out of the counters)
-    uint32 const nowMs = getMSTime();
-    TrackPrediction prediction;
-    bool const tracked = sPlayerbotAIConfig.NaturalTrack.Enable && !bot->IsFriendlyTo(target) &&
-                         NaturalTrackHere(botAI, nowMs) &&
-                         TrackChasePoint(botAI, bot, target, reach, nowMs, tx, ty, tz, prediction);
     float const baseX = tx;
     float const baseY = ty;
     float const baseZ = tz;
@@ -899,8 +846,7 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
         deltaAngle -= 2.0f * M_PI;  // -PI..PI
     // if target is moving forward and moving far away, predict the position
     bool behind = fabs(deltaAngle) > M_PI_2;
-    if (target->HasUnitMovementFlag(MOVEMENTFLAG_FORWARD) && behind &&
-        (!tracked || !sPlayerbotAIConfig.NaturalTrack.SkipLeadRule))
+    if (target->HasUnitMovementFlag(MOVEMENTFLAG_FORWARD) && behind)
     {
         float predictDis = std::min(3.0f, target->GetObjectSize() * 2);
         tx += cos(target->GetOrientation()) * predictDis;
@@ -912,16 +858,11 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
             tz = baseZ;
         }
     }
-    distance = reach;
+    distance += bot->GetCombatReach() + target->GetCombatReach();
 
-    // G2b: the bot runs to the tracked point but measures its reach (the early return, the path's end) from the
-    // target's true position, so a lagging chaser does not stop lag x speed short of a runner
-    float const reachX = tracked ? target->GetPositionX() : tx;
-    float const reachY = tracked ? target->GetPositionY() : ty;
-    float const reachZ = tracked ? target->GetPositionZ() : tz;
     // CF13f (FP4): in reach but out of sight, the path goes to the first of its points that sees the target (melee
     // range: to the target)
-    if (bot->GetExactDist(reachX, reachY, reachZ) <= distance)
+    if (bot->GetExactDist(tx, ty, tz) <= distance)
     {
         if (!Steering::Sees(botAI, target))
             return MoveToLOS(target, !bot->IsWithinMeleeRange(target));
@@ -959,7 +900,7 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
     float shortenTo = distance;
 
     // Avoid walking too far when moving towards each other
-    float disToGo = bot->GetExactDist(reachX, reachY, reachZ) - distance;
+    float disToGo = bot->GetExactDist(tx, ty, tz) - distance;
     if (disToGo >= 6.0f)
         shortenTo = disToGo / 2 + distance;
 
@@ -968,55 +909,17 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
 
     // WT71: the path as the mesh answered it, before it is shortened (a shortcut is a straight line, accepted still)
     uint32 const meshType = type;
-    path.ShortenPathUntilDist(G3D::Vector3(reachX, reachY, reachZ), shortenTo);
+    path.ShortenPathUntilDist(G3D::Vector3(tx, ty, tz), shortenTo);
     G3D::Vector3 endPos = path.GetPath().back();
-    // G2b (13e-decide, Natural.Track.RefreshMs): a tracked chase may set a new point while the bot still waits for its
-    // last tracked move (IsWaitingForLastMove) once that move is RefreshMs old and the point moved more than
-    // TRACK_REFRESH_YARDS; every other move waits for the walk
-    if (tracked && IsWaitingForLastMove(MovementPriority::MOVEMENT_COMBAT))
-    {
-        LastMovement const& lastMove = AI_VALUE(LastMovement&, "last movement");
-        renewsWalk =
-            lastMove.msTime == botAI->GetTactics().GetTrackState().IssueMs &&
-            lastMove.priority == MovementPriority::MOVEMENT_COMBAT &&
-            TrackRefreshDue(nowMs, lastMove.msTime, lastMove.lastMoveShort.GetExactDist(endPos.x, endPos.y, endPos.z),
-                            sPlayerbotAIConfig.NaturalTrack.RefreshMs);
-    }
-    bool const refreshed = renewsWalk;
-
     bool const skipWas = meshSkip;
     meshSkip = true;
     ownWay = &path;
     bool const moved = MoveTo(target->GetMapId(), endPos.x, endPos.y, endPos.z, false, false, false, false,
                               MovementPriority::MOVEMENT_COMBAT, true);
-    renewsWalk = false;
     ownWay = nullptr;
     meshSkip = skipWas;
     if (moved)
         botAI->GetTravel().NoteMeshMove(meshKind == MeshMove::Kind::Other ? MeshMove::Kind::Follow : meshKind, meshType);
-
-    if (moved && tracked)
-    {
-        TrackBotState& track = botAI->GetTactics().GetTrackState();
-        track.IssueMs = AI_VALUE(LastMovement&, "last movement").msTime;
-        if (refreshed)
-        {
-            ++track.Refreshes;
-            LOG_TRACE("playerbots", "Track: {} refreshes its chase of {} (the last move waited for), at {} ms",
-                      bot->GetName(), target->GetName(), nowMs);
-        }
-
-        float const offYards = std::hypot(tx - target->GetPositionX(), ty - target->GetPositionY());
-        botAI->GetTactics().GetTrackState().NoteChase(prediction, offYards, nowMs);
-        botAI->CountTactic(TacticCounter::TrackChases);
-        botAI->CountTactic(TacticCounter::TrackLagMs, prediction.SeenAgeMs);
-        LOG_TRACE("playerbots",
-                  "Track: {} chases {} ({}), saw it {} ms ago (lag {} ms), lead {:.1f} yd, {:.1f} yd off its true "
-                  "position, skill {}, at {} ms",
-                  bot->GetName(), target->GetName(), TrackModeName(prediction.Mode), prediction.SeenAgeMs,
-                  prediction.LagMs, TrackDistance2d(prediction.Point, prediction.Seen), offYards, botAI->GetPvpSkill(),
-                  nowMs);
-    }
 
     return moved;
 }
@@ -1096,7 +999,7 @@ bool MovementAction::IsWaitingForLastMove(MovementPriority priority)
 
 bool MovementAction::LaunchWaits(MovementPriority priority)
 {
-    return BotMotion::LaunchWaits(botAI, *context->GetValue<LastMovement&>("last movement"), priority, renewsWalk);
+    return BotMotion::LaunchWaits(botAI, *context->GetValue<LastMovement&>("last movement"), priority);
 }
 
 bool MovementAction::IsMovingAllowed()

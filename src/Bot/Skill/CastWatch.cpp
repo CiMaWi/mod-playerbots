@@ -127,18 +127,13 @@ void Began(Spell const* spell, Unit const* caster)
 
                      botAI->Notify(BotEvents::EnemyCast);
                      BotTactics& tactics = botAI->GetTactics();
-                     OpponentMemory& memory = tactics.GetOpponentMemory();
-                     if (channel || memory.MatchId == 0 || memory.MatchId != bot->GetBattlegroundId() ||
+                     SeenBars& bars = tactics.GetSeenBars();
+                     if (channel || bars.MatchId == 0 || bars.MatchId != bot->GetBattlegroundId() ||
                          !tactics.BusyModel(botAI->GetPvpSkill()))
                          return;
 
-                     // The bar before this one, when the bot has not looked since its end
-                     uint32 const guid = caster->GetGUID().GetCounter();
-                     if (OpponentMemorySlot const* const slot = memory.Find(guid);
-                         slot && slot->ViewEndMs != 0 && slot->CastId != IdentityOf(spell))
-                         CloseCastSeen(botAI, bot, caster, *slot, nowMs);
-                     memory.NoteCast(guid, spell->GetSpellInfo()->Id, nowMs + static_cast<uint32>(spell->GetCastTime()),
-                                     nowMs, REACTION_PARAMS.Memory.EndToleranceMs, IdentityOf(spell));
+                     bars.NoteBegan(caster->GetGUID().GetCounter(), spell->GetSpellInfo()->Id, IdentityOf(spell),
+                                    nowMs + static_cast<uint32>(spell->GetCastTime()), nowMs);
                  });
 }
 
@@ -175,8 +170,7 @@ void Gone(Spell* spell, Unit const* caster)
                      [&](PlayerbotAI* botAI, Player* /*bot*/)
                      {
                          end(botAI);
-                         botAI->GetTactics().GetOpponentMemory().NoteBroken(caster->GetGUID().GetCounter(), identity,
-                                                                            nowMs);
+                         botAI->GetTactics().GetSeenBars().NoteGone(caster->GetGUID().GetCounter(), identity, nowMs);
                      });
         return;
     }

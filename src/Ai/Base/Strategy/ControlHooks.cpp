@@ -235,38 +235,6 @@ bool CcConsumeOwnBreak(Unit const* unit, Aura const* aura, AuraRemoveMode mode)
     return false;
 }
 
-// G4c-b opponent memory (Cc.OpponentMemoryEnable): the team's loss of control on an enemy player left early and not by
-// damage: a dispel (AURA_REMOVE_BY_ENEMY_SPELL; its delay from landing) or a trinket (CcSelfTrinketOn). Each DR-aware
-// team bot that sees it remembers it for this match; the harness counts it per bot (oppDispels, oppTrinkets).
-void CcNoteOpponentAnswer(Unit* unit, Player* caster, Aura const* aura, AuraRemoveMode mode, uint32 nowMs)
-{
-    bool const dispel = mode == AURA_REMOVE_BY_ENEMY_SPELL;
-    if (!dispel && (mode != AURA_REMOVE_BY_DEFAULT || !CcSelfTrinketOn(unit)))
-        return;
-
-    uint64 const enemy = unit->GetGUID().GetRawValue();
-    uint32 const matchKey = unit->GetInstanceId();
-    uint32 const afterMs =
-        static_cast<uint32>(std::max<int32>(aura->GetMaxDuration() - std::max<int32>(aura->GetDuration(), 0), 0));
-    CcForEachObserver(unit, caster,
-                      [&](Player* member, CcBotState& state)
-                      {
-                          // G5a: a trinket its immunity aura already showed (CcNoteEnemyTrinket) is not counted again
-                          bool learned = true;
-                          if (dispel)
-                              state.Opponents.Dispelled(matchKey, enemy, afterMs, nowMs);
-                          else
-                              learned = state.Opponents.Trinketed(matchKey, enemy, nowMs);
-
-                          PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
-                          if (learned && memberAI && memberAI->IsPvpTestCounting())
-                              memberAI->CountTactic(dispel ? TacticCounter::OppDispels : TacticCounter::OppTrinkets);
-                      });
-    LOG_TRACE("playerbots", "CC answer: {} {} {} ({}) after {} ms, at {} ms", unit->GetName(),
-              dispel ? "dispelled" : "trinketed", aura->GetSpellInfo()->SpellName[0], caster->GetName(), afterMs,
-              nowMs);
-}
-
 // CF.340: a loss of control or a root that left a party member within CC_DISPEL_CONFIRM_MS of a counting bot's dispel
 // at it, whoever decided the dispel, counts there (cc.partnerDispel, tactics.partnerDispelMs)
 void CcCountDispelRemoval(Unit* unit, Aura const* aura)
@@ -297,46 +265,6 @@ void CcCountDispelRemoval(Unit* unit, Aura const* aura)
         state.CountedDispelTarget.Clear();
         return;
     }
-}
-
-// G5a opponent memory (Cc.OpponentMemoryEnable): an enemy player's trinket use seen by its immunity aura landing
-// (DT.12: the combat log shows it), whether or not a CC of the team was on it. Every hostile bot on the battleground
-// or arena map with the Cc tactic and DR awareness remembers it (Trinkets, LastTrinketMs: TrinketReadyMs); the same
-// use seen again by the CC it removed counts once (CcOpponentMemory::Trinketed). Matches only: the memory
-// counts per match.
-void CcNoteEnemyTrinket(Unit* unit, Aura const* aura)
-{
-    if (!unit->IsPlayer() || aura->GetCasterGUID() != unit->GetGUID())
-        return;
-
-    Map* const map = unit->GetMap();
-    if (!map || !map->IsBattlegroundOrArena())
-        return;
-
-    uint64 const enemy = unit->GetGUID().GetRawValue();
-    uint32 const matchKey = unit->GetInstanceId();
-    uint32 const nowMs = getMSTime();
-    uint32 seenBy = 0;
-    Map::PlayerList const& players = map->GetPlayers();
-    for (Map::PlayerList::const_iterator itr = players.begin(); itr != players.end(); ++itr)
-    {
-        Player* const member = itr->GetSource();
-        PlayerbotAI* const memberAI =
-            member && member != unit && member->IsHostileTo(unit) ? GET_PLAYERBOT_AI(member) : nullptr;
-        if (!memberAI || !memberAI->TacticEnabledHere(TacticId::Cc))
-            continue;
-
-        CcBotState& state = memberAI->GetTactics().GetCcState();
-        if (!state.Params.DrAware || !state.Opponents.Trinketed(matchKey, enemy, nowMs))
-            continue;
-
-        ++seenBy;
-        memberAI->CountTactic(TacticCounter::OppTrinkets);
-    }
-
-    LOG_TRACE("playerbots", "CC answer: {} used {} ({}), seen by {} bots, ready again at {} ms, at {} ms",
-              unit->GetName(), aura->GetSpellInfo()->SpellName[0], aura->GetId(), seenBy,
-              nowMs + CC_OPPONENT_TRINKET_COOLDOWN_MS, nowMs);
 }
 
 // The DR memory's feed (the aura hooks) everywhere; the damage hooks only with the harness's hooks (CS25b: every hit
@@ -386,15 +314,6 @@ public:
         if (!CcFeedOn(unit))
             return;
 
-        // G5a: an enemy's trinket use, seen by its immunity aura (a spell id test first; no DR group)
-        if (CcTrinketUseSpell(aura->GetId()))
-        {
-            if (sPlayerbotAIConfig.TacticCc.CcOpponentMemoryEnable)
-                CcNoteEnemyTrinket(unit, aura);
-
-            return;
-        }
-
         Player* caster = nullptr;
         DiminishingGroup const group = CcObservedGroup(unit, aura, caster);
         int32 const durationMs = aura->GetDuration();
@@ -414,12 +333,14 @@ public:
     }
 
     // Removed before its end (damage, dispel, trinket, death): the reset counts from now, or from the end of another
-    // aura of the group still on the unit; a dispel or a trinket goes into the opponent memory (G4c-b)
+    // aura of the group still on the unit
     void OnAuraRemove(Unit* unit, AuraApplication* aurApp, AuraRemoveMode mode) override
     {
         Aura const* const aura = aurApp->GetBase();
         // Without the damage hooks no own break is pending
-        bool const byDamage = PvpTestHooksOn() && CcConsumeOwnBreak(unit, aura, mode);
+        if (PvpTestHooksOn())
+            CcConsumeOwnBreak(unit, aura, mode);
+
         // Counted here, not at the cast: a dispel takes one of the unit's auras by chance
         if (mode == AURA_REMOVE_BY_ENEMY_SPELL && PvpTestHooksOn())
             CcCountDispelRemoval(unit, aura);
@@ -433,8 +354,7 @@ public:
         if (group == DIMINISHING_NONE)
             return;
 
-        bool const control = CcGroupLosesControl(static_cast<uint8>(group));
-        if (control)
+        if (CcGroupLosesControl(static_cast<uint8>(group)))
             CcCountHeld(unit, caster, aura);
 
         if (mode == AURA_REMOVE_BY_EXPIRE)
@@ -455,9 +375,6 @@ public:
         uint32 const nowMs = getMSTime();
         CcForEachObserver(unit, caster, [&](Player* /*member*/, CcBotState& state)
                           { state.Memory.Ended(enemy, static_cast<uint8>(group), nowMs, otherLeftMs); });
-        if (control && !byDamage && sPlayerbotAIConfig.TacticCc.CcOpponentMemoryEnable && unit->IsPlayer() &&
-            unit->GetMap()->IsBattlegroundOrArena())
-            CcNoteOpponentAnswer(unit, caster, aura, mode, nowMs);
     }
 };
 

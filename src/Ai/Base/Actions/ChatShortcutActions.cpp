@@ -50,7 +50,7 @@ bool FollowChatShortcutAction::Execute(Event event)
     Player* master = GetMaster();
     if (!master)
     {
-        // "stay" takes any requester (below), so its "follow" frees a masterless bot that waits in a dungeon
+        // "stay" takes any requester (below), so its "follow" frees a masterless bot that waits
         Player* const caller = event.getOwner();
         return caller && PlayerbotBridge::CallWaiting(botAI, caller);
     }

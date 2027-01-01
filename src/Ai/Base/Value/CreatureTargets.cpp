@@ -11,7 +11,6 @@
 #include "CreatureHealers.h"
 #include "Group.h"
 #include "GroupIntentsBot.h"
-#include "PlayerTargetPick.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
@@ -26,8 +25,6 @@ namespace
 {
 constexpr float REACH_MARGIN_YD = 5.0f;  // an enemy so far beyond the bot's range still counts as in its reach
 constexpr uint8 SKULL_ICON = 7;
-
-static_assert(CreatureTargetRules::PersonFights::DWELL_MS == TargetPick::HUMAN_DWELL_MS);
 
 // Notes what member fights now if it is a person, no creature too. The bot's notes while it fights one, else nullptr
 CreatureTargetRules::PersonFights const* NotePerson(PlayerbotAI* botAI, Player* member, uint32 nowMs)

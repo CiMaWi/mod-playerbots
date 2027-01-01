@@ -114,14 +114,8 @@ bool IsSpotNearIdleEnemy(Player* bot, GuidVector const& units, Position const& s
     });
 }
 
-bool ShouldLeavePoisonShock(Player* bot, bool rangedDpsNear, Unit* target)
+bool ShouldLeavePoisonShock(Player* bot, Unit* target)
 {
-    if (!PlayerbotAI::IsMelee(bot))
-        return true;
-
-    if (!rangedDpsNear)
-        return false;
-
     // The tank holding another mob beside a sludge takes the pulse rather than leave it.
     return !PlayerbotAI::IsTank(bot) || !target || HasPoisonShock(target);
 }

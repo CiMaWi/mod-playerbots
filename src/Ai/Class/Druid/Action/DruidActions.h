@@ -358,7 +358,7 @@ class CastPartyNourishAction : public HealPartyMemberAction
 {
 public:
     CastPartyNourishAction(PlayerbotAI* botAI)
-        : HealPartyMemberAction(botAI, "nourish", 25.0f, HealingManaEfficiency::LOW)
+        : HealPartyMemberAction(botAI, "nourish", 25.0f, HealingManaEfficiency::MEDIUM)
     {
     }
 };

@@ -8,6 +8,8 @@
 
 #include "Awareness.h"
 #include "Playerbots.h"
+#include "RogueFinishingActions.h"
+#include "RogueOpeningRules.h"
 #include "RogueSapRules.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -63,6 +65,13 @@ bool CastSapAction::isUseful()
 {
     Unit* target = AI_VALUE(Unit*, "current target");
     return target && rogue::SapRules::Due(target->IsInCombatWith(bot)) && CastSpellAction::isUseful();
+}
+
+bool CastSliceAndDiceAction::isUseful()
+{
+    Unit* target = AI_VALUE(Unit*, "current target");
+    return !rogue::EnergyIsOpeners(target && target->IsPlayer(), bot->HasStealthAura()) &&
+           CastMeleeSpellAction::isUseful();
 }
 
 ReachSapTargetAction::ReachSapTargetAction(PlayerbotAI* botAI)

@@ -63,7 +63,7 @@ struct PvpTestPlan
     uint8 SkillLow = 0;
     // tacticsA=, tuneA=, withoutA= and their B: the same for every match of the plan (the skills are SkillHigh/Low)
     PvpTestSidesSettings Settings;
-    // trace=1: every match of the plan asks for a natural trace (G0e)
+    // trace=1: every match of the plan asks for a trace (PvpTestArenaParams::Trace)
     bool Trace = false;
     std::string WaitReason;  // why the last draw gave no roster (a comp short of bots), empty when it did
     ObjectGuid Issuer;

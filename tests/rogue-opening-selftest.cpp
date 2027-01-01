@@ -50,7 +50,8 @@ void TestHold()
           "2.7 s, still short of energy: waits on");
     rogue::OpeningHold drained = tired;
     Check(!tired.Waits(true, 60, 7800), "energy for an opener and none landed: goes on");
-    Check(drained.Waits(true, 59, 8600) && !drained.Waits(true, 59, 9000), "4 s without energy: goes on");
+    Check(drained.Waits(true, 59, 9500) && drained.Waits(true, 59, 10900), "from empty the energy takes 6 s: waits on");
+    Check(!drained.Waits(true, 59, 11000), "6 s without energy: goes on");
 
     rogue::OpeningHold wrap;
     Check(wrap.Waits(true, 100, 0xFFFFFF00u), "before the clock wraps: waits");
@@ -79,6 +80,14 @@ void TestSecondOpening()
     Check(!rogue::OpensAgain(30.0f, false), "no player attacks: no");
 }
 
+// Asked again when the points are spent: a Vanish of the same look puts the rogue into stealth after the row's trigger
+void TestOpenerEnergy()
+{
+    Check(rogue::EnergyIsOpeners(true, true), "stealthed before a player: the energy is the opener's");
+    Check(!rogue::EnergyIsOpeners(true, false), "seen: free");
+    Check(!rogue::EnergyIsOpeners(false, true), "stealthed before a creature: free");
+}
+
 }  // namespace
 
 int main()
@@ -86,6 +95,7 @@ int main()
     TestHold();
     TestOpenerHolds();
     TestSecondOpening();
+    TestOpenerEnergy();
     std::printf("rogue-opening: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

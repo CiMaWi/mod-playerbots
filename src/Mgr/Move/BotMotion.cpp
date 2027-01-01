@@ -550,11 +550,11 @@ bool WaitsForLast(PlayerbotAI* botAI, LastMovement const& last, MovementPriority
     return BotMotionRules::WaitsForLast(now.record, last.hold, priority, now.look, getMSTime());
 }
 
-bool LaunchWaits(PlayerbotAI* botAI, LastMovement const& last, MovementPriority priority, bool renews)
+bool LaunchWaits(PlayerbotAI* botAI, LastMovement const& last, MovementPriority priority)
 {
     Settled const now = SettledWalk(botAI, last);
     return BotMotionRules::LaunchWaits(now.record, last.hold, priority, now.look, getMSTime(),
-                                       sPlayerbotAIConfig.MaxWaitForMove, renews);
+                                       sPlayerbotAIConfig.MaxWaitForMove);
 }
 
 void HoldForWalk(PlayerbotAI* botAI, LastMovement& last)

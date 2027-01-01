@@ -7,6 +7,10 @@
 #ifndef PLAYERBOTS_ISLERULES_H
 #define PLAYERBOTS_ISLERULES_H
 
+#include <algorithm>
+#include <array>
+#include <span>
+
 #include "SideTasks.h"
 
 // What a side of Isle of Conquest does on foot, from what every player's map shows. Free of game types
@@ -21,6 +25,26 @@ constexpr PlaceId GATE = 8;       // before their gate, where our engines stand
 constexpr PlaceId OUR_KEEP = 9;   // before our commander
 constexpr PlaceId OUR_WALL = 10;  // the guns that look at their engines
 constexpr PlaceId THEIR_ENGINE = 11;
+
+// A portal out of a keep: where it is taken, and the yards on foot from where it leads to the places in PORTAL_GOALS
+constexpr std::array<Point, 5> PORTAL_GOALS = {Point{1269.5f, -400.8f}, Point{251.0f, -1159.3f}, Point{726.4f, -360.2f},
+                                               Point{807.8f, -1000.1f}, Point{776.2f, -804.3f}};
+struct WayOut
+{
+    Point At;
+    std::array<float, PORTAL_GOALS.size()> Yards = {};
+};
+
+// The one with the shortest way to the goal, which is seldom the nearest one: two lead out at the side of the keep and
+// round it. Yards are the walking mesh's; for a goal elsewhere the place nearest to it stands
+inline size_t BestWayOut(std::span<WayOut const> ways, Point const& from, Point const& goal)
+{
+    auto const place = std::ranges::min_element(PORTAL_GOALS, {}, [&](Point const& at) { return Straight(at, goal); });
+    size_t const number = static_cast<size_t>(place - PORTAL_GOALS.begin());
+    auto const best = std::ranges::min_element(
+        ways, {}, [&](WayOut const& way) { return Straight(from, way.At) + way.Yards[number]; });
+    return static_cast<size_t>(best - ways.begin());
+}
 
 struct Node
 {

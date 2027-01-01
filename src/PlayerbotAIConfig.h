@@ -130,7 +130,6 @@ struct SkillGrowthParams;
 struct TacticGateParams;
 struct TestPlayerConfig;
 struct TraceConfig;
-struct TrackConfig;
 struct TurnConfig;
 struct UpkeepConfig;
 struct WorldPvpConfig;
@@ -435,18 +434,13 @@ public:
     ArenaOnlyConfig& ArenaOnly;
     // Playerbots.Tactics.<Name>.*: each tactic's skill gate values
     TacticsConfig& Tactics;
-    // The check hook's follower table (TacticFollowers.h, CS5 design 6.4): per context, the followers whose guard can
-    // pass, from the switches and scopes at load and reload
-    std::array<bool, TACTIC_CONTEXT_COUNT> TacticFollowersFor{};
     // The retired keys of removed tactics (ArenaFocusConfig.h)
     FocusConfig& TacticFocus;
     CcConfig& TacticCc;
     // Playerbots.Tactics.Fake.* (G5e): the numbers of the fake casts (NaturalCast.h)
     FakeConfig& TacticFake;
-    // Playerbots.Natural.Facing.* (G2a) and .Track.* (G2b): natural turning and chasing in PvP (NaturalTurn.h,
-    // NaturalMove.h); Enable 0 keeps the instant facing snap and the exact chase point
+    // Playerbots.Natural.Facing.* (G2a): natural turning in PvP (NaturalTurn.h); Enable 0 keeps the instant facing snap
     TurnConfig& NaturalFacing;
-    TrackConfig& NaturalTrack;
     // Playerbots.WorldTravel.*: honest travel of persistent bots (sight rule, corpse runs, stuck spots)
     WorldTravelConfig& WorldTravel;
     // Honest upkeep of persistent bots: the training reserve and the flight numbers (UpkeepConfig.h, no conf key)

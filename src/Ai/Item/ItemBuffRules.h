@@ -89,6 +89,28 @@ inline bool AheadOfWord(std::string_view word, Ahead& ahead)
     return false;
 }
 
+// What a bot can tell of the time ahead; a match includes an arena
+struct AheadSignals
+{
+    bool inBattleground{false};  // the bot is in a match
+    bool queued{false};          // for a battleground or an arena
+    bool queuedForBattleground{false};
+    bool inDungeon{false};
+    bool inGroup{false};  // with another member
+};
+
+// An arena takes the long buffs away at the gate: while the bot is only queued for one, nothing is ahead, in a team too
+constexpr Ahead LiveAhead(AheadSignals const& signals)
+{
+    if (signals.inBattleground || signals.queuedForBattleground)
+        return Ahead::Battleground;
+    if (signals.queued)
+        return Ahead::None;
+    if (signals.inDungeon)
+        return Ahead::Dungeon;
+    return signals.inGroup ? Ahead::Group : Ahead::None;
+}
+
 // Per Ahead (none dungeon elite group bg): the danger handed to the spend rule (a gate), the share of the time ahead a
 // buff saves (faster kills, fewer deaths and wipes) and the minutes ahead when the caller knows none
 constexpr std::array<float, AHEAD_COUNT> AHEAD_DANGER = {0.0f, 0.5f, 0.6f, 0.3f, 0.5f};

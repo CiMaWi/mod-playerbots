@@ -6,6 +6,7 @@
 
 #include "MaraTriggers.h"
 #include "EncounterHelpers.h"
+#include "MaraRules.h"
 #include "MaraShared.h"
 #include "Playerbots.h"
 #include "Timer.h"
@@ -14,11 +15,12 @@ using namespace Maraudon;
 
 bool MaraudonPoisonShockTrigger::IsActive()
 {
-    auto const& attackers = AI_VALUE_REF(GuidVector, "attackers");
-    if (!GetNearestPoisonShockMob(bot, attackers, PoisonShockRadius() + POISON_SHOCK_MARGIN))
+    GuidVector const leave = SludgesToLeave(PlayerbotAI::IsMelee(bot), AI_VALUE_REF(GuidVector, "attackers"),
+                                            AI_VALUE_REF(GuidVector, "maraudon ranged dps targets"));
+    if (!GetNearestPoisonShockMob(bot, leave, PoisonShockRadius() + POISON_SHOCK_MARGIN))
         return false;
 
-    return ShouldLeavePoisonShock(bot, AI_VALUE(bool, "maraudon ranged dps near"), AI_VALUE(Unit*, "current target"));
+    return ShouldLeavePoisonShock(bot, AI_VALUE(Unit*, "current target"));
 }
 
 bool MaraudonPetHazardTrigger::IsActive()

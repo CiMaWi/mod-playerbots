@@ -3909,10 +3909,12 @@ inline bool StayOver(bool shared, bool askerWith, std::uint32_t sinceMs, std::ui
     return leaves || (shared ? !askerWith : nowMs - sinceMs >= PAUSE_MS);
 }
 
-// Groups-4 GD.1: whether a call ("follow", "come to me") ends the wait at once, however far the caller is. In a dungeon
-// no trip starts, so BridgeCheck would refuse the call from beyond GIVER_YARDS: the freed bot walks after its party
-// instead. callerWith: the caller is in the bot's group and on its map
-inline bool CallEndsStay(bool waits, bool callerWith, bool inDungeon) { return waits && callerWith && inDungeon; }
+// Groups-4 GD.1: whether a call ("follow", "come to me") ends the wait at once, wherever it is said and however far the
+// caller is: the freed bot walks after its party. Whether it may make a trip is BridgeCheck's matter. callerWith: the
+// caller is in the bot's group and on its map
+constexpr bool CallEndsStay(bool waits, bool callerWith) { return waits && callerWith; }
+static_assert(CallEndsStay(true, true) && !CallEndsStay(false, true) && !CallEndsStay(true, false),
+              "a call of the bot's own group and map ends a wait, and nothing else does");
 
 // The published view no longer shows the bot's slot or pause: a goal's end or a pause's end publishes at the next
 // idle, also when the bot then waits for its plan (a wait publishes nothing until the job's answer)

@@ -60,9 +60,6 @@ constexpr uint64 CcMechanicMask =
 constexpr std::chrono::hours MaxAge{3};
 // As MatchLog's captures: no fewer than a run plays at once (256), since a match with trace=1 always keeps its trace
 constexpr size_t MaxLiveTraces = 256;
-constexpr uint32 PositionEveryMs = 1000;
-// Rows only deaths may use once the others have reached the caps
-constexpr uint32 MaxDeathReserve = 16;
 // Estimated bytes (upper bounds for guids and times of up to 7 digits): the line without rows (header, up to 10
 // units, the end and truncated rows), and each row by kind
 constexpr size_t BaseBytes = 1536;
@@ -76,10 +73,10 @@ size_t RowBytes(TraceKind kind)
     switch (kind)
     {
         case TraceKind::Pos:
-            return 96;
+            return MatchTraceRules::PLACE_BYTES;
         case TraceKind::CastStart:
         case TraceKind::CastFinish:
-            return 80;
+            return MatchTraceRules::CAST_BYTES;
         case TraceKind::Cancel:
             return 72;
         case TraceKind::CcOn:
@@ -252,7 +249,7 @@ uint32 ArenaKeyOfAny(Unit const* unit)
 }
 
 // The filter of the hooks, cheapest test first, no lock: the key of the traced arena a player is in, else 0. Pets and
-// totems are not participants. The natural tracer (G0e) replaces this predicate with "a traced unit".
+// totems are not participants.
 uint32 ArenaKeyOf(Unit const* unit)
 {
     return LiveCount.load(std::memory_order_relaxed) && unit && unit->IsPlayer() ? ArenaKeyOfAny(unit) : 0;
@@ -417,7 +414,8 @@ void OnArenaMapUpdate(Map* map)
                 return;
             }
 
-            found->second.NextPositionMs = elapsed - elapsed % PositionEveryMs + PositionEveryMs;
+            uint32 const every = found->second.Trace->PlaceEveryMs();
+            found->second.NextPositionMs = elapsed - elapsed % every + every;
         }
     }
 
@@ -444,6 +442,10 @@ void OnArenaMapUpdate(Map* map)
         row.Kind = TraceKind::Pos;
         row.Guid = guid.GetCounter();
         row.Extra = static_cast<uint8>(std::min(100L, std::lround(player->GetHealthPct())));
+        row.Extra2 = static_cast<uint8>(std::min(100L, std::lround(player->GetPowerPct(POWER_MANA))));
+        row.Other = player->GetTarget().IsPlayer() ? player->GetTarget().GetCounter() : 0;
+        row.Spell = player->GetUnitMovementFlags();
+        row.With = player->isMoving() ? 1 : 0;
         row.X = player->GetPositionX();
         row.Y = player->GetPositionY();
         row.Z = player->GetPositionZ();
@@ -491,14 +493,13 @@ std::string TraceRowJson(TraceRow const& row)
     switch (row.Kind)
     {
         case TraceKind::Pos:
-            return Acore::StringFormat(
-                "{{\"t\":{},\"k\":\"pos\",\"u\":{},\"x\":{:.1f},\"y\":{:.1f},\"z\":{:.1f},\"o\":{:.2f},\"hp\":{}}}",
-                row.Ms, row.Guid, row.X, row.Y, row.Z, row.O, static_cast<uint32>(row.Extra));
+            return MatchTraceRules::PlaceJson(
+                row.Ms, row.Guid,
+                {row.X, row.Y, row.Z, row.O, row.Extra, row.Extra2, row.Other, row.Spell, row.With != 0});
         case TraceKind::CastStart:
         case TraceKind::CastFinish:
-            return Acore::StringFormat("{{\"t\":{},\"k\":\"{}\",\"u\":{},\"spell\":{},\"tgt\":{}}}", row.Ms,
-                                       row.Kind == TraceKind::CastStart ? "cast_start" : "cast_finish", row.Guid,
-                                       row.Spell, row.Other);
+            return MatchTraceRules::CastJson(row.Ms, row.Guid, row.Kind == TraceKind::CastStart, row.Spell, row.Other,
+                                             row.With);
         case TraceKind::Cancel:
             return Acore::StringFormat("{{\"t\":{},\"k\":\"cancel\",\"u\":{},\"spell\":{},\"self\":{}}}", row.Ms,
                                        row.Guid, row.Spell, row.Extra ? "true" : "false");
@@ -536,40 +537,21 @@ MatchTrace::MatchTrace(std::string matchId, uint32 every, uint32 maxEvents, uint
       _every(every),
       _maxEvents(std::max<uint32>(maxEvents, 16)),
       _maxBytes(std::max<uint32>(maxBytes, 4096)),
-      _bytes(BaseBytes)
+      _budget(_maxEvents, _maxBytes, MatchTraceRules::MAX_PLACES, BaseBytes, DeathBytes)
 {
-    _reserve = std::min<uint32>(MaxDeathReserve, _maxEvents / 4);
     _time = PvpTestRecordWriter::IsoTimeNow();
 }
 
 bool MatchTrace::Push(TraceRow const& row)
 {
-    bool const death = row.Kind == TraceKind::Death;
-    size_t const bytes = RowBytes(row.Kind);
-    size_t const eventLimit = death ? _maxEvents : _maxEvents - _reserve;
-    size_t const byteLimit = death ? _maxBytes : _maxBytes - _reserve * DeathBytes;
-    char const* reason = nullptr;
-    if (_truncated && !death)
-        reason = _reason;
-    else if (_rows.size() >= eventLimit)
-        reason = "events";
-    else if (_bytes + bytes > byteLimit)
-        reason = "bytes";
-
-    if (reason)
-    {
-        ++_dropped;
-        if (!_truncated)
-        {
-            _truncated = true;
-            _reason = reason;
-        }
-
+    using MatchTraceRules::RowClass;
+    RowClass const type = row.Kind == TraceKind::Death ? RowClass::Death
+                          : row.Kind == TraceKind::Pos ? RowClass::Place
+                                                       : RowClass::Event;
+    if (!_budget.Take(type, RowBytes(row.Kind)))
         return false;
-    }
 
     _rows.push_back(row);
-    _bytes += bytes;
     return true;
 }
 
@@ -595,17 +577,17 @@ void MatchTrace::Finish(PvpTestMatchRecord const& record, uint32 endMs)
 std::string MatchTrace::ToJson() const
 {
     std::string json;
-    json.reserve(_bytes + 256);
+    json.reserve(EstimatedBytes() + 256);
     json += Acore::StringFormat(
         "{{\"schema\":1,\"kind\":\"trace\",\"matchId\":{},\"server\":{},\"time\":{},\"map\":{},\"arenaType\":{},"
         "\"rated\":{},\"everyN\":{},\"forced\":{},\"rows\":[\"occasion\",\"claim\",\"interrupt\"],"
-        "\"durationMs\":{},\"winnerSide\":{},\"maxEvents\":{},\"maxBytes\":{},"
+        "\"durationMs\":{},\"winnerSide\":{},\"maxEvents\":{},\"maxBytes\":{},\"maxPlaces\":{},\"posEveryMs\":{},"
         "\"eventCount\":{},\"truncated\":{},\"droppedEvents\":{},\"units\":[",
         PvpTestRecordWriter::JsonQuote(_matchId), PvpTestRecordWriter::JsonQuote(_server),
         PvpTestRecordWriter::JsonQuote(_time), PvpTestRecordWriter::JsonQuote(_map), static_cast<uint32>(_arenaType),
         _rated ? "true" : "false", _every, _forced ? "true" : "false", _endMs,
-        PvpTestRecordWriter::JsonQuote(_winnerSide), _maxEvents, _maxBytes, _rows.size(), _truncated ? "true" : "false",
-        _dropped);
+        PvpTestRecordWriter::JsonQuote(_winnerSide), _maxEvents, _maxBytes, MatchTraceRules::MAX_PLACES, PlaceEveryMs(),
+        _rows.size(), Truncated() ? "true" : "false", Dropped());
     for (size_t index = 0; index < _units.size(); ++index)
     {
         TraceUnit const& unit = _units[index];
@@ -623,9 +605,9 @@ std::string MatchTrace::ToJson() const
 
     json += Acore::StringFormat("{{\"t\":{},\"k\":\"end\",\"winnerSide\":{}}}", _endMs,
                                 PvpTestRecordWriter::JsonQuote(_winnerSide));
-    if (_truncated)
+    if (Truncated())
         json += Acore::StringFormat(",{{\"t\":{},\"k\":\"truncated\",\"reason\":\"{}\",\"dropped\":{}}}", _endMs,
-                                    _reason, _dropped);
+                                    _budget.Reason(), Dropped());
 
     json += "]}";
     return json;
@@ -839,7 +821,7 @@ bool MatchTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*args*
     check(line.find("\"k\":\"cc_on\",\"u\":11,\"by\":22,\"spell\":118,\"mech\":\"polymorph\"") != std::string::npos &&
               line.find("\"how\":\"expire\"") != std::string::npos &&
               line.find("\"cat\":\"interrupt\"") != std::string::npos &&
-              line.find("\"x\":-1234.6") != std::string::npos,
+              line.find("\"x\":-1234.56") != std::string::npos,
           "the rows carry their fields");
     check(
         line.find("\"k\":\"occasion\",\"u\":11,\"kind\":\"dangerCrossed\"") != std::string::npos &&
@@ -863,6 +845,7 @@ bool MatchTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*args*
     for (uint32 n = 0; n < 100; ++n)
     {
         TraceRow row;
+        row.Kind = TraceKind::CastFinish;
         row.Ms = n * 10;
         row.Guid = 11;
         cut.Push(row);
@@ -892,13 +875,12 @@ bool MatchTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*args*
     for (uint32 n = 0; n < 200; ++n)
     {
         TraceRow row;
+        row.Kind = TraceKind::CastStart;
         row.Ms = n * 1000;
         row.Guid = 1234567;
-        row.X = -12345.6f;
-        row.Y = -12345.6f;
-        row.Z = -1234.5f;
-        row.O = 6.28f;
-        row.Extra = 100;
+        row.Other = 7654321;
+        row.Spell = 999999;
+        row.With = 999999;
         byteCapped.Push(row);
     }
 
@@ -1055,6 +1037,7 @@ private:
         row.Guid = caster->GetGUID().GetCounter();
         row.Spell = spellInfo ? spellInfo->Id : 0;
         row.Other = PlayerCounter(ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID()));
+        row.With = kind == TraceKind::CastStart ? static_cast<uint32>(spell->GetCastTime()) : 0;
         PushRow(key, row);
     }
 };

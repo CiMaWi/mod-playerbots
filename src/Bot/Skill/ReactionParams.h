@@ -91,10 +91,8 @@ enum class ReactionThinkDepth : uint8
 //   kick's cooldown or the GCD would land only within BusyMarginMs of the cast's end or after it is dropped, when
 //   being busy is what makes it late (one late from its reaction alone is tried). The trace's busy field: 2 is
 //   such a kick; own: ms of own cast within the event.
-// Memory (DT.12): per bot and match (cleared when it ends), the cast bars the bot sees on its target and
-//   attackers (at most 8 enemies) at its own checks; a bar gone before its end without a visible interrupt
-//   (school lock, silence, stun, fear, death) is a cancel. The fake rate counts from MinCasts (1-100) casts; a
-//   bar gone within EndToleranceMs of its end finished. Anticipate reads it.
+// Memory (DT.12): per bot and match (cleared when it ends), the last two casts the bot saw each enemy begin (at most
+//   8 enemies, SeenBars); two bars that end within EndToleranceMs are the same. Anticipate reads it.
 // Movement: avoid aoe as a reaction, stamped with the ground effect's start (a trap or trigger NPC: the first
 //   look); every bot has it where the steering layer asks the engine's multipliers about avoid aoe (CF.115).
 // .playerbots tactics show <bot> lists the bot's prices.
@@ -165,8 +163,7 @@ struct ReactionReevalParams
 
 struct ReactionMemoryParams  // G0h3-b
 {
-    // The fake-cast rate counts from MinCasts casts seen; a cast gone within EndToleranceMs of its bar's end finished
-    uint32 MinCasts = 3;
+    // Two bars of one spell that end within EndToleranceMs are the same cast
     uint32 EndToleranceMs = 150;
 };
 

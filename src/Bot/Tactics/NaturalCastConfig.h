@@ -20,7 +20,7 @@ struct ConfigFamily;
 // fight could kick it (its class has a kick aimed at one enemy; it is within that kick's reach (melee 5, Wind Shear
 // 25, Counterspell and Silence 30, Silencing Shot 35 yards) capped at KickerRangeYards, plus KickerRangeSlackYards;
 // and it faces the bot or targets it when KickerNeedFacing is 1) and has seen no kick used within KickSeenMs (bots
-// from KickMemoryFromSkill remember the kicks they saw used within 40 yards); it then fakes with the chance
+// from KickMemoryFromSkill remember the kicks they saw used); it then fakes with the chance
 // ChancePctAtSkill70..99 per cent and cancels the cast at a drawn point of the bar (CancelPctAtPatience0..100 per cent
 // of the cast time, log-normal spread CancelSigmaPct; never earlier than CancelMinMs into the cast and never within
 // CancelMinLeftMs of its end), on the bot's first update at that instant, if the kicker still threatens it (else the

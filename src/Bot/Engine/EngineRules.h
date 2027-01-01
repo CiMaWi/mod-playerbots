@@ -15,7 +15,8 @@
 
 // When an attacked bot enters its combat engine, waits or leaves (combat-foundation CF9e, PLAN §3.11): one rule,
 // asked right after the scheduler's events, so no action delay, cast wait or multiplier can hold it. The first step
-// that applies decides; steps 4 to 6 only in the open world (CF9d wired step 6, the drop, and removed the release).
+// that applies decides; steps 4 to 6 only in the open world (CF9d wired step 6, the drop, and removed the release), but
+// for step 6's drop of a chosen creature nobody fights, which holds in instances too (ChosenUnfought).
 // Pure rules: no bots, no server, so tests/engine-rules-selftest.cpp drives them.
 namespace EngineRules
 {
@@ -526,6 +527,7 @@ struct Facts
     bool victimMarked = false;        // a creature that evades every attack now (its reach mark or its evade state)
     std::uint32_t victimStillMs = 0;  // since the measured unit's pick or its health's last fall
     std::uint32_t readyMs = 0;        // since the bot could begin (ReadySince)
+    bool waits = false;               // told to wait, or a neighbour to hold first (ReadySince)
     bool pulls = false;               // a pull is under way
     bool victimFell = false;          // its health fell since its pick
     bool victimFought = false;        // the measured unit fights somebody, or its health fell since its pick
@@ -938,6 +940,29 @@ inline bool AnswerHidden(Facts const& facts, Memory& memory, std::uint64_t nowMs
     return true;
 }
 
+// A chosen creature nobody fights, for VICTIM_MS: no combat came, no blow fell and it fights nobody (dungeons-5 DN11).
+// The one drop in an instance: its driver chooses the creatures and holds the party, but nothing of it ends the combat
+// engine without the combat flag. A pull, an order to wait, a neighbour held first and stealth are waits with a reason
+inline bool ChosenUnfought(Facts const& facts)
+{
+    return facts.engineInCombat && !facts.flag && facts.victim && facts.victimCreature && !facts.victimFought &&
+           !facts.waits && !facts.pulls && !facts.stealthed && facts.cast.state == CastState::None &&
+           facts.victimStillMs >= VICTIM_MS;
+}
+
+// Step 6's act: the measured unit is let go and marked
+inline Decision DropVictim(Facts const& facts, bool wayClosed)
+{
+    Decision decision;
+    decision.wayClosed = wayClosed;
+    decision.step = Step::Drop;
+    decision.act = Act::Drop;
+    decision.row = true;
+    decision.unit = VICTIM;
+    decision.valueMs = facts.victimStillMs;
+    return decision;
+}
+
 // Step 5's leave condition, in one place: a lasting refusal among the attackers from T + UNFIGHTABLE_MS, whatever
 // the refusal from T + PASSING_MS, and no fight in progress (R1: a bot past its bound leaves once its fight ends or
 // stalls; T runs on through the fight)
@@ -1014,10 +1039,11 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
     }
     memory.lastHold = Held::None;
 
+    // In an instance the fights are its driver's, but for a chosen one that never begins
     if (facts.instanced)
     {
         memory.unfightable = false;
-        return decision;
+        return ChosenUnfought(facts) ? DropVictim(facts, false) : decision;
     }
 
     // Step 4: a fightable attacker and the engine not in combat: the nearest fightable one
@@ -1098,14 +1124,7 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
     if (ShotFromClosed(facts) && AnswerShot(facts, memory, nowMs, decision))
         return decision;
     if (outOfWay || (facts.victim && facts.victimCreature && facts.victimStillMs >= VICTIM_MS))
-    {
-        decision.wayClosed = outOfWay;
-        decision.step = Step::Drop;
-        decision.act = Act::Drop;
-        decision.row = true;
-        decision.unit = VICTIM;
-        decision.valueMs = facts.victimStillMs;
-    }
+        return DropVictim(facts, outOfWay);
     return decision;
 }
 

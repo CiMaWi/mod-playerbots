@@ -132,12 +132,9 @@ public:
                                                          std::vector<uint8>& stepOfTier);
     // Pure: BelowCap of the offers, by entry
     static std::vector<CatalogueItem> BuildBelowCap(std::vector<Offer> const& offers, uint32 cap);
-    // Made-up offers, no game state (".playerbots pvpgear selftest")
-    static void Selftest(std::function<void(bool, std::string const&)> const& check);
 
 private:
     PvpCatalogue() = default;
-    static void SelftestSteps(std::function<void(bool, std::string const&)> const& check);
 
     bool _loaded = false;
     std::vector<std::string> _tierNames;

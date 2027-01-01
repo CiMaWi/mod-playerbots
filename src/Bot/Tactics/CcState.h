@@ -20,14 +20,14 @@
 // table, the ready mask and the trigger's last answer. Touched by the bot's own update and by the aura hooks on the
 // bot's map thread; the GM commands read and force it on the world thread while the maps wait (C3). GUIDs only.
 
-constexpr uint32 CC_READY_REFRESH_MS = 250;     // the ready mask and the trigger's answer live this long
-constexpr uint32 CC_TABLE_REFRESH_MS = 60000;   // the table is also rebuilt this often (a respec at the same level)
-constexpr uint32 CC_TARGET_KEEP_MS = 3000;      // a CC target outside a moon is kept this long, so it does not flip
-constexpr uint32 CC_FAILED_BACKOFF_MS = 1500;   // a row whose cast failed waits this long
-constexpr uint32 CC_REFUSED_WAIT_MS = 700;      // a row that cannot be cast now waits this long
-constexpr uint32 CC_EXCLUDE_REFRESH_MS = 250;   // the OwnCc exclusion list lives this long (G4b-b)
-constexpr uint8 CC_KILL_WINDOW_PCT = 50;        // the bot's target at or below it opens the kill window (CcHolds)
-constexpr uint32 CC_DISPEL_CONFIRM_MS = 1000;   // a CC that goes this long after a dispel's cast is its work
+constexpr uint32 CC_READY_REFRESH_MS = 250;    // the ready mask and the trigger's answer live this long
+constexpr uint32 CC_TABLE_REFRESH_MS = 60000;  // the table is also rebuilt this often (a respec at the same level)
+constexpr uint32 CC_TARGET_KEEP_MS = 3000;     // a CC target outside a moon is kept this long, so it does not flip
+constexpr uint32 CC_FAILED_BACKOFF_MS = 1500;  // a row whose cast failed waits this long
+constexpr uint32 CC_REFUSED_WAIT_MS = 700;     // a row that cannot be cast now waits this long
+constexpr uint32 CC_EXCLUDE_REFRESH_MS = 250;  // the OwnCc exclusion list lives this long (G4b-b)
+constexpr uint8 CC_KILL_WINDOW_PCT = 50;       // the bot's target at or below it opens the kill window (CcHolds)
+constexpr uint32 CC_DISPEL_CONFIRM_MS = 1000;  // a CC that goes this long after a dispel's cast is its work
 
 struct CcBotState
 {
@@ -66,9 +66,6 @@ struct CcBotState
     void const* OwnBreakAura = nullptr;
     time_t OwnBreakApplyTime = 0;
     bool TeamCcCasting = false;  // G4d-c: inside team cc's CastSpell (the CC immune line names the tactic's casts)
-    // G4c-b: what the bot saw of each enemy's dispels and trinkets of the team's CC this match (the aura hooks of the
-    // team's bots on the map, Cc.OpponentMemoryEnable)
-    CcOpponentMemory Opponents;
     // CF.340, while the harness counts: the bot's last dispel at a party member, whoever decided it (cc.partnerDispel),
     // and the age of its worst CC at its last break cast (breakMs)
     ObjectGuid CountedDispelTarget;
