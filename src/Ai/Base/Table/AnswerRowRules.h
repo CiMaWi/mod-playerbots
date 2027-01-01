@@ -101,7 +101,8 @@ struct RowAnswer
 };
 
 // An action has one answer, whichever of its rows pushed it: the engine's queue merges their pushes. The topmost row
-// that waits gives it
+// that waits gives it, but a row against a cast at the bot goes before the others: without a cast it dates from the
+// bot's danger as they do
 constexpr RowAnswer OfTable(spec::TableView const& table, std::string_view action)
 {
     RowAnswer found;
@@ -111,9 +112,9 @@ constexpr RowAnswer OfTable(spec::TableView const& table, std::string_view actio
             continue;
 
         found.Named = true;
-        found.Answer = OfRow(table.rows[i]);
-        if (found.Answer.Category != SkillNoticeCategory::None)
-            break;
+        ActionAnswer const answer = OfRow(table.rows[i]);
+        if (found.Answer.Category == SkillNoticeCategory::None || answer == WARD)
+            found.Answer = answer;
     }
     return found;
 }

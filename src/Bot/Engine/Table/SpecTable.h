@@ -1250,6 +1250,17 @@ inline bool ParseRowSource(std::string_view source, std::string_view& strategy, 
            ParseRowQualifier(source.substr(0, source.find(' ', hash)), strategy, index);
 }
 
+// A Defensive row that stands in arenas only: a short-cooldown protection asked beside the class's old rows, whose tune
+// key `def.sees` takes it out (pvp-2 VZ10; Survival::SmallDefences). Who reads the rows without their terms asks this
+inline constexpr std::string_view SMALL_DEFENCE = "small defence";
+constexpr bool IsSmallDefence(Row const& row)
+{
+    for (std::uint8_t i = 0; i < row.whenCount; ++i)
+        if (row.when[i].atom == Atom::Trigger && row.when[i].name == SMALL_DEFENCE)
+            return true;
+    return false;
+}
+
 // The kinds the reaction engine asks while the bot casts or channels (CF.81): the generator also emits their rows from
 // InitReactionTriggers; the combat engine keeps them for every other moment
 constexpr bool IsCastReaction(Kind kind) { return kind == Kind::Defensive || kind == Kind::Interrupt; }

@@ -38,6 +38,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Steering.h"
+#include "SurvivalPick.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "TravelGraph.h"
@@ -305,7 +306,8 @@ void ReadFlightTools(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_
                              (row.kind == spec::Kind::Heal &&
                               (row.scope == spec::HealScope::One || row.scope == spec::HealScope::Self)) ||
                              (row.kind == spec::Kind::MoveTool && row.purpose != spec::Purpose::Close);
-        if (!purpose || (getFree && freed) || strategy->StandingAt(i, nowMs) != spec::Standing::Known)
+        if (!purpose || (getFree && freed) || (spec::IsSmallDefence(row) && !Survival::SmallDefences(botAI)) ||
+            strategy->StandingAt(i, nowMs) != spec::Standing::Known)
             continue;
         CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row.action)));
         uint32 const id = cast ? context->GetValue<uint32>("spell id", cast->getSpell())->Get() : 0;

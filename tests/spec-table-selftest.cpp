@@ -2597,6 +2597,18 @@ void TestRogueUtility()
     {
         Check(tricksOk(view), std::string(view.name) + ": Tricks on a damage dealer below the tank's, grouped");
         Check(dismantleOk(view), std::string(view.name) + ": Dismantle is a Medium Defensive row");
+        // pvp-2 VZ10: at critical health everywhere, in arenas at low health already
+        auto const cloak = [&view](spec::HealthTier tier, bool small)
+        {
+            return std::count_if(view.rows, view.rows + view.count,
+                                 [&](spec::Row const& row)
+                                 {
+                                     return row.action == "cloak of shadows" && row.kind == spec::Kind::Defensive &&
+                                            row.health == tier && spec::IsSmallDefence(row) == small;
+                                 }) == 1;
+        };
+        Check(cloak(spec::HealthTier::Critical, false) && cloak(spec::HealthTier::Low, true),
+              std::string(view.name) + ": Cloak of Shadows critical, and low as a small defence");
     }
     static constexpr auto dpsFirst =
         spec::Rows(spec::Cooldown("tricks of the trade on dps", spec::CooldownUse::Damage).When(spec::Grouped()),
@@ -2636,7 +2648,7 @@ void TestSurvivalTools()
                 tools.push_back({view, action, kind});
     };
     all({deathknight::BloodTable.View(), deathknight::FrostTable.View(), deathknight::UnholyTable.View()},
-        {{"icebound fortitude", self}, {"death pact", self}});
+        {{"icebound fortitude", self}, {"death pact", self}, {"anti-magic shell", self}});
     all({deathknight::BloodTable.View()}, {{"vampiric blood", self}, {"rune tap", self}});
     all({deathknight::UnholyTable.View()}, {{"anti-magic zone", self}});
     all({druid::BalanceTable.View(), druid::BearTable.View(), druid::CatTable.View(), druid::RestoTable.View()},

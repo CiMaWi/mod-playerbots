@@ -36,6 +36,7 @@
 #include "PvpPlace.h"
 #include "QuestGroupBoard.h"
 #include "SharedDefines.h"
+#include "SurvivalPick.h"
 #include "TargetValue.h"
 #include "TemporarySummon.h"
 #include "TestConstraints.h"
@@ -74,6 +75,8 @@ bool NoPetTrigger::IsActive()
     return bot->GetMinionGUID().IsEmpty() && !AI_VALUE(Unit*, "pet target") && !bot->GetGuardianPet() &&
            !bot->GetFirstControlled() && !AI_VALUE2(bool, "mounted", "self target");
 }
+
+bool SmallDefenceTrigger::IsActive() { return Survival::SmallDefences(botAI); }
 
 // Covers controllable guardians as well as real pets, unlike the "pet target" value.
 bool HasPetTrigger::IsActive()

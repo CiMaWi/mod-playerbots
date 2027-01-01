@@ -21,7 +21,8 @@ using spec::Subject;
 
 // Survive, at its head (KC20b-1): Icebound Fortitude at low health, but not on top of Vampiric Blood above critical
 // health; then a ghoul raised only to feed Death Pact (a summon used as a defensive, INTERFACE 15.6), so only with the
-// spell and its 40 runic power at hand, and Death Pact itself
+// spell and its 40 runic power at hand, and Death Pact itself. In arenas Anti-Magic Shell is a small defence too: much
+// of the magic there is no cast at the bot (pvp-2 VZ10)
 inline constexpr auto SurviveHeadRows =
     spec::Rows(spec::Defensive("icebound fortitude", HealthTier::Low).When(spec::Lacks("vampiric blood")),
                spec::Defensive("icebound fortitude", HealthTier::Critical),
@@ -29,7 +30,8 @@ inline constexpr auto SurviveHeadRows =
                    .AtOnce()
                    .When(spec::PowerAtLeast(40))
                    .Requires(spec::Knows("death pact")),
-               spec::Defensive("death pact", HealthTier::Critical));
+               spec::Defensive("death pact", HealthTier::Critical),
+               spec::Defensive("anti-magic shell", HealthTier::Medium).When(spec::Trigger(spec::SMALL_DEFENCE)));
 
 // Interrupt (KC20b-2): Mind Freeze (melee reach, 10 s), then Strangulate (30 yards, 2 minutes), whose actions refuse
 // while Mind Freeze can answer; each on the target's cast, then on an enemy healer's

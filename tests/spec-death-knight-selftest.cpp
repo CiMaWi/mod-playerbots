@@ -664,6 +664,12 @@ void TestAnswers()
         cast.cooling.insert({"icebound fortitude", "anti-magic zone", "vampiric blood", "rune tap", "mark of blood",
                              "army of the dead"});
         Check(PlaysName(table, cast) != "anti-magic shell", name + ": no shell for low health alone");
+        // pvp-2 VZ10: in arenas it is a small defence too, at medium health
+        cast.triggers = {std::string(spec::SMALL_DEFENCE)};
+        cast.health = 60.0f;
+        Expect(table, cast, "anti-magic shell", "a small defence at medium health");
+        cast.health = 70.0f;
+        Check(PlaysName(table, cast) != "anti-magic shell", name + ": no shell above medium health");
 
         Moment away;
         away.outOfReach = true;

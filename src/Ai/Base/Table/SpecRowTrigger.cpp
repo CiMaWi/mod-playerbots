@@ -970,7 +970,7 @@ private:
         constexpr uint8 AT_SKILL_1 = 40;
         constexpr uint8 AT_SKILL_99 = 98;
         constexpr char const* KEY = "answers a shown burst";
-        if (!tool.lesser || !spellId || !bot->InArena() || !Tune::Value(botAI, Tune::Key::DefSees, true))
+        if (!tool.lesser || !spellId || !Survival::SmallDefences(botAI))
             return nullptr;
         EnemyPicture::ShownBurst& burst = EnemyPicture::BurstOn(botAI);
         if (!burst.enemy || !DefensiveRules::AnswersShown(burst.answeredBy, spellId))

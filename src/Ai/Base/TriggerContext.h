@@ -169,6 +169,7 @@ public:
         creators["combat party member dead"] = &TriggerContext::CombatPartyMemberDead;
         creators["no pet"] = &TriggerContext::no_pet;
         creators["has pet"] = &TriggerContext::has_pet;
+        creators["small defence"] = &TriggerContext::small_defence;
         creators["totem to strike"] = &TriggerContext::totem_to_strike;
         creators[ChosenNotBegunTrigger::NAME] = &TriggerContext::chosen_not_begun;
         creators["hold first"] = [](PlayerbotAI* botAI) { return new HoldFirstTrigger(botAI); };
@@ -451,6 +452,7 @@ private:
         return new PartyMemberCriticalHealthTrigger(botAI);
     }
     static Trigger* no_pet(PlayerbotAI* botAI) { return new NoPetTrigger(botAI); }
+    static Trigger* small_defence(PlayerbotAI* botAI) { return new SmallDefenceTrigger(botAI); }
     static Trigger* has_pet(PlayerbotAI* botAI) { return new HasPetTrigger(botAI); }
     static Trigger* totem_to_strike(PlayerbotAI* botAI) { return new TotemToStrikeTrigger(botAI); }
     static Trigger* chosen_not_begun(PlayerbotAI* botAI) { return new ChosenNotBegunTrigger(botAI); }

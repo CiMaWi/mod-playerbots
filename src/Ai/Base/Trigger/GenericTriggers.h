@@ -564,6 +564,15 @@ public:
     virtual bool IsActive() override;
 };
 
+// The small defences' arena rows stand (spec::SMALL_DEFENCE)
+class SmallDefenceTrigger : public Trigger
+{
+public:
+    SmallDefenceTrigger(PlayerbotAI* botAI) : Trigger(botAI, "small defence") {}
+
+    bool IsActive() override;
+};
+
 class HasPetTrigger : public Trigger
 {
 public:

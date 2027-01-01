@@ -200,7 +200,7 @@ Answers ReadyAnswers(PlayerbotAI* botAI, uint32 hold, uint32 holdSpellId)
             row.kind == spec::Kind::Defensive || (row.kind == spec::Kind::Heal && row.scope == spec::HealScope::Self);
         bool const protects = row.kind == spec::Kind::Heal && row.scope == spec::HealScope::Protect;
         bool const mate = row.kind == spec::Kind::Control || row.kind == spec::Kind::Interrupt || protects;
-        if (!self && !mate)
+        if ((!self && !mate) || (spec::IsSmallDefence(row) && !SmallDefences(botAI)))
             continue;
         CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row.action)));
         uint32 const spellId = cast ? context->GetValue<uint32>("spell id", cast->getSpell())->Get() : 0;

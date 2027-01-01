@@ -29,6 +29,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "Tune.h"
 #include "World.h"
 
 namespace Survival
@@ -166,6 +167,11 @@ float PhysicalShare(PlayerbotAI* botAI, Player* player)
                      ++count;
                  });
     return count ? physical / static_cast<float>(count) : 0.5f;
+}
+
+bool SmallDefences(PlayerbotAI* botAI)
+{
+    return botAI->GetBot()->InArena() && Tune::Value(botAI, Tune::Key::DefSees, true);
 }
 
 float Protected(Player const* bot, float physicalShare)

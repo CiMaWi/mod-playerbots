@@ -20,11 +20,12 @@ using spec::HealthTier;
 using spec::Subject;
 
 // Survive (KC.202): Evasion at low health, against two attackers below medium health already, Cloak of Shadows at
-// critical health; on threat Feint (10 s), then Vanish (3 min), each due only with an able tank. Vanish also for a
-// second opening on a player (PvP class matchups VM11)
+// critical health, in arenas at low health (pvp-2 VZ10); on threat Feint (10 s), then Vanish (3 min), each due only
+// with an able tank. Vanish also for a second opening on a player (PvP class matchups VM11)
 inline constexpr auto SurviveRows =
     spec::Rows(spec::Defensive("evasion", HealthTier::Medium).When(spec::Attackers(2)),
                spec::Defensive("evasion", HealthTier::Low), spec::Defensive("cloak of shadows", HealthTier::Critical),
+               spec::Defensive("cloak of shadows", HealthTier::Low).When(spec::Trigger(spec::SMALL_DEFENCE)),
                spec::Defensive("dismantle", HealthTier::Medium), spec::Shed("feint"), spec::Shed("vanish"),
                spec::Defensive("vanish", HealthTier::Medium).When(spec::Trigger("second opening")));
 
