@@ -60,7 +60,6 @@ struct Weights
     float healer = 25.0f;    // for an enemy that heals
     float immune = 50.0f;    // the cost of a healer who has an immunity
     float tough = 66.0f;     // the cost of an average health bar the team must get through (ToughShare)
-    float setup = 45.0f;     // for the enemy the team's set-up names (NameForSetup)
 };
 
 struct Facts
@@ -80,7 +79,6 @@ struct Facts
     bool human = false;       // a human of the group fights it or marked it
     bool moon = false;        // marked for control
     bool onBot = false;       // it attacks the bot
-    bool setup = false;       // the set-up names this one (NameForSetup)
     float extra = 0.0f;       // another plan's term (an objective's enemy, VB)
 };
 
@@ -194,8 +192,7 @@ constexpr float Score(Facts const& facts, bool current, Weights const& weights =
         return ReachTerm(facts, weights) + keep - (Hurts(facts) ? 0.0f : weights.hopeless);
 
     return FinishTerm(facts, weights) + KindTerm(facts, weights) + ReachTerm(facts, weights) +
-           WishTerm(facts, weights) + keep + facts.extra + (facts.setup ? weights.setup : 0.0f) -
-           weights.healed * std::clamp(facts.healed, 0.0f, 1.0f) -
+           WishTerm(facts, weights) + keep + facts.extra - weights.healed * std::clamp(facts.healed, 0.0f, 1.0f) -
            weights.guard * std::clamp(1.0f - facts.passes, 0.0f, 1.0f) - (facts.moon ? weights.moon : 0.0f);
 }
 
@@ -206,11 +203,6 @@ constexpr bool Sound(Weights const& weights)
 {
     return weights.mate + weights.burst < weights.current && weights.moreMates + weights.burst < weights.current &&
            weights.healed < weights.current &&
-           // The set-up's victim goes before a healer who is not being healed, not before a soft one or an immunity,
-           // and no further than across the field
-           (weights.setup == 0.0f || weights.setup > weights.healer + weights.healed) &&
-           weights.setup < weights.tough && weights.setup < weights.immune &&
-           weights.setup + weights.current < weights.reach * REACH_TOP_S &&
            std::max(weights.human, weights.matesTop) + weights.current < weights.reach * REACH_TOP_S &&
            weights.missing >= 0.0f && weights.low >= 0.0f && weights.tough >= 0.0f;
 }
@@ -370,17 +362,6 @@ constexpr Reason ReasonOf(Facts const& from, Facts const& to, Weights const& wei
     if (most == reach)
         return Reason::Reach;
     return most == guard ? Reason::Guarded : Reason::Better;
-}
-
-// The set-up's victim (0: none) is marked for a choice without a living target, and holds the bot that has it: the
-// set-up never turns a bot in the middle of a fight. A human's wish for any enemy silences it
-constexpr void NameForSetup(std::span<Facts> enemies, int current, std::uint64_t victim)
-{
-    bool const turns = current == NONE || enemies[current].unit == victim;
-    if (!victim || !turns || std::any_of(enemies.begin(), enemies.end(), [](Facts const& f) { return f.human; }))
-        return;
-    for (Facts& facts : enemies)
-        facts.setup = facts.unit == victim;
 }
 
 // current: the index of the target the bot has, NONE when it has none among the enemies (hadTarget: it had one that is

@@ -544,9 +544,7 @@ Setup const* SetupOf(PlayerbotAI* botAI)
     SetupRules::Facts facts;
     if (SetupFacts(botAI, *store, nowMs, facts))
     {
-        // Before the first blow nothing is done yet: only whom to fight is known
-        if (facts.contactAgeS >= 0.0f)
-            store->setup.call = SetupRules::Evaluate(facts, 0, SetupRules::InReach());
+        store->setup.call = SetupRules::Evaluate(facts, 0, SetupRules::InReach());
         store->setup.whom = SetupRules::Evaluate(facts, 0);
     }
     TraceSetup(bot, *store, facts);

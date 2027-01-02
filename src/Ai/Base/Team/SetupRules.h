@@ -145,12 +145,6 @@ constexpr char const* MomentName(Moment moment)
     return "none";
 }
 
-// Whom the answer asks to fight (VZ16): the partner while he is the one or while the hold begins, else nobody
-constexpr std::uint64_t Named(Call const& call)
-{
-    return call.moment == Moment::Partner || call.moment == Moment::HoldNow ? call.victim : 0;
-}
-
 // A set-up is drawn once for each healer and stretch of time
 constexpr std::uint32_t DRAW_MS = 10000;
 constexpr std::uint64_t DrawKey(std::uint32_t healerCounter, std::uint32_t nowMs)
@@ -243,10 +237,8 @@ inline Call Evaluate(Facts const& facts, std::size_t self, Numbers const& number
                                   [&numbers](Own const& own) { return !own.member.alive || InDanger(own, numbers); });
     bool const held = healer.heldS > 0.0f;
     call.moment = going ? Moment::Over : Moment::None;
-    if (lost || !facts.thought)
+    if (lost || !facts.thought || facts.contactAgeS < 0.0f)
         return call;
-    // Before the first blow only the partner is known: a target is chosen then already, and nothing is held
-    bool const begun = facts.contactAgeS >= 0.0f;
 
     bool const good = facts.contactAgeS >= numbers.openingS && IsGood(facts, victim, going || held, numbers);
     std::array<Way, PAIR> ways;
@@ -264,8 +256,6 @@ inline Call Evaluate(Facts const& facts, std::size_t self, Numbers const& number
                                    { return !own.member.healer && own.fights == healer.unit; });
     if (held)
     {
-        if (!begun)
-            return call;
         bool const next = good && mine && open && healer.heldS <= way.landS + numbers.handS;
         acts.moment = next ? Moment::HoldNext : Moment::Strike;
     }

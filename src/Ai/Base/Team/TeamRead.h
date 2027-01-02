@@ -31,7 +31,7 @@ constexpr uint32 SETUP_MS = 250;   // as often as a control is chosen
 struct Setup
 {
     SetupRules::Call call;  // as if nobody walked for the hold: what the bot acts on
-    SetupRules::Call whom;  // with the walks: whom to fight (VZ16)
+    SetupRules::Call whom;  // with the walks: what the match trace is told (VZ16)
     std::uint8_t row = 0;
 };
 

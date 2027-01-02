@@ -573,42 +573,6 @@ void Healing()
     Check(HealedShare(0.0f, true, 500) < 0.25f, "one reading counts little");
     Check(HealedShare(1.0f, false, 60000) == 0.0f, "an old reading is gone");
 }
-
-// The set-up's victim (VZ16): a fresh choice turns to him, nothing turns in mid-fight
-void Setups()
-{
-    constexpr std::uint64_t HEALER = 1;
-    constexpr std::uint64_t PARTNER = 2;
-    Facts healer;
-    healer.unit = HEALER;
-    healer.healer = true;
-    Facts partner;
-    partner.unit = PARTNER;
-    partner.healed = 1.0f;
-    auto const pick = [&](int current, std::uint64_t victim, std::uint32_t heldMs, Facts first, Facts second)
-    {
-        std::array<Facts, 2> enemies{first, second};
-        NameForSetup(enemies, current, victim);
-        return Pick(std::span<Facts const>(enemies), current, false, heldMs).index;
-    };
-    Check(pick(NONE, 0, LONG_HELD, healer, partner) == 0, "without a set-up the healer is chosen");
-    Check(pick(NONE, PARTNER, LONG_HELD, healer, partner) == 1, "a fresh choice turns to the set-up's victim");
-    Check(pick(0, PARTNER, LONG_HELD, healer, partner) == 0, "nothing turns in the middle of a fight");
-    Check(pick(1, PARTNER, LONG_HELD, healer, partner) == 1, "who fights the named one stays on him");
-    // partner, hold now, over, partner again: the choice does not go back and forth
-    Check(pick(1, 0, HOLD_MS - 1, healer, partner) == 1, "a set-up that ends for a moment turns nobody");
-    Check(pick(1, PARTNER, LONG_HELD, healer, partner) == 1, "and is the same when it is back");
-    Check(pick(1, 0, LONG_HELD, healer, partner) == 0, "without a set-up the choice is the old one");
-    Facts wished = healer;
-    wished.human = true;
-    Check(pick(NONE, PARTNER, LONG_HELD, wished, partner) == 0, "a human's wish stays above it");
-    Facts tough = partner;
-    tough.tough = 2.0f;
-    Check(pick(NONE, PARTNER, LONG_HELD, healer, tough) == 0, "an average health bar more stays above it");
-    Facts out = partner;
-    out.passes = 0.0f;
-    Check(pick(NONE, PARTNER, LONG_HELD, healer, out) == 0, "a target it cannot act on stays below");
-}
 }  // namespace
 
 int main()
@@ -620,7 +584,6 @@ int main()
     SmallFight();
     Healing();
     Kinds();
-    Setups();
     std::cout << "target-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
