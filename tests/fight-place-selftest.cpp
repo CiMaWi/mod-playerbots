@@ -36,6 +36,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 #include "FightAreaRules.h"
 #include "FightPlaceRules.h"
@@ -3173,6 +3174,53 @@ void RowWays()
     Check(0, !FP::WayWakes(fought.f, into.data(), into.size()), "a creature in the fight shuts no path");
 }
 
+// BE2a: who came into an idle creature's circle, and that it joined, once per creature and fight
+void WakeRows()
+{
+    currentCase = "wake-rows";
+    FP::WakeMemory memory;
+    FP::WakeList list;
+    // The circle round unit 2 at (30, 0): its reach 6 and the margin 3; the bot's target is unit 1
+    auto const look = [&](float x, bool ours, std::uint64_t target = 1)
+    {
+        Fight w = Base(FP::Role::Ranged, 30.0f, x, 0.0f);
+        Put(w, Creature(2, 30.0f, 0.0f, 6.0f), ours);
+        w.f.targetId = target;
+        w.f.units = w.units.data();
+        w.f.unitCount = w.unitCount;
+        w.f.fightsUs = w.fightsUs.data();
+        return FP::TakeWakes(w.f, memory, list);
+    };
+    auto const said = [&](std::size_t count, std::initializer_list<FP::WakeWord> words)
+    {
+        return count == words.size() &&
+               std::equal(words.begin(), words.end(), list.begin(),
+                          [](FP::WakeWord word, FP::Wake const& one) { return word == one.word; });
+    };
+    Check(0, said(look(10.0f, false), {}), "a bot outside the circle tells nothing");
+    Check(0, said(look(21.5f, false), {}), "... nor one on its edge, where the layer's steps end");
+    Check(0, said(look(23.0f, false), {FP::WakeWord::Came}), "a bot that comes in is told");
+    Check(0, said(look(24.0f, false), {}), "... once");
+    Check(0, said(look(10.0f, false), {}) && said(look(23.0f, false), {}), "... also when it leaves and comes back");
+    Check(0, said(look(23.0f, true), {FP::WakeWord::Joined}), "the creature's joining is told");
+    Check(0, said(look(23.0f, true), {}) && said(look(23.0f, false), {}) && said(look(23.0f, true), {}), "... once");
+    memory = {};
+    Check(0, said(look(23.0f, false), {FP::WakeWord::Inside}), "a fight that begins in the circle says so");
+    memory = {};
+    look(20.0f, false);
+    Check(0, said(look(22.0f, true), {FP::WakeWord::Came, FP::WakeWord::Joined}),
+          "a creature that joins between two looks has both rows");
+    memory = {};
+    look(5.0f, false);
+    Check(0, said(look(5.0f, true), {FP::WakeWord::Joined}), "one called from afar has no row of the bot's coming");
+    memory = {};
+    look(10.0f, false, 2);
+    Check(0, said(look(23.0f, false, 2), {}) && said(look(23.0f, true, 2), {FP::WakeWord::Chosen}),
+          "the bot's own choice is no waking");
+    memory = {};
+    Check(0, said(look(23.0f, true), {}) && said(look(24.0f, true), {}), "a creature never seen idle tells nothing");
+}
+
 void FlatReaches()
 {
     currentCase = "flat-reach";
@@ -3229,6 +3277,7 @@ void HandMade()
     GrantServed();
     RingPicks();
     RowWays();
+    WakeRows();
     FlatReaches();
     InSpace();
     ForeignMoves();
@@ -3272,7 +3321,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 67> MUTANTS{{
+constexpr std::array<MutantRow, 69> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -3340,6 +3389,8 @@ constexpr std::array<MutantRow, 67> MUTANTS{{
     {FP::Mutant::RingIgnoresReach, "leaves the enemy's reach out of its own", 0},
     {FP::Mutant::RowWayWakes, "leads a row's path into an idle creature's reach", 0},
     {FP::Mutant::FlatInWater, "measures flat in water too", 0},
+    {FP::Mutant::WakeToldAgain, "tells a circle at every look", 0},
+    {FP::Mutant::WakeMissesJoin, "misses a bot that woke a creature between two looks", 0},
 }};
 
 void Mutants()

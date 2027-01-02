@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 
 #include "BlockedWayTypes.h"
 #include "BotMotionRules.h"
@@ -40,6 +41,16 @@ struct PullStore;
 // The stand source's (positioning VP14a)
 struct StandStore;
 struct HiddenStore;
+
+// BE2a: the record of who wakes creatures in a dungeon fight (FightPlaceRules::TakeWakes), made at the fight's first
+// look and freed at its end: where the bot was at the last look, and what moved it last
+struct WakeStore
+{
+    FightPlaceRules::WakeMemory memory;
+    SteeringRules::Point at;
+    std::uint32_t sinceMs = 0;  // the first look
+    std::string mover;
+};
 
 // One bot's layer: the list, the rule's memory, the clock, the order under way, the last step's output and the test
 // source's entries. Created at the first Set; everything in it is fixed size
@@ -306,6 +317,7 @@ struct Store
     // Movement in a fight because of a creature that is not in it (AU12a, FightShiftRules.h): made at the first fight's
     // begin, so it stands while one is armed; its counters: leads begun, steps with an entry
     std::unique_ptr<ShiftStore> shift;
+    std::unique_ptr<WakeStore> wakeWatch;
     std::uint32_t shiftLeads = 0;
     std::uint32_t shiftSteps = 0;
     // AV4a: freed at the walk's end; a death, a teleport and a change of map end it too

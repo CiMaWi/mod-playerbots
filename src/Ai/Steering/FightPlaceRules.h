@@ -213,7 +213,9 @@ enum class Mutant : std::uint8_t
     AlwaysServed,            // AX16: every grant counts as served
     RingIgnoresReach,        // AX16: the way out of an enemy's reach may end outside the bot's own
     RowWayWakes,             // AX16: a path to a row's point leads through the keep-outs
-    FlatInWater              // WM12b: in water too the yards to a unit are measured flat
+    FlatInWater,             // WM12b: in water too the yards to a unit are measured flat
+    WakeToldAgain,           // BE2a: a creature whose circle the bot is in is told at every look
+    WakeMissesJoin           // BE2a: a creature that joins between two looks has no row of the bot's coming
 };
 
 inline Mutant mutant = Mutant::None;
@@ -520,6 +522,99 @@ inline bool WayWakes(Facts const& f, Point const* way, std::size_t count)
                 return true;
     }
     return false;
+}
+
+// BE2a: the record of who woke whom in a dungeon. A creature that is not in the fight is marked when the bot first sees
+// it; the bot's coming into its circle is told once per creature and fight, and so is the creature's joining the fight
+constexpr std::size_t WAKES_MAX = 64;  // creatures marked in one fight; more are not told
+constexpr float WAKE_IN_YARDS = 1.0f;  // this deep in the circle: the layer's own steps end on its edge
+
+enum class WakeWord : std::uint8_t
+{
+    Inside,  // the bot was in the circle when its fight began
+    Came,    // the bot came into the circle
+    Joined,  // the creature joined the fight
+    Chosen   // ... and the bot had it as its target or its enemy before
+};
+
+struct WakeMark
+{
+    std::uint64_t id = 0;
+    float range = 0.0f;  // the circle as last seen; 0: none
+    bool chosen = false;
+    bool told = false;
+    bool joined = false;
+};
+
+struct WakeMemory
+{
+    bool started = false;
+    std::array<WakeMark, WAKES_MAX> marks{};
+    std::size_t count = 0;
+};
+
+struct Wake
+{
+    WakeWord word = WakeWord::Came;
+    std::size_t unit = 0;  // its index in Facts::units
+};
+
+using WakeList = std::array<Wake, 2 * SteeringRules::UNITS_MAX>;
+
+// One look at the near picture: what there is to tell, in `out`. Returns how many
+inline std::size_t TakeWakes(Facts const& f, WakeMemory& m, WakeList& out)
+{
+    std::size_t told = 0;
+    Point const bot{f.x, f.y};
+    for (std::size_t u = 0; f.units && u < std::min(f.unitCount, SteeringRules::UNITS_MAX); ++u)
+    {
+        Unit const& unit = f.units[u];
+        if (unit.player || unit.side != SteeringRules::Side::Enemy)
+            continue;
+        bool const ours = f.fightsUs && f.fightsUs[u];
+        WakeMark* const end = m.marks.data() + m.count;
+        WakeMark* mark = std::find_if(m.marks.data(), end, [&unit](WakeMark const& one) { return one.id == unit.id; });
+        if (mark == end)
+        {
+            // In the fight before the bot saw it idle: nothing is known of its waking
+            if (ours || unit.aggroReach <= 0.0f || m.count == WAKES_MAX)
+                continue;
+            mark->id = unit.id;
+            ++m.count;
+        }
+        if (mark->joined)
+            continue;
+        if (!ours)
+        {
+            Point centre;
+            float range = 0.0f;
+            bool const circle = SteeringRules::KeepOutOf(unit, f.petYards, centre, range);
+            mark->range = circle ? range : 0.0f;
+            mark->chosen = mark->chosen || unit.id == f.targetId || unit.id == f.enemyId;
+            bool again = false;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+            again = mutant == Mutant::WakeToldAgain;
+#endif
+            if (!circle || mark->chosen || (mark->told && !again) ||
+                SteeringRules::Length(SteeringRules::Sub(bot, centre)) >= range - WAKE_IN_YARDS)
+                continue;
+            mark->told = true;
+            out[told++] = {m.started ? WakeWord::Came : WakeWord::Inside, u};
+            continue;
+        }
+        // It joined since the last look; the bot may have come in since then too
+        bool came = !mark->told && !mark->chosen &&
+                    SteeringRules::Length(SteeringRules::Sub(bot, {unit.x, unit.y})) < mark->range;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+        came = came && mutant != Mutant::WakeMissesJoin;
+#endif
+        if (came)
+            out[told++] = {WakeWord::Came, u};
+        mark->joined = true;
+        out[told++] = {mark->chosen ? WakeWord::Chosen : WakeWord::Joined, u};
+    }
+    m.started = true;
+    return told;
 }
 
 // The flat yards between the centres that give `distance` between the bodies in 3D at a height difference of `dz`, less

@@ -291,6 +291,7 @@ enum RowOf : std::uint8_t
     ROW_SHIFT_NEAR,     // the near fill of a step only the shift asked for
     ROW_STAND,          // the stand source's facts and rule at a step (positioning VP14a), the search in it
     ROW_STAND_LOOK,     // AZ20b: the near read for a bot that only stands, at most 1/s
+    ROW_WAKE_NEAR,      // BE2a: the near fill of a dungeon fight's step that only the record of wakes asked for
     ROWS
 };
 
@@ -318,7 +319,8 @@ PerformanceData* Row(RowOf which)
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering shift"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering shift near"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering stand"),
-        sPerfMonitor.acquire(PERF_MON_VALUE, "steering stand look")};
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering stand look"),
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering wake near")};
     if (!PerfMonitor::IsEnabled())
         return nullptr;
     return rows[which];
@@ -507,6 +509,73 @@ std::string SourceWords(SteeringRules::List const& list)
         text += SourceWord(source);
     }
     return text;
+}
+
+// The core's movement in one word
+char const* GeneratorWord(std::uint8_t generator)
+{
+    switch (generator)
+    {
+        case IDLE_MOTION_TYPE:
+            return "spline";
+        case CONFUSED_MOTION_TYPE:
+            return "confused";
+        case CHASE_MOTION_TYPE:
+            return "chase";
+        case POINT_MOTION_TYPE:
+            return "point";
+        case FLEEING_MOTION_TYPE:
+        case TIMED_FLEEING_MOTION_TYPE:
+            return "fleeing";
+        case FOLLOW_MOTION_TYPE:
+            return "follow";
+        case EFFECT_MOTION_TYPE:
+            return "effect";
+        case ESCORT_MOTION_TYPE:
+            return "escort";
+        default:
+            return "other";
+    }
+}
+
+// BE2a: what moves the bot now: `layer <sources>`, `path <action>` (the path an action ordered for the fight), else the
+// kind of movement and the action that ordered it, a dungeon's own walk too. `unrecorded`: no order of the bot's AI
+// runs (the core, a script); `charge spell`: a spell's charge. ` before` at the end: it was ordered before the bot's
+// fight began
+std::string MoverWords(PlayerbotAI* botAI, Store const& store)
+{
+    BotMotionRules::Moves const now = BotMotion::Read(botAI);
+    if (BotMotionRules::LayerMoves(now))
+        return "layer" + SourceWords(store.list);
+    BotMotionRules::Owner const owner = now.record.asked.owner;
+    bool const ordered = now.runs && now.own && now.record.name[0] &&
+                         (owner == BotMotionRules::Owner::Action || owner == BotMotionRules::Owner::Glide);
+    // The core runs a charge as a point movement in the controlled slot (MotionMaster::MoveCharge)
+    if (!ordered && now.generatorType == POINT_MOTION_TYPE &&
+        botAI->GetBot()->GetMotionMaster()->GetMotionSlot(MOTION_SLOT_CONTROLLED))
+        return "charge spell";
+    std::string text = BotMotionRules::PathMoves(store.moves, now) ? "path" : GeneratorWord(now.generatorType);
+    text += ' ';
+    text += ordered ? now.record.name.data() : "unrecorded";
+    if (ordered && store.wakeWatch && static_cast<std::int32_t>(store.wakeWatch->sinceMs - now.record.atMs) > 0)
+        text += " before";
+    return text;
+}
+
+char const* FightRoleWord(FightPlaceRules::Role role)
+{
+    switch (role)
+    {
+        case FightPlaceRules::Role::Melee:
+            return "melee";
+        case FightPlaceRules::Role::Tank:
+            return "tank";
+        case FightPlaceRules::Role::Ranged:
+            return "ranged";
+        case FightPlaceRules::Role::Healer:
+            return "healer";
+    }
+    return "?";
 }
 
 // `begin <sources>`: the sources with entries; id the entries
@@ -1845,6 +1914,7 @@ void ForgetFight(Player* bot, Store& store)
         KiteEndRow(bot, store, FightPlaceRules::KiteEnd::Left, 0.0f);
     SteeringRules::Clear(store.list, SourceValue(Source::Fight));
     store.fightArmed = false;
+    store.wakeWatch.reset();
     store.fightAllow = 0;
     store.fightAnchor = 0;
     store.fightReach = 0.0f;
@@ -4213,7 +4283,10 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
         EventLog::Wanted(EventLog::EventType::Steer))
     {
         store.fightToldWhy = result.why;
-        EventLog::Emit(bot, EventLog::EventType::Steer, FightPlaceRules::WhyRowSource(result.why), store.fightAllow, 0);
+        std::string text = FightPlaceRules::WhyRowSource(result.why);
+        if (result.why == FightPlaceRules::Why::ForeignMove)
+            text += ' ' + MoverWords(botAI, store);
+        EventLog::Emit(bot, EventLog::EventType::Steer, text.c_str(), store.fightAllow, 0);
     }
     return result.why;
 }
@@ -5766,6 +5839,67 @@ bool KeepClear(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     return true;
 }
 
+// BE2a: in a dungeon fight of a party, who comes into the circle of a creature that is not in the fight, and which of
+// those join: `wakes <role> <what moved the bot>` and `woken <role> on|by|chosen`, each once per creature and fight (id
+// its entry, amount its guid counter, bit 32 when it moved)
+void WatchWakes(PlayerbotAI* botAI, Player* bot, Store& store, bool& filled)
+{
+    using FightPlaceRules::WakeWord;
+    if (!bot->GetMap()->IsDungeon() || !bot->GetGroup() || !EventLog::Wanted(EventLog::EventType::Steer))
+        return;
+    if (!filled)
+    {
+        FillNear(botAI, bot, store, ROW_WAKE_NEAR);
+        filled = true;
+    }
+    SteeringRules::Point const at{bot->GetPositionX(), bot->GetPositionY()};
+    if (!store.wakeWatch)
+    {
+        store.wakeWatch = std::make_unique<WakeStore>();
+        store.wakeWatch->at = at;
+        store.wakeWatch->sinceMs = getMSTime();
+    }
+    WakeStore& wakes = *store.wakeWatch;
+    // A bot that has just stopped was brought here by what moved it at the look before
+    constexpr float MOVED_YARDS = 0.5f;
+    bool const moves = BotMotion::Walks(*bot);
+    if (moves)
+        wakes.mover = MoverWords(botAI, store);
+    else if (SteeringRules::Length(SteeringRules::Sub(at, wakes.at)) < MOVED_YARDS || wakes.mover.empty())
+        wakes.mover = "stood";
+    wakes.at = at;
+
+    FightPlaceRules::Facts f;
+    f.x = at.x;
+    f.y = at.y;
+    f.petYards = BotOf(bot).petYards;
+    f.targetId = FightAnchor(bot, store);
+    f.enemyId = store.fightBack.enemy;  // as last asked: the record asks nothing itself
+    f.units = store.units.data();
+    f.unitCount = store.unitCount;
+    f.fightsUs = store.fightsUs.data();
+    FightPlaceRules::WakeList list;
+    std::size_t const count = FightPlaceRules::TakeWakes(f, wakes.memory, list);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        SteeringRules::Unit const& unit = store.units[list[i].unit];
+        WakeWord const word = list[i].word;
+        bool const comes = word == WakeWord::Inside || word == WakeWord::Came;
+        std::string text = comes ? "wakes " : "woken ";
+        text += FightRoleWord(store.fightRole);
+        text += ' ';
+        text += word == WakeWord::Came     ? wakes.mover
+                : word == WakeWord::Inside ? "began inside " + wakes.mover
+                : word == WakeWord::Chosen ? "chosen"
+                : unit.targetsBot          ? "on"
+                                           : "by";
+        ObjectGuid const guid(unit.id);
+        constexpr std::int64_t MOVING_BIT = std::int64_t{1} << 32;
+        EventLog::Emit(bot, EventLog::EventType::Steer, text.c_str(), guid.GetEntry(),
+                       static_cast<std::int64_t>(guid.GetCounter()) | (unit.moving ? MOVING_BIT : 0));
+    }
+}
+
 void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
     store.due = false;
@@ -5802,6 +5936,8 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
             if (store.fightArmed)
                 KeepShift(botAI, bot, store, now, filled);
             StopLeft(bot, store, fight, other, why, now);
+            if (store.fightArmed)
+                WatchWakes(botAI, bot, store, filled);
         }
     }
     if (!SteeringRules::Active(store.list))
