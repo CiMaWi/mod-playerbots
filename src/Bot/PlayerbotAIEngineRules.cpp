@@ -55,6 +55,10 @@ bool IsWayOut(uint32 spellId)
                                [spellId](TravelRoute::ClassTeleportSpell const& t) { return t.spell == spellId; });
 }
 
+// A bot this hurt heals before it walks up to a shooter (EngineRules::AnswersShooter). Not MediumHealth: a healer
+// without the mana to get above it would stand under the shots for good
+bool HealsFirst(Player const* bot) { return bot->GetHealthPct() < sPlayerbotAIConfig.LowHealth; }
+
 // A hold's channel (step 3, channel): the tests of NewRpgErrandsAction::HoldTameChannel and
 // NewRpgDoQuestAction::HoldUseChannel while their channel runs, without their stops (those run in UpdateAI's cast
 // wait). Tame Beast's channel holds until the break-off health; the quest use's while its use is pending
@@ -149,7 +153,7 @@ void PlayerbotAI::DueEngineAsk(uint32 inMs)
 bool PlayerbotAI::ChosenNotBegun() const
 {
     return !chosenNotBegun.IsEmpty() && currentState == BOT_STATE_COMBAT &&
-           (!bot->IsInCombat() || (engineMemory.answers && bot->GetHealthPct() >= sPlayerbotAIConfig.MediumHealth));
+           (!bot->IsInCombat() || (engineMemory.answers && !HealsFirst(bot)));
 }
 
 void PlayerbotAI::NoteWay(ObjectGuid creature, bool noWay)
@@ -327,7 +331,7 @@ void PlayerbotAI::AskEngineRules()
     {
         facts.victimShoots = victim->GetVictim() == bot && Awareness::CastingOf(victim->ToCreature()).casts;
         facts.alone = facts.victimShoots && GetNearGroupMemberCount(sPlayerbotAIConfig.SightDistance) <= 1;
-        facts.hurt = bot->GetHealthPct() < sPlayerbotAIConfig.MediumHealth;
+        facts.hurt = HealsFirst(bot);
         facts.beside = bot->IsWithinMeleeRange(victim);
     }
     engineMemory.answers = EngineRules::AnswersShooter(facts, engineMemory, measured);
