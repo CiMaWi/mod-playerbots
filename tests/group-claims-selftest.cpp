@@ -653,6 +653,9 @@ void IntentChecks()
     store.EndIntent(Intent::Target, IntentEnd::Reached);
     Check(!store.IntentOf(Intent::Target, 14600), "an ended goal is none");
     Check(!store.WriteIntent(Intent::Burst, 0, 6600), "no unit, no goal");
+    Check(!store.WriteIntent(Intent::Hold, 0, 6600) && store.WriteIntent(Intent::Hold, 9, 6600) &&
+              store.IntentOf(Intent::Hold, 6700)->unit == 9,
+          "a hold names whom it is for");
     Check(store.WriteIntent(Intent::Retreat, 0, 6600) && store.IntentOf(Intent::Retreat, 6700), "a retreat needs none");
 
     // The clock wraps

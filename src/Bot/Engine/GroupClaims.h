@@ -106,6 +106,7 @@ enum class Intent : std::uint8_t
     Burst,       // the enemy it spends a big cooldown on
     Protect,     // the mate it protects (plan VR)
     Retreat,     // it breaks off (plan VR)
+    Hold,        // the enemy healer it goes to hold (SetupRules.h)
     Count
 };
 

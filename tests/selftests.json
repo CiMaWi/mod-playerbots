@@ -3212,6 +3212,13 @@
             "success": "team-read: \\d+ passed, 0 failed"
         },
         {
+            "file": "setup-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Team"
+            ],
+            "success": "setup-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "team-words-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Team"

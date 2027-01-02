@@ -124,8 +124,8 @@ private:
 };
 
 // What a claim row says: the claims of presses (GroupClaims::Kind without None), then the goals (GroupClaims::Intent)
-constexpr std::array<char const*, 8> CLAIM_NAMES = {"interrupt", "control", "dispel",  "taunt",
-                                                    "target",    "burst",   "protect", "retreat"};
+constexpr std::array<char const*, 9> CLAIM_NAMES = {"interrupt", "control", "dispel",  "taunt", "target",
+                                                    "burst",     "protect", "retreat", "hold"};
 constexpr std::uint8_t FIRST_INTENT = static_cast<std::uint8_t>(GroupClaims::Kind::Taunt);
 static_assert(CLAIM_NAMES.size() == FIRST_INTENT + static_cast<std::size_t>(GroupClaims::Intent::Count));
 

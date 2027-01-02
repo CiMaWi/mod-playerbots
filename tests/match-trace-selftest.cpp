@@ -48,9 +48,9 @@ int main()
     std::string names;
     for (Kind const kind : {Kind::Interrupt, Kind::Control, Kind::Dispel, Kind::Taunt})
         names += std::string(CLAIM_NAMES[ClaimIndex(kind)]) + " ";
-    for (Intent const intent : {Intent::Target, Intent::Burst, Intent::Protect, Intent::Retreat})
+    for (Intent const intent : {Intent::Target, Intent::Burst, Intent::Protect, Intent::Retreat, Intent::Hold})
         names += std::string(CLAIM_NAMES[ClaimIndex(intent)]) + " ";
-    Check(names == "interrupt control dispel taunt target burst protect retreat ", "every claim has its own name");
+    Check(names == "interrupt control dispel taunt target burst protect retreat hold ", "every claim has its own name");
 
     // The bounds the byte cap counts with (a row and its comma)
     std::uint32_t const ms = 9999999;
