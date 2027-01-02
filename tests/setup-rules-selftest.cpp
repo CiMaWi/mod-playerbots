@@ -256,6 +256,12 @@ Moment At(Facts const& facts, std::size_t self) { return Evaluate(facts, self).m
 
 void Fights()
 {
+    Check(LeavesForm(true, true, true, true), "a druid in the tree leaves it for the set-up's Cyclone");
+    Check(!LeavesForm(true, false, true, true), "for no other control");
+    Check(!LeavesForm(true, true, false, true), "not when the part is not his");
+    Check(!LeavesForm(false, true, true, true), "nothing to leave out of the tree");
+    Check(!LeavesForm(true, true, true, false), "with the key off never");
+
     Facts facts = Fight();
     Call const call = Evaluate(facts, D);
     Check(call.moment == Moment::HoldNow && call.control == 0 && call.walk == 0.0f && call.healer == FOE_HEALER &&

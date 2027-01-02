@@ -23,6 +23,7 @@
 #include "CombatTarget.h"
 #include "ControlAuras.h"
 #include "ControlChoice.h"
+#include "DruidShapeshiftActions.h"
 #include "EnemyPicture.h"
 #include "FocusBasics.h"
 #include "GenericSpellActions.h"
@@ -50,6 +51,7 @@ namespace
 {
 constexpr int8 CC_ARROW_ROW = CcOptionIndex("freezing arrow");
 static_assert(CC_ARROW_ROW != CC_NO_ROW, "freezing arrow is in CC_OPTIONS");
+constexpr CcRowMask CC_CYCLONE_ROW = CcOptionBit(static_cast<uint8>(CcOptionIndex("cyclone on cc")));
 // From the cast until the arrow's trap has sprung: up to 0.9 s of flight, 1 s to arm, one update of the object
 constexpr uint32 CC_ARROW_SPRINGS_MS = 2500;
 
@@ -138,12 +140,24 @@ bool CcFormTakes(Player const* bot, SpellInfo const* info)
     return info->CheckShapeshift(bot->GetShapeshiftForm()) == SPELL_CAST_OK;
 }
 
+// The rows of `part` that `of`'s form forbids and it leaves the form for (SetupRules::LeavesForm, by its side's key)
+CcRowMask CcFormLeft(PlayerbotAI* ofAI, Player const* of, CcRowMask part)
+{
+    // The cheapest test first: nothing but the Cyclone, and no other bot than a druid in the tree
+    bool const cyclone = part & CC_CYCLONE_ROW;
+    bool const tree = of->GetShapeshiftForm() == FORM_TREE;
+    if (!cyclone || !tree)
+        return 0;
+    bool const key = Tune::Value(ofAI, Tune::Key::SetupTree, of->InArena());
+    return SetupRules::LeavesForm(tree, cyclone, true, key) ? CC_CYCLONE_ROW : 0;
+}
+
 // The rows the bot can start now: known, off cooldown, not waiting after a failed cast, a finisher with combo points
 // on some target (comboMask; CcComboRowsOn keeps it only with points on the CC target), a spell it can pay now and the
 // core takes in the bot's form (CcFormTakes: bash in bear form, maim in cat form; a refused cast would back the row
 // off). A druid does not leave the tree of life for a control: measured, it heals less by more than the control is
-// worth
-CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& comboMask)
+// worth. The one exception is the hold of a set-up (CcFormLeft): formLeft
+CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask formLeft, CcRowMask& comboMask)
 {
     comboMask = 0;
     if (state.FailedMask && !FocusBefore(nowMs, state.FailedUntilMs))
@@ -158,7 +172,7 @@ CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& c
             continue;
 
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
-        if (!info || !CcFormTakes(bot, info) || !CanPayNow(bot, info))
+        if (!info || (!(formLeft & bit) && !CcFormTakes(bot, info)) || !CanPayNow(bot, info))
             continue;
 
         if (info->NeedsComboPoints())
@@ -344,6 +358,30 @@ CcSetup CcSetupNow(PlayerbotAI* botAI)
 bool CcSilenced(Unit const* unit)
 {
     return unit->HasAuraType(SPELL_AURA_MOD_SILENCE) || unit->HasAuraType(SPELL_AURA_MOD_PACIFY_SILENCE);
+}
+
+// Leaves the tree for the set-up's Cyclone, directly before the press and only for a cast that would go; the druid
+// table's tree row takes the form back when the cast is over or broken off. False: no press now, `turning` when the bot
+// turns to the target first
+bool CcLeaveForm(PlayerbotAI* botAI, SpellInfo const* info, Unit* target, bool& turning)
+{
+    Player* const bot = botAI->GetBot();
+    // The set-up may have ended since the choice
+    if (!CcFormLeft(botAI, bot, CcSetupNow(botAI).rows))
+        return false;
+    // Nobody turns a bot for a spell its form forbids (PlayerbotAI::CastSpell)
+    if ((info->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT) && !bot->HasInArc(CAST_ANGLE_IN_FRONT, target) &&
+        !bot->isMoving() && !botAI->Face(TurnGoal::At(target), TurnSnapSite::CastSpell))
+    {
+        turning = true;
+        Steering::NoteCastTurns(botAI);
+        return false;
+    }
+    // Range, sight, mana, the way there and back to the form
+    if (druid::LeaveFormFor(botAI, "cyclone", target).empty() || !druid::CoversFormReturn(botAI, "cyclone"))
+        return false;
+    botAI->RemoveAura("tree of life");
+    return true;
 }
 
 // The bot's own arrow is still on its way to the unit
@@ -553,7 +591,8 @@ void CcSetupControls(PlayerbotAI* botAI, Player* of, Unit* healer, bool mateOn, 
             continue;
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
         // A finisher's points are on the one who is fought
-        if (!info || info->NeedsComboPoints() || !CcFormTakes(of, info) || !CanPayNow(of, info))
+        if (!info || info->NeedsComboPoints() ||
+            (!CcFormLeft(ofAI, of, CcOptionBit(index)) && !CcFormTakes(of, info)) || !CanPayNow(of, info))
             continue;
         uint32 const castMs = CcCastMsNow(of, state, static_cast<int8>(index));
         if (castMs && !stopped)
@@ -741,7 +780,8 @@ bool CcReadyTrigger::IsActive()
     CcRefreshTable(bot, state, nowMs);
     CcRowMask comboMask = 0;
     CcSetup const setup = CcSetupNow(botAI);
-    CcRowMask ready = CcReadyRows(bot, state, nowMs, comboMask) & (~CC_SILENCE_ROWS | setup.rows);
+    CcRowMask ready =
+        CcReadyRows(bot, state, nowMs, CcFormLeft(botAI, bot, setup.rows), comboMask) & (~CC_SILENCE_ROWS | setup.rows);
     // On the move only what goes at once, but the walk on free feet ends for a cast bar, and every walk for the hold of
     // a set-up; a wait that has begun goes on
     if (ready && bot->isMoving() && !Steering::WalkEndsForControl(botAI))
@@ -846,7 +886,9 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
         state.FailedMask = 0;
 
     CcRowMask comboMask = 0;
-    CcRowMask ready = CcReadyRows(bot, state, nowMs, comboMask) & (~CC_SILENCE_ROWS | CcSetupNow(botAI).rows);
+    CcSetup const setup = CcSetupNow(botAI);
+    CcRowMask ready =
+        CcReadyRows(bot, state, nowMs, CcFormLeft(botAI, bot, setup.rows), comboMask) & (~CC_SILENCE_ROWS | setup.rows);
     if (ready && CcCastStopped(botAI, bot))
         ready = CcInstantRows(bot, state, ready);
     // Nobody walks up to an enemy for a control round himself
@@ -1033,6 +1075,12 @@ bool TeamCcAction::Execute(Event /*event*/)
     state.PickUntilMs = 0;
     if (row == CC_NO_ROW || !target)
         return false;
+
+    SpellInfo const* const spell = sSpellMgr->GetSpellInfo(state.KnownSpell[row]);
+    bool turning = false;
+    if (spell && (CC_CYCLONE_ROW & CcOptionBit(row)) && bot->GetShapeshiftForm() == FORM_TREE &&
+        !CcFormTakes(bot, spell) && !CcLeaveForm(botAI, spell, target, turning))
+        return turning && state.PickHolds && botAI->GetTactics().GetTurnState().Active();
 
     // The trap row casts the trap spell (it goes down at the hunter's feet; the row's reach is 5 yd). G4d-c: the CC
     // immune line (PlayerbotAI::CastSpell) names a cast of this action as the tactic's

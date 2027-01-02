@@ -54,6 +54,8 @@
 //  setup.walk: 1 and in such an arena the bot whose part that hold is also walks for it, 0 only from where it stands;
 //    without it on. Off arenas 1 lets the bot and its one mate make a set-up (a staged case); counter: the match
 //    trace's `setup` rows with a way
+//  setup.tree: 1 and in such an arena a healing druid leaves the tree for the Cyclone that hold asks of him, 0 never;
+//    without it on; counter: the match trace's `setup` rows of a druid
 //  free.away: 1 and a short freeing tool takes a root or slow off a bot that would walk away from its melee attacker
 //    in every match, 0 never; without it never (parked, pvp-2 VZ8: no gain measured); counter: the decision rows
 //    `survive` with the reason `away`
@@ -86,6 +88,7 @@
     X(FeetBar, "feet.bar", Tune::ON_OFF, 0.0f, 1.0f)                            \
     X(SetupHold, "setup.hold", Tune::ON_OFF, 0.0f, 1.0f)                        \
     X(SetupWalk, "setup.walk", Tune::ON_OFF, 0.0f, 1.0f)                        \
+    X(SetupTree, "setup.tree", Tune::ON_OFF, 0.0f, 1.0f)                        \
     X(FreeAway, "free.away", Tune::ON_OFF, 0.0f, 1.0f)                          \
     X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(HoldReady, "hold.ready", Tune::ON_OFF, 0.0f, 1.0f)                        \

@@ -152,6 +152,10 @@ constexpr std::uint64_t DrawKey(std::uint32_t healerCounter, std::uint32_t nowMs
     return static_cast<std::uint64_t>(healerCounter) << 32 | nowMs / DRAW_MS;
 }
 
+// Whether a control that a shapeshift form forbids is there all the same: a healing druid leaves the tree of life for
+// Cyclone, when it is the set-up's tool and the part is his, and for nothing else
+constexpr bool LeavesForm(bool tree, bool cyclone, bool part, bool key) { return tree && cyclone && part && key; }
+
 inline bool InDanger(Own const& own, Numbers const& numbers)
 {
     return own.attacked &&
