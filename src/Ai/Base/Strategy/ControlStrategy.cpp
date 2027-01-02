@@ -29,6 +29,7 @@
 #include "Group.h"
 #include "GroupClaimsBot.h"
 #include "Map.h"
+#include "NaturalTurn.h"
 #include "Pet.h"
 #include "PetRules.h"
 #include "Player.h"
@@ -758,16 +759,15 @@ bool CcReadyTrigger::IsActive()
         return false;
     }
 
-    // A wrong-target window: the CC goes on the bot's own target instead (whoever is near; low skill)
+    // A wrong-target window: the CC goes on the bot's own target instead (whoever is near; low skill). A set-up has its
+    // one draw already, and the mate counts on the hold
     Unit* const current = AI_VALUE(Unit*, "current target");
     Unit* target = ccTarget;
-    if (CcWrongTarget(params, bot->GetGUID().GetCounter(), nowMs) && current && current != ccTarget &&
+    if (!pick.holds && CcWrongTarget(params, bot->GetGUID().GetCounter(), nowMs) && current && current != ccTarget &&
         current->IsAlive() && bot->IsValidAttackTarget(current))
     {
         target = current;
         pick.use = ControlChoice::Use::Any;
-        pick.rows = ~CC_SILENCE_ROWS;
-        pick.holds = false;
     }
 
     // No CC on a target immune to all (cyclone, banish, a bubble); a root on it is seen in PickCc (no root on top,
@@ -876,7 +876,7 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     }
     Unit* const target = pick.unit;
     CcParams const& params = state.Params;
-    if (!target || CcWrongTarget(params, bot->GetGUID().GetCounter(), nowMs) || CcImmuneAll(target) ||
+    if (!target || (!pick.holds && CcWrongTarget(params, bot->GetGUID().GetCounter(), nowMs)) || CcImmuneAll(target) ||
         CcUnitControlled(target) || CcArrowUnderway(state, target, nowMs) || CcHealerNeeded(botAI, bot))
         return {};
 
@@ -978,9 +978,10 @@ bool TeamCcAction::Execute(Event /*event*/)
     if (!cast)
     {
         // Refused before the core saw it: the bot still walks or turns to the target (PlayerbotAI::CastSpell). The next
-        // try goes out
+        // try goes out. Who turns for the hold of a set-up presses nothing else meanwhile, or that press takes the
+        // global cooldown and turns him back to his target
         if (botAI->LastPrepareResult() < 0)
-            return false;
+            return state.PickHolds && botAI->GetTactics().GetTurnState().Active();
 
         CcWaitRow(state, row, CC_FAILED_BACKOFF_MS);
         return false;
