@@ -145,6 +145,11 @@ constexpr std::uint32_t OUT_KNOWN_MS = 2000;  // [E] an enemy unseen by the bot 
 static_assert(OUT_SPARE_YARDS > OUT_THERE_YARDS + NEAR_RADIUS, "else the bot rests at its point and is not there");
 static_assert(OUT_WALK_YARDS <= FightCoverRules::SEARCH_WALK_YARDS, "else no floor holds the walk");
 static_assert(OUT_WALK_YARDS / FightPlaceRules::RUN_SPEED * 1000.0f < OUT_MAX_MS / 2, "else no time for the cast");
+// The same for the hold of a set-up (SetupRules.h, whose Numbers::healerWalk ends at the control's reach): straight
+// there by the navmesh, and nobody asks how the mate is, the set-up has
+constexpr float HOLD_WALK_YARDS = 25.0f;     // [E] with the spare yards and a little way round
+constexpr std::uint32_t HOLD_MAX_MS = 8000;  // [E]
+static_assert(HOLD_WALK_YARDS / FightPlaceRules::RUN_SPEED * 1000.0f < HOLD_MAX_MS / 2, "else no time for the cast");
 
 // The selftest's wrong rules; outside its build Wrong is false at compile time
 enum class Mutant : std::uint8_t
@@ -475,6 +480,7 @@ struct Facts
     std::uint32_t castWantedMs = 0;  // the length of a cast refused a moment ago because the bot moves; 0: none
     // StepOut (§1.20). `heldShut` is then the place the bot stepped out of
     bool mayStepOut = false;
+    bool outHolds = false;     // ... for the hold of a set-up
     float servedPct = 100.0f;  // the lowest health of the members the healer serves and its own, mana or not
     Out out;
     // Feet (pvp-2 VZ3). `castWantedMs` counts here too: only a cast with a cast time is refused to a bot that moves
@@ -530,6 +536,7 @@ struct State
     // StepOut
     std::uint64_t outTarget = 0;
     std::uint32_t outSpell = 0;
+    bool outHolds = false;        // it goes for the hold of a set-up
     Place home;                   // Near's place it began at; not found: none
     std::uint32_t outRestMs = 0;  // none begins until then; 0: none is kept from it
     FreeFeetRules::State feet;
@@ -836,6 +843,7 @@ struct Keys
     bool keepOffRanged = false;  // ... and ranged damage dealers
     bool stepOut = false;        // healers step out of their place for a control
     bool keepOffIdle = false;    // ranged damage dealers keep off while they can do no damage
+    bool holds = false;          // healers step out for the hold of a set-up
 };
 
 // Whether a role goes round an obstacle
@@ -875,8 +883,8 @@ inline bool EndsForControl(State const& s, bool walks, bool key) { return key &&
 // Whether a role steps out for a control
 inline bool StepsOutHere(FightPlaceRules::Role role, Keys keys)
 {
-    return keys.stepOut && (role == FightPlaceRules::Role::Healer ||
-                            (role == FightPlaceRules::Role::Ranged && Wrong(Mutant::OutForAll)));
+    return (keys.stepOut || keys.holds) && (role == FightPlaceRules::Role::Healer ||
+                                            (role == FightPlaceRules::Role::Ranged && Wrong(Mutant::OutForAll)));
 }
 
 // Whether a role hides from casts: a melee bot answers one with its interrupt or goes on
@@ -1463,8 +1471,9 @@ inline bool MayStepOut(Facts const& f, State const& s)
     bool const comes = f.mayHide && f.cast.caster && WorthHiding(f.cast) && !Answered(s, f.cast, f.nowMs);
     // A bot on its way to its place goes there first
     bool const busy = f.casting || f.walksElse || !f.canMove || f.carried ||
-                      (s.stance == Stance::Near && Yards(f.at, s.place.at) > NEAR_RADIUS + FightCoverRules::CELL_YARDS);
-    return (f.servedPct >= PATIENT_LINE_PCT || Wrong(Mutant::OutLeavesPatient)) &&
+                      (s.stance == Stance::Near && !f.outHolds &&
+                       Yards(f.at, s.place.at) > NEAR_RADIUS + FightCoverRules::CELL_YARDS);
+    return (f.outHolds || f.servedPct >= PATIENT_LINE_PCT || Wrong(Mutant::OutLeavesPatient)) &&
            (!comes || Wrong(Mutant::OutIntoCast)) && (!f.backSteps || Wrong(Mutant::OutUnderBlade)) &&
            (!busy || Wrong(Mutant::OutWhileBusy)) && (!rests(s.outRestMs) || Wrong(Mutant::OutAgain));
 }
@@ -2066,7 +2075,7 @@ struct Stepper
         Out const& out = f.out;
         if (out.cast && !Wrong(Mutant::OutStays))
             return f.casting ? End::None : End::Went;
-        if (f.servedPct < (Wrong(Mutant::OutSoonNeeded) ? PATIENT_LINE_PCT : OUT_NEEDED_PCT) &&
+        if (!s.outHolds && f.servedPct < (Wrong(Mutant::OutSoonNeeded) ? PATIENT_LINE_PCT : OUT_NEEDED_PCT) &&
             !Wrong(Mutant::OutPastPatient))
             return End::Needed;
         if (f.mayHide && f.cast.caster && WorthHiding(f.cast) && !Answered(s, f.cast, f.nowMs) &&
@@ -2078,7 +2087,7 @@ struct Stepper
             return End::Moved;
         if (out.target != s.outTarget && !Wrong(Mutant::OutForgetsWish))
             return End::Gone;
-        if (f.nowMs - s.sinceMs >= OUT_MAX_MS && !Wrong(Mutant::OutForever))
+        if (f.nowMs - s.sinceMs >= (s.outHolds ? HOLD_MAX_MS : OUT_MAX_MS) && !Wrong(Mutant::OutForever))
             return End::Long;
         if (out.shut && !out.there && !Wrong(Mutant::OutInDanger))
             return End::Shut;
@@ -2114,9 +2123,11 @@ struct Stepper
             return true;
         }
         if (!MayStepOut(f, s) || !f.out.target || (f.out.there && !Wrong(Mutant::OutInSight)) || !OutServes() ||
-            (f.out.place.walk > OUT_WALK_YARDS && !Wrong(Mutant::OutFar)))
+            (f.out.place.walk > (f.outHolds ? HOLD_WALK_YARDS : OUT_WALK_YARDS) && !Wrong(Mutant::OutFar)))
             return false;
-        s.home = s.stance == Stance::Near ? s.place : Place{};
+        // From so far off the way back is the ordinary one: the walk on free feet, or the reach of whom it heals
+        s.home = s.stance == Stance::Near && !f.outHolds ? s.place : Place{};
+        s.outHolds = f.outHolds;
         Ends(End::Steps);
         Take(Stance::StepOut, f.out.inReach ? Why::OutOfSight : Why::OutOfReach, f.out.place);
         s.hidesFrom = 0;

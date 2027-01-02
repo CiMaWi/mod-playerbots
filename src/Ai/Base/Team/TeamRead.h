@@ -92,11 +92,14 @@ struct Store
     Counted counted;
 };
 
+// Whether the bot and its one mate make a set-up where they are: in arenas, elsewhere only for a test (setup.walk 1)
+bool SetsUpHere(PlayerbotAI* botAI);
+
 // How the bot reads its team's fight now; nullptr outside a running arena
 Store* Of(PlayerbotAI* botAI);
 
 // What the set-up of the bot's pair asks of it now (VZ17a), its goal to hold written with it; nullptr outside a running
-// arena match of two against two
+// arena match of two against two (a test's pair: SetsUpHere)
 Setup const* SetupOf(PlayerbotAI* botAI);
 
 // A person plays it: a client, the test player, or a player whose own AI helps

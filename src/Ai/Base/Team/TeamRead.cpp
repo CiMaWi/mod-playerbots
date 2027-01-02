@@ -265,15 +265,27 @@ struct Reader
 };
 
 // The enemies the bot is shown join the list and stay on it
+// (`match`; for a test's pair in the open, which has none, those the bot fights)
 void NoteFoes(PlayerbotAI* botAI, Battleground* match, Store& store, Reader& reader)
 {
     Player* const bot = reader.bot;
     // Who left the match is no longer among its players and counts as dead
     for (std::size_t i = 0; i < store.foeCount; ++i)
         store.foes[i].alive = false;
-    for (auto const& [guid, player] : match->GetPlayers())
+    std::vector<Player*> players;
+    if (match)
     {
-        if (!player || !player->IsInWorld() || !player->IsInMap(bot) || player->GetBgTeamId() == bot->GetBgTeamId())
+        for (auto const& [guid, player] : match->GetPlayers())
+            if (player && player->GetBgTeamId() != bot->GetBgTeamId())
+                players.push_back(player);
+    }
+    else
+        for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
+            if (Player* const player = ObjectAccessor::GetPlayer(*bot, guid))
+                players.push_back(player);
+    for (Player* const player : players)
+    {
+        if (!player->IsInWorld() || !player->IsInMap(bot))
             continue;
         auto const end = store.foes.begin() + store.foeCount;
         auto foe = std::find_if(store.foes.begin(), end,
@@ -327,7 +339,8 @@ void Read(PlayerbotAI* botAI, Battleground* match, Store& store, uint32 nowMs)
     reader.ReadRoles(store);
 
     Rules::Facts facts;
-    bool blows = false;
+    // In the open a fight begins with a blow
+    bool blows = !match && !reader.bot->GetCombatManager().GetPvPCombatRefs().empty();
     for (std::size_t i = 0; i < reader.ownCount; ++i)
     {
         facts.own.Add(reader.Read(store, i, true));
@@ -363,12 +376,12 @@ void Read(PlayerbotAI* botAI, Battleground* match, Store& store, uint32 nowMs)
         pmo->finish();
 }
 
-// The store of the running arena, read when it is due; nullptr outside of one
+// The store of the running arena (or a test's pair in the open), read when it is due; nullptr outside of one
 Store* Current(PlayerbotAI* botAI)
 {
     Player* const bot = botAI->GetBot();
     Battleground* const match = ArenaOf(bot);
-    if (!match)
+    if (!match && (bot->InArena() || !bot->IsInWorld() || !SetsUpHere(botAI)))
         return nullptr;
     if (!botAI->teamRead)
         botAI->teamRead = std::make_unique<Store>();
@@ -523,7 +536,12 @@ void TraceSetup(Player* bot, Store& store, SetupRules::Facts const& facts)
 
 }  // namespace
 
-Store* Of(PlayerbotAI* botAI) { return Current(botAI); }
+bool SetsUpHere(PlayerbotAI* botAI)
+{
+    return botAI->GetBot()->InArena() || Tune::Value(botAI, Tune::Key::SetupWalk, false);
+}
+
+Store* Of(PlayerbotAI* botAI) { return ArenaOf(botAI->GetBot()) ? Current(botAI) : nullptr; }
 
 Setup const* SetupOf(PlayerbotAI* botAI)
 {

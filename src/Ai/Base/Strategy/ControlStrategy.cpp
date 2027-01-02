@@ -332,7 +332,7 @@ struct CcSetup
 
 CcSetup CcSetupNow(PlayerbotAI* botAI)
 {
-    if (!botAI->GetBot()->InArena() || !Tune::Value(botAI, Tune::Key::SetupHold, true))
+    if (!TeamRead::SetsUpHere(botAI) || !Tune::Value(botAI, Tune::Key::SetupHold, true))
         return {};
     TeamRead::Setup const* const setup = TeamRead::SetupOf(botAI);
     if (!setup || !setup->call.healer)

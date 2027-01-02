@@ -3346,6 +3346,55 @@ void StepsOut()
     f.out.cast = true;
     expect(Go(f, r).state.why != Why::Back, "a place in shut ground is not taken again");
 
+    // The way to the hold of a set-up (pvp-2 VZ18a): limits of its own, and its rule has looked after the mate already
+    {
+        FS::Keys part;
+        part.holds = true;
+        expect(FS::StepsOutHere(Role::Healer, part) && !FS::StepsOutHere(Role::Ranged, part) &&
+                   !FS::StepsOutHere(Role::Melee, part),
+               "only a healer has the stance for a hold");
+        Point const far{20.0f, 0.0f};
+        auto const away = [&]
+        {
+            FS::Facts g = facts();
+            g.outHolds = true;
+            g.servedPct = 50.0f;
+            return g;
+        };
+        auto const goes = [&](FS::Facts& g)
+        {
+            FS::Result const near = FS::Step(g, FS::State{});
+            g.nowMs += 200;
+            g.out.place = PlaceAt(far, 20.0f);
+            return FS::Step(g, near.state);
+        };
+        FS::Facts g = away();
+        FS::Result way = goes(g);
+        expect(isOut(way, far) && way.state.outHolds, "twenty yards for a hold, beside a mate at half");
+        g.out.place = {};
+        g.nowMs += FS::OUT_MAX_MS;
+        expect(isOut(Go(g, way), far), "... in a time of its own");
+        g.nowMs += FS::HOLD_MAX_MS;
+        expect(Go(g, way).ended == End::Long, "... which ends too");
+        g = away();
+        way = goes(g);
+        g.out.place = {};
+        g.out.cast = true;
+        way = Go(g, way);
+        expect(way.ended == End::Went && way.state.why != Why::Back, "no near place has it after the hold");
+        g = away();
+        way = goes(g);
+        g.out = {};
+        g.outHolds = false;
+        expect(Go(g, way).ended == End::Gone, "the set-up is over");
+        g = away();
+        g.outHolds = false;
+        expect(goes(g).state.stance != Stance::StepOut, "the key's own step out has its old limits");
+        g = away();
+        g.backSteps = true;
+        expect(goes(g).state.stance != Stance::StepOut, "not beside a back step");
+    }
+
     // Random facts: what holds in every step
     std::uint32_t const streams = quiet ? 100 : 1500;
     long begun = 0;
