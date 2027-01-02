@@ -156,15 +156,6 @@ constexpr std::uint64_t DrawKey(std::uint32_t healerCounter, std::uint32_t nowMs
 // Cyclone, when it is the set-up's tool and the part is his, and for nothing else
 constexpr bool LeavesForm(bool tree, bool cyclone, bool part, bool key) { return tree && cyclone && part && key; }
 
-// How long a control may hold its target, as a player knows it: the spell's length, a silence shorter on a class whose
-// talents shorten it, half and a quarter of it for the second and the third of its group (`seen`, this one counted)
-constexpr float HoldLengthS(float fullS, bool silence, bool shortens, std::uint8_t seen)
-{
-    constexpr float SHORTER = 0.7f;
-    float const lengthS = silence && shortens ? fullS * SHORTER : fullS;
-    return seen > 2 ? lengthS / 4.0f : seen == 2 ? lengthS / 2.0f : lengthS;
-}
-
 inline bool InDanger(Own const& own, Numbers const& numbers)
 {
     return own.attacked &&
@@ -179,9 +170,8 @@ struct Way
 };
 
 // The control that lands on the healer first, the longer one of two equals. Nobody waits for a cooldown in HoldNow:
-// waitS is 0 there, and what comes ready on the way counts. With `longest`, for HoldNext, the longest one, the earlier
-// of two equals: there is time, and diminishing returns have shortened what the first hold was of
-inline Way WayOf(Own const& own, float minS, float waitS, Numbers const& numbers, bool longest = false)
+// waitS is 0 there, and what comes ready on the way counts
+inline Way WayOf(Own const& own, float minS, float waitS, Numbers const& numbers)
 {
     Way best;
     bool const spent = own.member.healer && own.mana < numbers.healerMana;
@@ -196,10 +186,8 @@ inline Way WayOf(Own const& own, float minS, float waitS, Numbers const& numbers
         if (control.lengthS < minS || walk > most || control.readyS > std::max(waitS, walkS))
             continue;
         Way const way{i, std::max(walk, 0.0f), std::max(walkS, control.readyS) + control.castS};
-        float const bestS = best.control == NO_CONTROL ? 0.0f : own.controls[best.control].lengthS;
-        bool const sooner = way.landS < best.landS || (way.landS == best.landS && control.lengthS > bestS);
-        bool const longer = control.lengthS > bestS || (control.lengthS == bestS && way.landS < best.landS);
-        if (best.control == NO_CONTROL || (longest ? longer : sooner))
+        if (best.control == NO_CONTROL || way.landS < best.landS ||
+            (way.landS == best.landS && control.lengthS > own.controls[best.control].lengthS))
             best = way;
     }
     return best;
@@ -259,8 +247,7 @@ inline Call Evaluate(Facts const& facts, std::size_t self, Numbers const& number
     bool const good = facts.contactAgeS >= numbers.openingS && IsGood(facts, victim, going || held, numbers);
     std::array<Way, PAIR> ways;
     for (std::size_t i = 0; i < PAIR; ++i)
-        ways[i] =
-            healer.defended ? Way{} : WayOf(facts.own[i], held ? numbers.nextS : numbers.longS, 0.0f, numbers, held);
+        ways[i] = healer.defended ? Way{} : WayOf(facts.own[i], held ? numbers.nextS : numbers.longS, 0.0f, numbers);
     std::size_t const part = PartOf(facts, ways);
     Way const& way = ways[self];
     bool const mine = part == self && way.control != NO_CONTROL;

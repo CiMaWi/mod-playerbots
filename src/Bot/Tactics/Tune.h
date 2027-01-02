@@ -56,8 +56,6 @@
 //    trace's `setup` rows with a way
 //  setup.tree: 1 and in such an arena a healing druid leaves the tree for the Cyclone that hold asks of him, 0 never;
 //    without it on; counter: the match trace's `setup` rows of a druid
-//  setup.next: 1 and in such an arena the enemy healer is held again as that hold ends, 0 only once he is free; without
-//    it on; counter: the play card's row of a hold that follows a hold
 //  free.away: 1 and a short freeing tool takes a root or slow off a bot that would walk away from its melee attacker
 //    in every match, 0 never; without it never (parked, pvp-2 VZ8: no gain measured); counter: the decision rows
 //    `survive` with the reason `away`
@@ -91,7 +89,6 @@
     X(SetupHold, "setup.hold", Tune::ON_OFF, 0.0f, 1.0f)                        \
     X(SetupWalk, "setup.walk", Tune::ON_OFF, 0.0f, 1.0f)                        \
     X(SetupTree, "setup.tree", Tune::ON_OFF, 0.0f, 1.0f)                        \
-    X(SetupNext, "setup.next", Tune::ON_OFF, 0.0f, 1.0f)                        \
     X(FreeAway, "free.away", Tune::ON_OFF, 0.0f, 1.0f)                          \
     X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(HoldReady, "hold.ready", Tune::ON_OFF, 0.0f, 1.0f)                        \

@@ -74,10 +74,6 @@ void Uses()
     Check(UseOf(enemy) == Use::Stay, "the own target gets only what leaves it open to damage");
     enemy.held = true;
     Check(UseOf(enemy) == Use::None, "a held enemy gets none");
-    enemy.again = true;
-    Check(UseOf(enemy) == Use::Stay, "but the one whose hold ends as the next lands is asked as a free one");
-    enemy.claimed = true;
-    Check(UseOf(enemy) == Use::None, "unless a mate claims him");
     enemy = Enemy{};
     enemy.claimed = true;
     Check(UseOf(enemy) == Use::None, "a claimed enemy gets none");
@@ -140,10 +136,6 @@ void Setup()
     gone = Healer();
     gone.held = true;
     Check(pick({own, gone}, Choice::NONE, EVERY).index == 0, "he is held: the ordinary order");
-    gone.again = true;
-    Check(pick({own, gone}, Choice::NONE, EVERY).index == 1, "the next hold lands as his ends: he again");
-    gone.claimed = true;
-    Check(pick({own, gone}, Choice::NONE, EVERY).index == 0, "the mate has that part: the ordinary order");
 
     Enemy hit = Healer();
     hit.mateOn = true;

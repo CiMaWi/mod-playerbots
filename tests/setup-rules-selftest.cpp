@@ -324,37 +324,6 @@ void Fights()
     facts.enemy[1].heldS = 2.0f;
     Check(At(facts, D) == Moment::HoldNext, "a cast begins earlier");
 
-    // VZ17b: when the next one lands, and which
-    facts = Fight();
-    facts.own[D].count = 0;
-    facts.own[D].Add(Control{1, 3.0f, 30.0f, 0.0f, 0.0f});
-    for (float const heldS : {0.05f, 0.3f, 0.7f})
-    {
-        facts.enemy[1].heldS = heldS;
-        Check(At(facts, D) == Moment::HoldNext, "a press comes a hand's time later: at most that much is left");
-    }
-    facts.enemy[1].heldS = 0.75f;
-    Check(At(facts, D) == Moment::Strike, "an instant waits until the hold is nearly over");
-    facts.own[D].Add(Control{3, 8.0f, 30.0f, 1.5f, 0.0f});
-    facts.enemy[1].heldS = 2.2f;
-    Check(At(facts, D) == Moment::HoldNext && Evaluate(facts, D).control == 1, "the longest, though it has a cast");
-    facts.enemy[1].heldS = 2.25f;
-    Check(At(facts, D) == Moment::Strike, "nor before its time");
-    facts.own[D].controls[1].lengthS = 2.5f;
-    facts.enemy[1].heldS = 0.5f;
-    Check(Evaluate(facts, D).control == 0, "diminishing returns make it the shorter one");
-    facts.own[D].controls[1].lengthS = 3.0f;
-    Check(Evaluate(facts, D).control == 0, "of two equals the one that lands first");
-    facts.own[D].controls[0].lengthS = facts.own[D].controls[1].lengthS = 1.5f;
-    Check(At(facts, D) == Moment::Strike, "nothing worth it is left");
-
-    Check(HoldLengthS(10.0f, false, true, 1) == 10.0f, "the first of its kind lasts in full");
-    Check(HoldLengthS(10.0f, false, true, 2) == 5.0f && HoldLengthS(10.0f, false, true, 3) == 2.5f,
-          "the second half, the third a quarter");
-    Check(HoldLengthS(10.0f, false, true, 0) == 10.0f, "a count the bot missed");
-    Check(HoldLengthS(5.0f, true, false, 1) == 5.0f && std::abs(HoldLengthS(5.0f, true, true, 1) - 3.5f) < 0.001f,
-          "a silence is shorter on those whose talents say so");
-
     facts = Fight();
     facts.enemy[1].defended = true;
     Check(At(facts, D) == Moment::None, "an immune healer is not held");

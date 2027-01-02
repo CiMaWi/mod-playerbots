@@ -28,7 +28,6 @@ struct Enemy
     bool teamDot = false;    // periodic damage of the bot's team is on it
     bool held = false;       // it is under a control now
     bool claimed = false;    // a mate casts a control at it or has just pressed one
-    bool again = false;      // its hold ends about when the next control lands (SetupRules::Moment::HoldNext)
     bool leftAlone = false;  // no control for another reason; it still counts as the one about to die
     std::uint8_t healthPct = 100;
 };
@@ -84,7 +83,7 @@ constexpr float InterruptYards(std::uint8_t playerClass)
 
 constexpr Use UseOf(Enemy const& enemy)
 {
-    if ((enemy.held && !enemy.again) || enemy.claimed || enemy.leftAlone)
+    if (enemy.held || enemy.claimed || enemy.leftAlone)
         return Use::None;
     if (enemy.ownTarget)
         return Use::Stay;
