@@ -157,7 +157,8 @@ void ReadyCauses()
                         Cause::Busy,       Cause::Dead,    Cause::NoControl,   Cause::Flight, Cause::InFight,
                         Cause::NotInFight, Cause::Arena,   Cause::Place,       Cause::Form,   Cause::Seated})
         Check(!ReadyCause(cause), "not ready: " + std::string(CauseWord(cause)));
-    for (Cause cause : {Cause::NoTarget, Cause::BadTarget, Cause::Full, Cause::Range, Cause::TooClose, Cause::Sight})
+    for (Cause cause :
+         {Cause::NoTarget, Cause::BadTarget, Cause::Full, Cause::Range, Cause::TooClose, Cause::Sight, Cause::InUse})
         Check(ReadyCause(cause), "a target cause leaves the entry ready: " + std::string(CauseWord(cause)));
 }
 

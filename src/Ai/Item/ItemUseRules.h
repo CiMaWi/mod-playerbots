@@ -64,6 +64,7 @@ struct TargetView  // the request's target, as found on the bot's map
 {
     TargetKind kind{TargetKind::None};
     bool found{false};
+    bool inUse{false};  // an object another use works on (GO_FLAG_IN_USE)
     bool isBot{false};  // the unit is the bot itself
     bool alive{true};
     bool friendly{false};
@@ -341,6 +342,8 @@ inline Cause CheapCheck(Record const& record, Request const& request, BotView co
     // target fit
     if (!Detail::KindFits(record.shape, request.target.kind) || !target.found)
         return Cause::NoTarget;
+    if (target.inUse)
+        return Cause::InUse;
     bool const onUnit = target.kind == TargetKind::Unit || target.kind == TargetKind::Self;
     if (onUnit && !Detail::UnitFits(record, request, target))
         return Cause::BadTarget;

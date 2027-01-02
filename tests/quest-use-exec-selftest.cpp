@@ -682,6 +682,7 @@ void Causes(Impl const& impl)
     Check(RefusalOf(ItemUse::Cause::Level) == Refusal::GiveUp, "level ends the order");
     Check(RefusalOf(ItemUse::Cause::BadTarget) == Refusal::PassOver, "a refused target is passed over");
     Check(RefusalOf(ItemUse::Cause::Busy) == Refusal::Retry, "busy is waited for");
+    Check(RefusalOf(ItemUse::Cause::InUse) == Refusal::Wait, "an object in use is waited for, never given up");
     // QT9: a cooldown is waited out at any try count and passes no target over
     bool cooldownWaits = true;
     for (int tries = 0; tries <= 255; ++tries)

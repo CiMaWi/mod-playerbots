@@ -263,6 +263,7 @@ UseSeen SeeObject(Player* bot, NewRpgInfo::DoQuest const& data, Planner::QuestUs
     if (!go || !go->IsInWorld() || !go->isSpawned())
         return seen;
     seen.present = true;
+    seen.taken = go->HasGameObjectFlag(GO_FLAG_IN_USE);
     seen.passed = Planner::QuestExec::Remembered(data.passed, go->GetGUID()) ||
                   Planner::QuestExec::Remembered(data.sightLeft, go->GetGUID());
     seen.inReach = bot->GetDistance(go) <= Planner::QuestExec::UseReach(rule.rangeYards);

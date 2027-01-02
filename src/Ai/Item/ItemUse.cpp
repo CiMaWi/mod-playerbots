@@ -240,6 +240,7 @@ TargetView ViewOfObject(Player* bot, GameObject* object)
     view.found = object != nullptr;
     if (!object)
         return view;
+    view.inUse = object->HasGameObjectFlag(GO_FLAG_IN_USE);  // a use now would spend a charge for nothing
     view.yards = bot->GetDistance(object);
     // the static world only: the object's own model would hide its centre (a chest's lid)
     view.inSight = SeesObject(

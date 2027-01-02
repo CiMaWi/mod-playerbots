@@ -262,6 +262,7 @@ void HandCases()
           "a new verdict replaces the old one, a ninth effect is not kept");
     Check(!RestsAfter(Cause::NoControl) && !RestsAfter(Cause::Busy) && !RestsAfter(Cause::None),
           "an offer refused for lost control stands again at the next tick");
+    Check(!RestsAfter(Cause::InUse), "an object in use does not rest the entry");
     Check(RestsAfter(Cause::Handler) && RestsAfter(Cause::Range) && RestsAfter(Cause::NotReady),
           "an offer refused for a cause that holds rests");
     Record const potion = Potion();
@@ -633,6 +634,9 @@ void SpotObjectPotionCases()
     Record const key = Key();
     Expect(CheapCheck(key, Ask(key, TargetKind::Object), bot, Chest(3.0f)), Cause::None, "object: at 3 yd");
     Expect(CheapCheck(key, Ask(key, TargetKind::Object), bot, Chest(9.0f)), Cause::Range, "object: 9 yd of 5");
+    TargetView used = Chest(9.0f);
+    used.inUse = true;
+    Expect(CheapCheck(key, Ask(key, TargetKind::Object), bot, used), Cause::InUse, "object: in use, before range");
     Expect(CheapCheck(key, Ask(key, TargetKind::Object), bot, Chest(3.0f, false)), Cause::Sight,
            "object: out of sight");
     Expect(CheapCheck(key, Ask(key, TargetKind::Spot), bot, Spot(3.0f)), Cause::NoTarget,
