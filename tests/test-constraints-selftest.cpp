@@ -575,12 +575,6 @@ bool RowWorks(Row const& row)
         return untouched && !WalksOnAfter(FOLLOWWAIT) && !WalksOnAfter(HOLD | FOLLOWWAIT) && WalksOnAfter(0) &&
                WalksOnAfter(STATES & ~FOLLOWWAIT) && WalksOnAfter(HOLD) && (FOLLOWWAIT & HOLD) == 0 &&
                !EndsStatus(0, FOLLOWWAIT);
-    // Only fiftyway keeps a flight from a free way shorter than 50 yd (awareness-9 BE10); nothing on the bot changes,
-    // the hold never sets it, it ends no status
-    if (name == "fiftyway")
-        return untouched && !TakesShortWay(FIFTYWAY) && !TakesShortWay(HOLD | FIFTYWAY) && TakesShortWay(0) &&
-               TakesShortWay(STATES & ~FIFTYWAY) && TakesShortWay(HOLD) && (FIFTYWAY & HOLD) == 0 &&
-               !EndsStatus(0, FIFTYWAY) && LooksForWay(FIFTYWAY);
     // Only pullwait holds the pull's wait (combat-foundation CF19a): nothing on the bot changes, the hold never sets
     // it, it ends no status
     if (name == "pullwait")
@@ -770,7 +764,7 @@ void TestTable()
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
               "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly, nofar, straight, "
               "objectives, joinwait, knowsall, knowsnone, simbuffs, fullability, noway, "
-              "standshot, followwait, fiftyway",
+              "standshot, followwait",
           "names: every row for refusals");
     // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, an isolated bot its crew's
     Check(ReadsOffer(0, 0, 0) && ReadsOffer(HOLD, 0, 0), "offers: a free bot reads an offer with no crew");

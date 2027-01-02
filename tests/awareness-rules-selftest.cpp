@@ -15002,12 +15002,6 @@ struct FreeWayCase
 
     FreeWayAnswer Look(std::function<bool(std::span<Spot const>)> const& ground)
     {
-        return LookYards([&](std::span<Spot const> route) { return ground(route) ? 50.0f : 0.0f; });
-    }
-
-    // ground: the yards it leads along the route
-    FreeWayAnswer LookYards(std::function<float(std::span<Spot const>)> const& ground)
-    {
         asked = 0;
         return FreeWay(ask, trail, chasers, std::span<WayCircle const>(circles),
                        [&](std::span<Spot const> route)
@@ -15035,82 +15029,6 @@ float LookTurn(FreeWayAnswer const& way)
 }
 
 bool TurnIs(FreeWayAnswer const& way, float degrees) { return std::fabs(LookTurn(way) - degrees) < 0.1f; }
-
-// awareness-9 BE10: ground that leads `yards[k]` yd along the way 22.5 * k degrees to the left of west, any other way
-// and the trail (its route has more places) for `others`
-FreeWayAnswer LookWalled(FreeWayCase& c, std::vector<float> const& yards, float others)
-{
-    return c.LookYards(
-        [&](std::span<Spot const> route)
-        {
-            Spot const& end = route[route.size() - 1];
-            long const k = std::lround(std::atan2(-end.y, -end.x) * 57.29578f / 22.5f);
-            return route.size() == 2 && k >= 0 && k < static_cast<long>(yards.size()) ? yards[k] : others;
-        });
-}
-
-// A way the ground ends: `yards` long, its end `degrees` to the left of west
-bool ShortIs(FreeWayAnswer const& way, float yards, float degrees)
-{
-    if (way.kind != WayKind::Short || !way.trail.count || way.yards != yards)
-        return false;
-    TrailPoint const& end = TrailBack(way.trail, static_cast<std::uint8_t>(way.trail.count - 1));
-    return std::fabs(std::hypot(end.x, end.y) - yards) < 0.01f &&
-           std::fabs(std::atan2(-end.y, -end.x) * 57.29578f - degrees) < 0.1f;
-}
-
-// Walls at 35 and 30 yd: the longer way, whichever is nearer to the trail; equal ones: the nearer
-bool ShortWayLongestCase()
-{
-    FreeWayCase c;
-    bool const ahead = ShortIs(LookWalled(c, {35.4f, 30.9f}, 0.0f), 35.0f, 0.0f);
-    bool const beside = ShortIs(LookWalled(c, {30.0f, 28.0f, 35.0f}, 0.0f), 35.0f, 45.0f);
-    return ahead && beside && ShortIs(LookWalled(c, {10.0f, 35.2f, 35.7f}, 0.0f), 35.0f, 22.5f);
-}
-
-// A way of 30 yd is at its end from 27 yd on, however far aside; before that, and on a whole way, it is not
-bool ShortWayEndCase()
-{
-    FreeWayCase c;
-    FreeWayAnswer const way = LookWalled(c, {30.0f}, 0.0f);
-    FlightLook const last{true, WayKind::Short, 0, {}};
-    return ShortIs(way, 30.0f, 0.0f) && !WayEnded(last, way.trail, 0.0f, 0.0f) &&
-           !WayEnded(last, way.trail, -26.0f, 6.0f) && WayEnded(last, way.trail, -27.5f, 6.0f) &&
-           WayEnded(last, way.trail, -34.0f, 0.0f) && !WayEnded(last, Trail{}, -34.0f, 0.0f) &&
-           !WayEnded(FlightLook{true, WayKind::Look, 0, {}}, way.trail, -34.0f, 0.0f);
-}
-
-void TestShortWay()
-{
-    Check(ShortWayLongestCase(), "short way: the longest the ground allows, among equals the nearest to the trail");
-    Check(ShortWayEndCase(), "short way: at its end 3 yd before it, however far aside");
-
-    FreeWayCase c;
-    Check(LookWalled(c, {24.9f, 20.0f, 24.0f}, 10.0f).kind == WayKind::None, "short way: none below 25 yd");
-    Check(ShortIs(LookWalled(c, {24.0f, 25.0f}, 0.0f), 25.0f, 22.5f), "short way: 25 yd serve");
-    Check(TurnIs(LookWalled(c, {49.0f, 30.0f, 0.0f, 50.0f}, 0.0f), 67.5f),
-          "short way: a whole way wins however far off");
-    FreeWayAnswer const row = LookWalled(c, {30.0f, 28.0f, 35.0f}, 0.0f);
-    Check(WayRowId(row) == (7u | 45u << 8 | 3u << 16 | 35u << 24), "short way: the row names the kind and the yards");
-    Check(WayStep(FlightLook{true, WayKind::Short, 0, {}}, LookWalled(c, {30.0f}, 0.0f).trail, 0, -26.0f, 8.0f) == 2,
-          "short way: its points are passed beside them");
-
-    c.ask.leastYards = FREE_WAY_YARDS;
-    Check(LookWalled(c, {49.0f}, 0.0f).kind == WayKind::None && c.asked == 8, "short way: none for the old arm");
-    c.ask.leastYards = FREE_WAY_LEAST_YARDS;
-
-    // A creature's circle from 38 yd on along the trail: behind a wall at 35 it shuts nothing, before one at 45 it does
-    FreeWayCase behind;
-    behind.circles = {{2, -46.0f, 0.0f, 8.0f}};
-    Check(ShortIs(LookWalled(behind, {35.0f, 30.0f}, 0.0f), 35.0f, 0.0f), "short way: a circle behind the wall");
-    Check(ShortIs(LookWalled(behind, {45.0f, 0.0f, 30.0f}, 0.0f), 30.0f, 45.0f),
-          "short way: a circle before the wall shuts the way");
-    Check(LookWalled(behind, {50.0f}, 0.0f).kind == WayKind::None, "short way: a circle alone shortens no way");
-
-    FreeWayCase home;
-    home.chasers.units[0].homeX = -30.0f;
-    Check(LookWalled(home, {40.0f}, 0.0f).kind == WayKind::None, "short way: none to the chaser's home");
-}
 
 // The chaser itself stands on the trail, 30 yd off with a reach of 15: it shuts nothing
 bool FreeWayChaserCase()
@@ -15500,7 +15418,7 @@ void TestFreeWayGenerated()
         bool const trailOpen = open(route.back()) != 0;
         trailLost += spare > 0.1f && trailOpen && gain > 0.01f && way.kind != WayKind::Trail;
         trailShut += (spare < -0.1f || !trailOpen || gain < -0.01f) && way.kind == WayKind::Trail;
-        order += way.kind == WayKind::None ? c.asked > 17 : c.asked != static_cast<int>(refused.size()) + 1;
+        order += c.asked != static_cast<int>(refused.size()) + (way.kind != WayKind::None);
         if (way.kind != WayKind::Look)
         {
             // None: every heading that leads from the homes, asked on the trail's own bearing, is shut or fenced
@@ -15532,77 +15450,6 @@ void TestFreeWayGenerated()
     Report("BA1a the ground is asked until one way passes and no more", INVARIANT_CASES, order, SEED);
 }
 
-// Walls, circles and homes at random, a few whole ways: a taken way is at least 25 yd long, free over its length,
-// and no free longer one exists, nor an equal one nearer to the trail
-void TestShortWayGenerated()
-{
-    Generator generator;
-    int shorter = 0;
-    int shut = 0;
-    int longer = 0;
-    int nearer = 0;
-    int whole = 0;
-    std::array<int, 4> kinds{};
-    for (int n = 0; n < INVARIANT_CASES; ++n)
-    {
-        FreeWayCase c;
-        c.chasers.units[0].homeX = generator.Range(-40.0f, 40.0f);
-        c.chasers.units[0].homeY = generator.Range(-40.0f, 40.0f);
-        for (std::uint32_t i = 0, count = generator.Next() % 16; i < count; ++i)
-        {
-            bool const walks = generator.Next() % 4 == 0;
-            c.circles.push_back({200 + i, generator.Range(-80.0f, 80.0f), generator.Range(-80.0f, 80.0f),
-                                 generator.Range(5.0f, 20.0f), walks ? generator.Range(-3.0f, 3.0f) : 0.0f,
-                                 walks ? generator.Range(-3.0f, 3.0f) : 0.0f});
-        }
-        std::array<float, 16> ground{};
-        for (float& yards : ground)
-            yards = generator.Next() % 24 == 0 ? 50.0f : generator.Range(5.0f, 49.0f);
-        auto const indexOf = [](Spot end)
-        { return static_cast<std::size_t>(std::lround(std::atan2(-end.y, -end.x) * 57.29578f / 22.5f) + 16) % 16; };
-        FreeWayAnswer const way = c.LookYards([&](std::span<Spot const> route)
-                                              { return route.size() == 2 ? ground[indexOf(route[1])] : 0.0f; });
-        ++kinds[static_cast<std::size_t>(way.kind)];
-        // What a way to `end` gains on the home, per yard
-        auto const awayGain = [&home = c.chasers.units[0]](Spot end)
-        {
-            return -(end.x * home.homeX + end.y * home.homeY) /
-                   (std::hypot(end.x, end.y) * std::hypot(home.homeX, home.homeY));
-        };
-        float taken = 24.0f;
-        std::size_t off = 16;  // steps off the trail's direction
-        if (way.kind != WayKind::None)
-        {
-            TrailPoint const& last = TrailBack(way.trail, static_cast<std::uint8_t>(way.trail.count - 1));
-            Spot const end{last.x, last.y};
-            taken = std::round(std::hypot(end.x, end.y));
-            std::size_t const k = indexOf(end);
-            off = std::min(k, 16 - k);
-            shorter += taken < 25.0f || taken > ground[k] + 0.01f || (way.kind == WayKind::Short && taken != way.yards);
-            shut += WaySpare({Spot{}, end}, c.circles, c.chasers) < -0.01f || awayGain(end) < -0.01f;
-            whole += (way.kind == WayKind::Look) != (taken == 50.0f);
-        }
-        for (std::size_t k = 0; k < 16; ++k)
-        {
-            float const yards = std::floor(ground[k]);
-            float const angle = 3.1415927f + 0.39269908f * static_cast<float>(k);
-            Spot const end{yards * std::cos(angle), yards * std::sin(angle)};
-            if (yards < 25.0f || WaySpare({Spot{}, end}, c.circles, c.chasers) < 0.1f || awayGain(end) < 0.01f)
-                continue;
-            longer += yards > taken;
-            nearer += yards == taken && std::min(k, 16 - k) < off;
-        }
-    }
-    std::printf("BE10: %d none, %d whole, %d short\n", kinds[0], kinds[2], kinds[3]);
-    Check(kinds[0] > 200 && kinds[1] == 0 && kinds[2] > 200 && kinds[3] > 200,
-          "BE10 the generated cases hold every answer");
-    Report("BE10 a taken way is at least 25 yd long, on ground that leads", INVARIANT_CASES, shorter, SEED);
-    Report("BE10 a taken way is free over its length", INVARIANT_CASES, shut, SEED);
-    Report("BE10 no free longer way exists", INVARIANT_CASES, longer, SEED);
-    Report("BE10 no equal way is nearer to the trail", INVARIANT_CASES, nearer, SEED);
-    Report("BE10 a way of 50 yd is a whole one", INVARIANT_CASES, whole, SEED);
-}
-
 void TestFreeWayMutants()
 {
     flightMutant = FlightMutant::WayChasersShut;
@@ -15616,10 +15463,6 @@ void TestFreeWayMutants()
     Check(!FlightLookCase(), "mutant: a look with no time between fails its case");
     flightMutant = FlightMutant::WayAnyHeight;
     Check(!FlightHeightCase(), "mutant: a creature that shuts a way at any height fails its case");
-    flightMutant = FlightMutant::WayShortestTaken;
-    Check(!ShortWayLongestCase(), "mutant: the shortest way the ground ends fails its case");
-    flightMutant = FlightMutant::WayEndUnseen;
-    Check(!ShortWayEndCase(), "mutant: a way's end not seen fails its case");
     flightMutant = FlightMutant::None;
 }
 
@@ -20306,8 +20149,6 @@ int main(int argc, char** argv)
     TestFlightLook();
     TestLiveLayouts();
     TestFreeWayGenerated();
-    TestShortWay();
-    TestShortWayGenerated();
     TestFreeWayMutants();
     TestAs27bNamed();
     TestAs11aGenerated();
