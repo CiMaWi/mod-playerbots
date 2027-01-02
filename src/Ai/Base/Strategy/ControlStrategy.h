@@ -16,6 +16,7 @@
 #include "ArenaCc.h"
 #include "Multiplier.h"
 #include "ObjectGuid.h"
+#include "ReachTargetActions.h"
 #include "SetupRules.h"
 #include "Strategy.h"
 #include "Trigger.h"
@@ -106,6 +107,36 @@ struct CcWished
 // wish. Rows that need stealth, combo points or a form are left out. Not cached: the caller asks at most
 // every CC_READY_REFRESH_MS
 CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway);
+
+// The hold of the enemy healer that is the bot's part of its pair's set-up now (TeamRead::SetupOf). SpellId 0: none
+struct CcHoldPart : CcWished
+{
+    float WalkYards = 0.0f;  // to go for it, 0: it goes out from here
+    int8 Row = -1;           // of CC_OPTIONS
+};
+CcHoldPart CcHoldNow(PlayerbotAI* botAI);
+
+// The hold of a set-up is a damage dealer's part and the enemy healer is out of its control's reach or sight. A healer
+// has a stance for that way (FightStandRules::Stance::StepOut)
+class TeamHoldFarTrigger : public Trigger
+{
+public:
+    TeamHoldFarTrigger(PlayerbotAI* botAI) : Trigger(botAI, "team hold far") {}
+
+    bool IsActive() override;
+};
+
+// The way to him, a plain move as that to a fallen mate: the fight's reach stays latched on the bot's own target and
+// takes it back there. The bot does nothing else on the way
+class ReachTeamHoldAction : public ReachTargetAction
+{
+public:
+    ReachTeamHoldAction(PlayerbotAI* botAI) : ReachTargetAction(botAI, "reach team hold", 0.0f) { permission = false; }
+
+    bool Execute(Event event) override;
+    bool isUseful() override;
+    Unit* GetTarget() override;
+};
 
 // Casts the picked row's highest known rank on the trigger's target (a CrowdControl action of the skill strategy's
 // table: the notice and reaction model applies, DT.11)

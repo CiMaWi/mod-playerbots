@@ -115,6 +115,7 @@ public:
         creators["target in sight"] = &TriggerContext::TargetInSight;
         creators["not dps target active"] = &TriggerContext::not_dps_target_active;
         creators["cc ready"] = &TriggerContext::cc_ready;
+        creators["team hold far"] = &TriggerContext::team_hold_far;
         creators["own cc target"] = &TriggerContext::own_cc_target;
         creators["search hidden"] = &TriggerContext::search_hidden;
         creators["world pvp retreat"] = &TriggerContext::world_pvp_retreat;
@@ -398,6 +399,7 @@ private:
     static Trigger* TargetInSight(PlayerbotAI* botAI) { return new TargetInSightTrigger(botAI); }
     static Trigger* not_dps_target_active(PlayerbotAI* botAI) { return new NotDpsTargetActiveTrigger(botAI); }
     static Trigger* cc_ready(PlayerbotAI* botAI) { return new CcReadyTrigger(botAI); }
+    static Trigger* team_hold_far(PlayerbotAI* botAI) { return new TeamHoldFarTrigger(botAI); }
     static Trigger* own_cc_target(PlayerbotAI* botAI) { return new OwnCcTargetTrigger(botAI); }
     static Trigger* search_hidden(PlayerbotAI* botAI) { return new SearchHiddenTrigger(botAI); }
     static Trigger* world_pvp_retreat(PlayerbotAI* botAI) { return new WorldPvpRetreatTrigger(botAI); }

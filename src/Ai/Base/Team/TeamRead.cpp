@@ -33,6 +33,7 @@
 #include "SplitMix64.h"
 #include "Steering.h"
 #include "Timer.h"
+#include "Tune.h"
 
 namespace TeamRead
 {
@@ -544,8 +545,10 @@ Setup const* SetupOf(PlayerbotAI* botAI)
     SetupRules::Facts facts;
     if (SetupFacts(botAI, *store, nowMs, facts))
     {
-        store->setup.call = SetupRules::Evaluate(facts, 0, SetupRules::InReach());
         store->setup.whom = SetupRules::Evaluate(facts, 0);
+        store->setup.call = Tune::Value(botAI, Tune::Key::SetupWalk, true)
+                                ? store->setup.whom
+                                : SetupRules::Evaluate(facts, 0, SetupRules::InReach());
     }
     TraceSetup(bot, *store, facts);
     SetupRules::Call const& call = store->setup.call;

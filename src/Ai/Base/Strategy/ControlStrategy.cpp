@@ -60,6 +60,9 @@ constexpr uint32 CC_ARROW_SPRINGS_MS = 2500;
 // would put the CC under every heal of the rotation, so a healer would never control.
 constexpr float TeamCcRelevance = ACTION_HIGH + 22.0f;
 
+// The way to a set-up's hold: what "team cc" can press from here goes first
+constexpr float TeamHoldWayRelevance = TeamCcRelevance - 1.0f;
+
 // Above "team cc" and the rotations, below the plan's mark follow (+ 30): a held enemy is dropped before the next
 // cast at it
 constexpr float CcRetargetRelevance = ACTION_HIGH + 28.0f;
@@ -324,6 +327,7 @@ struct CcSetup
 {
     ObjectGuid healer;   // empty: no set-up
     CcRowMask rows = 0;  // the row to hold him with now
+    bool walks = false;  // the bot has to walk for it first
 };
 
 CcSetup CcSetupNow(PlayerbotAI* botAI)
@@ -334,7 +338,7 @@ CcSetup CcSetupNow(PlayerbotAI* botAI)
     if (!setup || !setup->call.healer)
         return {};
     return {ObjectGuid(setup->call.healer),
-            setup->call.moment == SetupRules::Moment::HoldNow ? CcOptionBit(setup->row) : 0};
+            setup->call.moment == SetupRules::Moment::HoldNow ? CcOptionBit(setup->row) : 0, setup->call.walk > 0.0f};
 }
 
 bool CcSilenced(Unit const* unit)
@@ -436,7 +440,9 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     auto const lands = [&](std::size_t index, ControlChoice::Use use)
     {
         Unit* const unit = units[index];
-        CcRowMask const ready = state.ReadyMask & (index == first ? setup.rows : ~CC_SILENCE_ROWS);
+        // The control the bot is on its way with goes on nobody else
+        CcRowMask const others = ~CC_SILENCE_ROWS & ~(setup.walks ? setup.rows : 0);
+        CcRowMask const ready = state.ReadyMask & (index == first ? setup.rows : others);
         CcRowMask const usable = CcRowsFor(CcComboRowsOn(bot, state, ready, comboMask, unit), use);
         CcRowMask const rows = CcRowsThatTake(usable, bot, state, unit);
         if (!rows || CcImmuneAll(unit))
@@ -605,6 +611,7 @@ void PvpCcStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
 void TacticCcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     triggers.push_back(new TriggerNode("cc ready", {NextAction("team cc", TeamCcRelevance)}));
+    triggers.push_back(new TriggerNode("team hold far", {NextAction("reach team hold", TeamHoldWayRelevance)}));
     triggers.push_back(new TriggerNode("own cc target", {NextAction("cc retarget", CcRetargetRelevance)}));
 }
 
@@ -910,6 +917,63 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
         return {};
 
     return {target->GetGUID(), state.KnownSpell[row], CcReachOf(state, row) + between};
+}
+
+CcHoldPart CcHoldNow(PlayerbotAI* botAI)
+{
+    CcSetup const setup = CcSetupNow(botAI);
+    Player* const bot = botAI->GetBot();
+    Unit* const healer = setup.rows && CcHere(botAI, TacticId::Cc) && botAI->GetTactics().TacticActive(TacticId::Cc)
+                             ? botAI->GetUnit(setup.healer)
+                             : nullptr;
+    if (!healer)
+        return {};
+    TeamRead::Setup const* const read = TeamRead::SetupOf(botAI);
+    CcBotState const& state = botAI->GetTactics().GetCcState();
+    int8 const row = static_cast<int8>(read->row);
+    float const between = bot->GetExactDist(healer) - bot->GetDistance(healer);
+    CcHoldPart part;
+    part.Target = setup.healer;
+    part.SpellId = state.KnownSpell[row];
+    part.ReachYards = CcReachOf(state, row) + between;
+    part.WalkYards = read->call.walk;
+    part.Row = row;
+    return part;
+}
+
+bool TeamHoldFarTrigger::IsActive()
+{
+    return !botAI->GetBot()->IsNonMeleeSpellCast(false, false, true) && CcHoldNow(botAI).WalkYards > 0.0f &&
+           !PlayerbotAI::IsHeal(botAI->GetBot());
+}
+
+Unit* ReachTeamHoldAction::GetTarget() { return botAI->GetUnit(CcHoldNow(botAI).Target); }
+
+bool ReachTeamHoldAction::isUseful()
+{
+    // The walk on free feet gives way, cover from a cast does not
+    return (!Steering::StandHolds(botAI) || Steering::WalkEndsForControl(botAI)) &&
+           !botAI->HasStrategy("stay", botAI->GetState()) && !bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) &&
+           CcHoldNow(botAI).WalkYards > 0.0f;
+}
+
+bool ReachTeamHoldAction::Execute(Event /*event*/)
+{
+    constexpr float SPARE_YARDS = 2.0f;  // [E] so far within the control's reach: the healer may walk on
+    CcHoldPart const part = CcHoldNow(botAI);
+    Unit* const healer = botAI->GetUnit(part.Target);
+    if (!healer)
+        return false;
+    CcBotState& state = botAI->GetTactics().GetCcState();
+    refusal = Refusal::None;
+    if (ReachCombatTo(healer, std::max(CcReachOf(state, part.Row) - SPARE_YARDS, 0.0f)))
+        return true;
+    if (refusal == Refusal::Duplicate || refusal == Refusal::Waiting)
+        return bot->isMoving();
+    // No way there: the hold is the mate's, or another control's
+    if (refusal == Refusal::Mesh || refusal == Refusal::NoLos)
+        CcWaitRow(state, part.Row, CC_FAILED_BACKOFF_MS);
+    return false;
 }
 
 Unit* TeamCcAction::GetTarget()

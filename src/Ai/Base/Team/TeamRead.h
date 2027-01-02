@@ -30,7 +30,7 @@ constexpr uint32 SETUP_MS = 250;   // as often as a control is chosen
 // What the bot does for its team's set-up, and by which row of CC_OPTIONS (HoldNow, HoldNext)
 struct Setup
 {
-    SetupRules::Call call;  // as if nobody walked for the hold: what the bot acts on
+    SetupRules::Call call;  // what the bot acts on: with the walks for the hold, without them by setup.walk 0
     SetupRules::Call whom;  // with the walks: what the match trace is told (VZ16)
     std::uint8_t row = 0;
 };

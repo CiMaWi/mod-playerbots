@@ -51,6 +51,9 @@
 //    arenas; counter: the play card's controls begun
 //  setup.hold: 1 and in arenas of two against two the enemy healer is held first, by a silence too, when the set-up
 //    asks for it (SetupRules.h), 0 never; without it on; counter: the play card's row of the partner under 50 %
+//  setup.walk: 1 and in such an arena the bot whose part that hold is also walks for it, 0 only from where it stands;
+//    without it on. Off arenas 1 lets the bot and its one mate make a set-up (a staged case); counter: the match
+//    trace's `setup` rows with a way
 //  free.away: 1 and a short freeing tool takes a root or slow off a bot that would walk away from its melee attacker
 //    in every match, 0 never; without it never (parked, pvp-2 VZ8: no gain measured); counter: the decision rows
 //    `survive` with the reason `away`
@@ -82,6 +85,7 @@
     X(FeetRanged, "feet.ranged", Tune::ON_OFF, 0.0f, 1.0f)                      \
     X(FeetBar, "feet.bar", Tune::ON_OFF, 0.0f, 1.0f)                            \
     X(SetupHold, "setup.hold", Tune::ON_OFF, 0.0f, 1.0f)                        \
+    X(SetupWalk, "setup.walk", Tune::ON_OFF, 0.0f, 1.0f)                        \
     X(FreeAway, "free.away", Tune::ON_OFF, 0.0f, 1.0f)                          \
     X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(HoldReady, "hold.ready", Tune::ON_OFF, 0.0f, 1.0f)                        \
