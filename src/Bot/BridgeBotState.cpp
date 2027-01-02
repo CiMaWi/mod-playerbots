@@ -234,11 +234,11 @@ void ReadQuests(Player* bot, std::vector<BotStateItem>& items)
 
 void ReadCooldowns(Player* bot, std::vector<BotStateItem>& items)
 {
-    for (auto const& [spellId, cooldown] : bot->GetSpellHistory()->GetSpellCooldowns())
+    for (auto const& [key, cooldown] : bot->GetSpellHistory()->GetSpellCooldowns())
     {
-        SpellInfo const* spell = sSpellMgr->GetSpellInfo(spellId);
-        uint32 const left = bot->GetSpellHistory()->GetRemainingCooldown(spellId);
-        if (!spell || !left || spell->HasAttribute(SPELL_ATTR0_DO_NOT_DISPLAY) || !spell->SpellName[0])
+        SpellInfo const* spell = sSpellMgr->GetSpellInfo(key.SpellId);
+        uint32 const left = spell ? bot->GetSpellHistory()->GetRemainingCooldown(spell, key.ItemId) : 0;
+        if (!left || spell->HasAttribute(SPELL_ATTR0_DO_NOT_DISPLAY) || !spell->SpellName[0])
             continue;
         items.push_back({spell->SpellName[0], (left + 999) / 1000});
     }

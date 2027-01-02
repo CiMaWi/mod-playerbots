@@ -29,6 +29,8 @@
 #include "StringFormat.h"
 #include "Timer.h"
 #include "World.h"
+#include "WorldConfig.h"
+#include "WorldSession.h"
 
 using namespace PvpItemGroups;
 using PvpCatalogueRules::Cheaper;

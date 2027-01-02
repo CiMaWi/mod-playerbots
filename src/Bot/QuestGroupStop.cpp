@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "AwarenessRules.h"
+#include "Group.h"
 #include "GroupRoute.h"
 #include "NewRpgInfo.h"
 #include "Player.h"

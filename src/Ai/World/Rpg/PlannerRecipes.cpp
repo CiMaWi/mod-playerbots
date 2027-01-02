@@ -59,6 +59,7 @@
 #include "ThreadCheck.h"
 #include "Trainer.h"
 #include "World.h"
+#include "WorldConfig.h"
 
 namespace Planner
 {

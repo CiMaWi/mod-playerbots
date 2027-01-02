@@ -302,7 +302,8 @@ bool MasterLootRollAction::Execute(Event event)
     if (!group)
         return false;
 
-    group->CountRollVote(bot->GetGUID(), creatureGuid, CalculateRollVote(proto));
+    // The packet names the looted object and the slot in it, not the roll's item
+    group->CountRollVote(bot->GetGUID(), creatureGuid, CalculateRollVote(proto), itemSlot);
 
     return true;
 }

@@ -32,6 +32,7 @@
 #include "SpawnChances.h"
 #include "ThreadCheck.h"
 #include "World.h"
+#include "WorldConfig.h"
 #include "WorldTravelConfig.h"
 
 namespace AuctionReference

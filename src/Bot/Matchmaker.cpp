@@ -45,6 +45,7 @@
 #include "ThreadCheck.h"
 #include "Timer.h"
 #include "World.h"
+#include "WorldConfig.h"
 #include "WorldLog.h"
 
 using MatchmakerRules::Distance;

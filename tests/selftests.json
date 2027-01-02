@@ -2091,7 +2091,8 @@
         {
             "file": "node-targets-selftest.cpp",
             "includes": [
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Util"
             ],
             "success": "\\d+ passed, 0 failed"
         },

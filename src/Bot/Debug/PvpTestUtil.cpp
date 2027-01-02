@@ -21,6 +21,7 @@
 #include "StringFormat.h"
 #include "TestPlayer.h"
 #include "World.h"
+#include "WorldConfig.h"
 
 namespace
 {

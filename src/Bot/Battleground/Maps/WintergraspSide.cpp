@@ -10,6 +10,7 @@
 
 #include "MapSide.h"
 #include "ObjectAccessor.h"
+#include "Player.h"
 #include "WintergraspWays.h"
 #include "WorldStatePackets.h"
 

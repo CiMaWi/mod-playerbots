@@ -39,6 +39,7 @@
 #include "Timer.h"
 #include "Tune.h"
 #include "World.h"
+#include "WorldConfig.h"
 
 namespace
 {
