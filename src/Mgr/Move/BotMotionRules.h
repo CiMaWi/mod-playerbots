@@ -176,6 +176,7 @@ struct Order
     MovementPriority priority = MovementPriority::MOVEMENT_NORMAL;
     bool walksFirst = false;   // of a Jump: a near move, which walks to its take-off
     std::uint32_t leadMs = 0;  // the next order of its priority may come this long before the walk's end
+    std::uint64_t after = 0;   // of a Move: the unit whose trail it walks up (BotMotion::NoteAfter)
 };
 
 // The bot's last order through the door; its map thread owns it

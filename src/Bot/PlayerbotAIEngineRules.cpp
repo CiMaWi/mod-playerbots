@@ -55,6 +55,11 @@ bool IsWayOut(uint32 spellId)
                                [spellId](TravelRoute::ClassTeleportSpell const& t) { return t.spell == spellId; });
 }
 
+// A bot this hurt heals before it walks up to a shooter (EngineRules::AnswersShooter): from here on the tables' own
+// heals are due. Not MediumHealth: a healer whose instant heals only make up for the shots would stand under them for
+// good. Above it the walk, a few seconds, delays only a healer's heals with a cast time
+bool HealsFirst(Player const* bot) { return bot->GetHealthPct() < sPlayerbotAIConfig.LowHealth; }
+
 // A hold's channel (step 3, channel): the tests of NewRpgErrandsAction::HoldTameChannel and
 // NewRpgDoQuestAction::HoldUseChannel while their channel runs, without their stops (those run in UpdateAI's cast
 // wait). Tame Beast's channel holds until the break-off health; the quest use's while its use is pending
@@ -144,9 +149,12 @@ void PlayerbotAI::DueEngineAsk(uint32 inMs)
     engineAskDue = true;
 }
 
+// Until combat begins, or while the bot walks up to one that shoots it (awareness-9 BE4b). Its health is read here too:
+// the rule asks once in ASK_MS, and a bot hurt since then stops for its heals
 bool PlayerbotAI::ChosenNotBegun() const
 {
-    return !chosenNotBegun.IsEmpty() && currentState == BOT_STATE_COMBAT && !bot->IsInCombat();
+    return !chosenNotBegun.IsEmpty() && currentState == BOT_STATE_COMBAT &&
+           (!bot->IsInCombat() || (engineMemory.answers && !HealsFirst(bot)));
 }
 
 void PlayerbotAI::NoteWay(ObjectGuid creature, bool noWay)
@@ -197,7 +205,15 @@ void PlayerbotAI::AskEngineRules()
         if (!victim || (victim != bot && victim->GetCharmerOrOwnerGUID() != own))
             continue;
         float const distance = bot->GetDistance(creature);
-        bool const reachesVictim = creature->GetCannotReachTarget() != victim->GetGUID();
+        // The mark may be stale: beside the bot and in sight the creature reaches it (awareness-9 BE8)
+        bool const marked = creature->GetCannotReachTarget() == victim->GetGUID();
+        bool const inMelee =
+            marked &&
+            EngineRules::InMeleeYards({bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
+                                      {creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ()},
+                                      bot->GetMeleeRange(creature));
+        bool const reachesVictim =
+            EngineRules::ReachesVictim(marked, inMelee, inMelee && bot->IsWithinLOSInMap(creature));
         EngineRules::Refusal refusal = CombatTarget::Refusal(bot, creature);
         // The predicate tested line of sight (AttackersValue::IsValidTarget): a unit it accepts is in sight
         if (refusal == EngineRules::Refusal::None)
@@ -307,7 +323,21 @@ void PlayerbotAI::AskEngineRules()
                                              (facts.attackers[i].strikes && !Awareness::CastingOf(units[i]).casts);
         }
     }
-    chosenNotBegun = EngineRules::ChosenNotBegun(facts) ? victim->GetGUID() : ObjectGuid::Empty;
+    // awareness-9 BE4b: who is near a bot that fights from afar, and its health, are asked only before a shooter it did
+    // no harm to
+    std::uint64_t const measured = victim ? victim->GetGUID().GetRawValue() : 0;
+    if (facts.victimCreature && facts.flag && !facts.melee &&
+        (facts.victimStillMs >= EngineRules::UNANSWERED_MS || engineMemory.shooter == measured) &&
+        TestConstraints::AnswersShot(testConstraints) && !IsMelee(bot))
+    {
+        facts.victimShoots = victim->GetVictim() == bot && Awareness::CastingOf(victim->ToCreature()).casts;
+        facts.alone = facts.victimShoots && GetNearGroupMemberCount(sPlayerbotAIConfig.SightDistance) <= 1;
+        facts.hurt = HealsFirst(bot);
+        facts.beside = bot->IsWithinMeleeRange(victim);
+    }
+    engineMemory.answers = EngineRules::AnswersShooter(facts, engineMemory, measured);
+    bool const walksUp = engineMemory.answers || EngineRules::ChosenNotBegun(facts);
+    chosenNotBegun = walksUp ? victim->GetGUID() : ObjectGuid::Empty;
 
     // awareness-8 BA3b: a place none of the attackers that shoot sees. The search takes several asks
     Steering::HiddenWish hideFrom{.walk = HIDE_WALK_YARDS};

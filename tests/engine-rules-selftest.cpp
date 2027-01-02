@@ -180,6 +180,60 @@ void ControlCases()
     }
 }
 
+// awareness-9 BE4b: a lone bot that does its shooter no harm walks up to it, and a hurt one heals first
+void TestAnswersShooter()
+{
+    constexpr std::uint64_t UNIT = 7;
+    Facts shot;
+    shot.engineInCombat = shot.flag = shot.victim = shot.victimCreature = shot.victimFought = true;
+    shot.victimShoots = shot.alone = true;
+    shot.victimStillMs = 8000;
+    shot.readyMs = 60000;
+    auto const with = [&shot](auto change)
+    {
+        Facts facts = shot;
+        change(facts);
+        Memory memory;
+        return AnswersShooter(facts, memory, UNIT);
+    };
+    Check(with([](Facts&) {}), "shooter: 8 s without harm, the bot walks up");
+    Check(!with([](Facts& f) { f.victimStillMs = 7999; }), "shooter: its health fell 7,999 ms ago no");
+    Check(!with([](Facts& f) { f.readyMs = 7999; }), "shooter: the bot came into its reach 7,999 ms ago no");
+    Check(!with([](Facts& f) { f.hurt = true; }), "shooter: a hurt bot heals first");
+    Check(!with([](Facts& f) { f.alone = false; }), "shooter: beside its group no");
+    Check(!with([](Facts& f) { f.victimShoots = false; }), "shooter: a creature that comes no");
+    Check(!with([](Facts& f) { f.beside = true; }), "shooter: beside it no");
+    Check(!with([](Facts& f) { f.wayClosed = true; }), "shooter: behind a closed way no");
+    Check(!with([](Facts& f) { f.noWayMs = NO_WAY_MS; }), "shooter: without a way no");
+    Check(!with([](Facts& f) { f.instanced = true; }), "shooter: in an instance no");
+    Check(!with([](Facts& f) { f.held = Held::Leaving; }), "shooter: in a flight no");
+    Check(!with([](Facts& f) { f.pulls = true; }), "shooter: under a pull no");
+    Check(!with([](Facts& f) { f.waits = true; }), "shooter: told to wait no");
+    Check(!with([](Facts& f) { f.stealthed = true; }), "shooter: stealthed no");
+    Check(!with([](Facts& f) { f.victimCreature = false; }), "shooter: a player no");
+    Check(!with([](Facts& f) { f.cast.state = CastState::Preparing; }), "shooter: a cast runs on");
+
+    // On its way: a blow does not end the walk, a wound pauses it, the place beside the shooter ends it
+    Memory memory;
+    Facts walks = shot;
+    bool const began = AnswersShooter(walks, memory, UNIT);
+    walks.victimStillMs = 0;
+    Check(began && AnswersShooter(walks, memory, UNIT), "shooter: a blow on the way, the bot walks on");
+    walks.hurt = true;
+    bool const heals = !AnswersShooter(walks, memory, UNIT);
+    walks.hurt = false;
+    Check(heals && AnswersShooter(walks, memory, UNIT), "shooter: hurt on the way, it heals, then walks on");
+    Check(!AnswersShooter(walks, memory, UNIT + 1), "shooter: another creature has its own time");
+    Check(!AnswersShooter(walks, memory, UNIT), "shooter: ... and the first one again too");
+    walks.victimStillMs = 8000;
+    AnswersShooter(walks, memory, UNIT);
+    walks.beside = true;
+    AnswersShooter(walks, memory, UNIT);
+    walks.beside = false;
+    walks.victimStillMs = 0;
+    Check(!AnswersShooter(walks, memory, UNIT), "shooter: once beside it the walk is over");
+}
+
 // AX.4: a chosen fight begins within BEGIN_MS, or the bot walks up and strikes
 void TestChosenNotBegun()
 {
@@ -868,20 +922,52 @@ void TestHide()
     ends({aside}, Held::Leaving, Act::Nothing, "in a flight");
 }
 
+// The reach mark beside the bot (awareness-9 BE8)
+void TestStaleMark()
+{
+    Spot const bot;
+    float const melee = 5.0f;
+    auto const judged = [&](Spot const& unit, bool inSight)
+    {
+        bool const reaches = ReachesVictim(true, InMeleeYards(bot, unit, melee), inSight);
+        return Judge(Refusal::None, reaches, true, true, true);
+    };
+    Check(judged({1.0f, 0.0f, 0.0f}, true) == Refusal::None, "stale mark: at 1 yd it is fought");
+    Check(judged({1.0f, 0.0f, 5.0f}, true) == Refusal::Unreachable, "stale mark: 5 yd of height, it holds");
+    Check(judged({8.0f, 0.0f, 0.0f}, true) == Refusal::Unreachable, "stale mark: at 8 yd it holds");
+    Check(judged({1.0f, 0.0f, 0.0f}, false) == Refusal::Unreachable, "stale mark: no sight, it holds");
+    Check(ReachesVictim(false, false, false), "no mark: it reaches");
+}
+
 // The rule's mutants: each has to fail a check of its own
 void Mutants()
 {
-    for (auto const& [change, name] :
-         {std::pair{Mutant::OtherNotAsked, "OtherNotAsked"}, std::pair{Mutant::ItselfAsOther, "ItselfAsOther"},
-          std::pair{Mutant::GapNotAsked, "GapNotAsked"}, std::pair{Mutant::BesideOff, "BesideOff"},
-          std::pair{Mutant::YardsNotAsked, "YardsNotAsked"}, std::pair{Mutant::HeightNotAsked, "HeightNotAsked"},
-          std::pair{Mutant::StrikeNotAsked, "StrikeNotAsked"}, std::pair{Mutant::LiftNotKept, "LiftNotKept"},
-          std::pair{Mutant::ShotOff, "ShotOff"}, std::pair{Mutant::ReachNotAsked, "ReachNotAsked"},
-          std::pair{Mutant::ShelterNotAsked, "ShelterNotAsked"}, std::pair{Mutant::HurtNotAsked, "HurtNotAsked"},
-          std::pair{Mutant::AsideAsDropped, "AsideAsDropped"}, std::pair{Mutant::HideForever, "HideForever"},
-          std::pair{Mutant::CameNotAsked, "CameNotAsked"}, std::pair{Mutant::HideAtOnce, "HideAtOnce"},
-          std::pair{Mutant::SeekNotAwaited, "SeekNotAwaited"}, std::pair{Mutant::BlowsWait, "BlowsWait"},
-          std::pair{Mutant::WalkForever, "WalkForever"}})
+    for (auto const& [change, name] : {std::pair{Mutant::OtherNotAsked, "OtherNotAsked"},
+                                       std::pair{Mutant::ItselfAsOther, "ItselfAsOther"},
+                                       std::pair{Mutant::GapNotAsked, "GapNotAsked"},
+                                       std::pair{Mutant::BesideOff, "BesideOff"},
+                                       std::pair{Mutant::YardsNotAsked, "YardsNotAsked"},
+                                       std::pair{Mutant::HeightNotAsked, "HeightNotAsked"},
+                                       std::pair{Mutant::StrikeNotAsked, "StrikeNotAsked"},
+                                       std::pair{Mutant::LiftNotKept, "LiftNotKept"},
+                                       std::pair{Mutant::ShotOff, "ShotOff"},
+                                       std::pair{Mutant::ReachNotAsked, "ReachNotAsked"},
+                                       std::pair{Mutant::ShelterNotAsked, "ShelterNotAsked"},
+                                       std::pair{Mutant::HurtNotAsked, "HurtNotAsked"},
+                                       std::pair{Mutant::AsideAsDropped, "AsideAsDropped"},
+                                       std::pair{Mutant::HideForever, "HideForever"},
+                                       std::pair{Mutant::CameNotAsked, "CameNotAsked"},
+                                       std::pair{Mutant::HideAtOnce, "HideAtOnce"},
+                                       std::pair{Mutant::SeekNotAwaited, "SeekNotAwaited"},
+                                       std::pair{Mutant::BlowsWait, "BlowsWait"},
+                                       std::pair{Mutant::WalkForever, "WalkForever"},
+                                       std::pair{Mutant::MarkHolds, "MarkHolds"},
+                                       std::pair{Mutant::StaleHeight, "StaleHeight"},
+                                       std::pair{Mutant::MatesNotAsked, "MatesNotAsked"},
+                                       std::pair{Mutant::HealsNotAsked, "HealsNotAsked"},
+                                       std::pair{Mutant::AnswersAtOnce, "AnswersAtOnce"},
+                                       std::pair{Mutant::AnswerNotKept, "AnswerNotKept"},
+                                       std::pair{Mutant::StaleSight, "StaleSight"}})
     {
         std::uint64_t const before = failed;
         std::uint64_t const asked = checks;
@@ -892,6 +978,8 @@ void Mutants()
         TestBeside();
         TestShot();
         TestHide();
+        TestStaleMark();
+        TestAnswersShooter();
         quiet = false;
         mutant = Mutant::None;
         bool const caught = failed > before;
@@ -2362,6 +2450,7 @@ int main()
 {
     Cases();
     TestChosenNotBegun();
+    TestAnswersShooter();
     TestStillForAir();
     TestChosenOutOfWay();
     TestChosenInInstance();
@@ -2370,6 +2459,7 @@ int main()
     TestBeside();
     TestShot();
     TestHide();
+    TestStaleMark();
     Mutants();
     TestAskNow();
     ControlCases();

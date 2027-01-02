@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <memory>
 
+#include "CombatTallyState.h"
 #include "PullActRules.h"
 #include "PullBudgetRules.h"
 #include "TakeRules.h"
@@ -49,6 +50,7 @@ struct PullStore
     std::uint8_t shots = 0;              // its shots in this pull
     ShotHeld shotHeld = ShotHeld::None;  // what held the last try to shoot back, and since when (`target pull_end`)
     std::uint32_t shotHeldMs = 0;
+    CombatTally::CastRefusal shotRefusal = CombatTally::CastRefusal::None;  // of the last refused shot
 };
 
 // Adds the pull to a judgement that left the creature as `many`: found, still asked for (Unknown, `asks`), or none.

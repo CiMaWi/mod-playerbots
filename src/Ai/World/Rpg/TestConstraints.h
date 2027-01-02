@@ -231,6 +231,9 @@ constexpr Set FULLABILITY = Bit(76);
 constexpr Set NOWAY = Bit(77);
 // the engine rule answers no shooter behind closed ground (awareness-8 BA3, the old arm)
 constexpr Set STANDSHOT = Bit(78);
+// a party member in an instance waits without a bound where creatures shut the way to its leader, and gives up as in
+// the open world (awareness-9 BE1c, the old arm; bit 79)
+constexpr Set FOLLOWWAIT = Bit(79);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -407,8 +410,12 @@ constexpr Row ROWS[] = {
     {"noway", Kind::Other, NOWAY,
      "a flight's entries (awareness-8 BA1b LookRound): the flight looks for no free way; nothing to apply"},
     {"standshot", Kind::Other, STANDSHOT,
-     "engine rule (awareness-8 BA3 ShotFromClosed): a melee bot shot from ground it may not enter stands there; "
+     "engine rule (awareness-8 BA3 ShotFromClosed, awareness-9 BE4b AnswersShooter): a melee bot shot from ground it "
+     "may not enter stands there, and so does a lone ranged bot that does its shooter no harm; "
      "nothing to apply"},
+    {"followwait", Kind::Other, FOLLOWWAIT,
+     "walk's choice (awareness-9 BE1c StepWalk): a party member in an instance never walks on past what shuts the way "
+     "to its leader; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -515,8 +522,12 @@ inline bool LeaveJudged(Set set) { return !(set & LEAVEHOLD); }
 inline bool Retreats(Set set) { return !(set & NORETREAT); }
 // a flight looks round for a free way only while this holds (awareness-8 BA1b: `noway`, the old arm)
 inline bool LooksForWay(Set set) { return !(set & NOWAY); }
-// a melee bot answers a shooter behind closed ground only while this holds (awareness-8 BA3: `standshot`, the old arm)
+// a melee bot answers a shooter behind closed ground, and a lone ranged bot one it does no harm to, only while this
+// holds (awareness-8 BA3, awareness-9 BE4b: `standshot`, the old arm)
 inline bool AnswersShot(Set set) { return !(set & STANDSHOT); }
+// a party member in an instance walks on after its leader only while this holds (awareness-9 BE1c: `followwait`, the
+// old arm)
+inline bool WalksOnAfter(Set set) { return !(set & FOLLOWWAIT); }
 // the rpg quest pick accepts and the quest log upkeep drops only while this holds (a turn-in stays allowed)
 inline bool QuestChoicesAllowed(Set set) { return !(set & NOQUEST); }
 // the dungeon's take list (DungeonQuests.cpp ListOf) is computed while the bot may take a quest, or under takequest

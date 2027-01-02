@@ -221,7 +221,8 @@ void AnsweredRow(Player* bot, PullStore const& pull, std::uint64_t target, NoPul
 
 // One call about this creature: PullRules::Find once. spentSeconds: of the pull that is carried out, without its
 // waits
-PullRules::Plan Call(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t target, float spentSeconds = 0.0f)
+PullRules::Plan Call(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t target, float spentSeconds = 0.0f,
+                     bool missed = false)
 {
     static PerformanceData* const row = sPerfMonitor.acquire(PERF_MON_VALUE, "awareness pull");
     PerfMonitorScope const scope(PerfMonitor::IsEnabled() ? row : nullptr);
@@ -249,6 +250,9 @@ PullRules::Plan Call(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_
     PullRules::Tried& tried = PullBudgetRules::Call(pull.budget, target, {seen.x, seen.y, seen.z}, now);
     if (store.way && store.way->floor)
         pull.floor = store.way->floor;
+    // A dry walk's kept answers are not the pull's: wet ground is ground to it
+    if (pull.floor && pull.floor->dry)
+        pull.floor.reset();
     FloorAt(bot, way.bot, pull.floor);
 
     PullRules::Input in = InputOf(botAI, bot, picture, slot, creature);
@@ -257,6 +261,10 @@ PullRules::Plan Call(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_
     in.way.players = way.players;
     in.floor = pull.floor.get();
     in.spentSeconds = spentSeconds;
+    // The present plan's place drew nothing: the next one is nearer
+    if (missed && pull.act.plan.shoots && in.shotYards > 0.0f)
+        in.shotYards = PullActRules::NearerShot(in.shotYards, std::max(in.shotLeastYards, PullRules::MELEE_YARDS),
+                                                WayRoundRules::Yards(pull.act.plan.open, pull.act.targetAt));
     PullAsks const asks{bot, picture, creature, pull.floor.get(), Awareness::Hidden(bot)};
     PullRules::Plan plan = PullRules::Find(in, tried, asks);
     float healthLost = 0.0f;
@@ -347,7 +355,11 @@ void EndAct(Player* bot, Store& store, PullActRules::State const& act, PullActRu
     alternatives.Add({"guid", static_cast<float>(ObjectGuid(act.id).GetCounter())});
     if (creature)
         alternatives.Add({"drawn", creature->GetExactDist2d(act.targetAt.x, act.targetAt.y)});
-    alternatives.Add({"to_stand", bot->GetExactDist2d(act.plan.stand.x, act.plan.stand.y)});
+    // A row holds five: after a refused shot the cast check's last answer (CombatTally::CastRefusal) takes this place
+    if (pull.shotRefusal != CombatTally::CastRefusal::None)
+        alternatives.Add({"refusal", static_cast<float>(pull.shotRefusal)});
+    else
+        alternatives.Add({"to_stand", bot->GetExactDist2d(act.plan.stand.x, act.plan.stand.y)});
     if (act.plan.shoots)
         alternatives.Add({"shots", static_cast<float>(pull.shots)});
     if (pull.shotHeld != ShotHeld::None)
@@ -486,6 +498,7 @@ bool BeginAct(PlayerbotAI* botAI, Player* bot, Store& store, std::uint64_t targe
     pull.shotMs = 0;
     pull.shots = 0;
     pull.shotHeld = ShotHeld::None;
+    pull.shotRefusal = CombatTally::CastRefusal::None;
     PullActRules::Begin(pull.act, target, plan,
                         {creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ()}, now);
     if (ComesOut(creature, picture.units[slot], plan))
@@ -519,8 +532,8 @@ PullActRules::Result StepAct(PlayerbotAI* botAI, Player* bot, Store& store)
                !Awareness::Fleeing(botAI) && !SteeringRules::Holds(store.list, SourceValue(Source::PvpFlight));
     f.noticed = fighters.target;
     f.others = fighters.others;
-    f.attacks = (bot->GetVictim() && bot->GetVictim()->GetGUID().GetRawValue() == act.id) ||
-                (store.pull->shotMs && now - store.pull->shotMs < SHOT_FLIES_MS);
+    f.victim = bot->GetVictim() && bot->GetVictim()->GetGUID().GetRawValue() == act.id;
+    f.shot = store.pull->shotMs && now - store.pull->shotMs < SHOT_FLIES_MS;
     // A marked creature is not pulled: the mark of one left as out of reach sleeps while the bot is elsewhere (KE2e)
     // and may hold again on the pull's way
     f.gone = !creature || !creature->IsAlive() || creature->IsInEvadeMode() ||
@@ -541,11 +554,12 @@ PullActRules::Result StepAct(PlayerbotAI* botAI, Player* bot, Store& store)
         {
             if (!PullBudgetRules::MayCall(store.pull->budget, before.id, now) || !StoreForPull(botAI, bot))
                 return false;
-            plan = Call(botAI, bot, store, before.id, static_cast<float>(PullActRules::SpentMs(before, now)) / 1000.0f);
+            plan = Call(botAI, bot, store, before.id, static_cast<float>(PullActRules::SpentMs(before, now)) / 1000.0f,
+                        act.missed > 0);
             return true;
         });
-    if (act.phase == PullActRules::Phase::Shoots && !result.strikes && bot->GetVictim() &&
-        bot->GetVictim()->GetGUID().GetRawValue() == act.id)
+    // Ended with no shot from a victim in hand
+    if (result.end == PullActRules::End::Fight && before.phase == PullActRules::Phase::Shoots && f.victim && !f.shot)
         NoteShotHeld(*store.pull, ShotHeld::Attacks);
     if (result.end != PullActRules::End::None)
         EndAct(bot, store, before, result.end);
@@ -560,6 +574,7 @@ bool ShootsToDraw(PlayerbotAI* botAI, Player* bot, Store& store)
         return false;
     Creature* const creature = ObjectAccessor::GetCreature(*bot, ObjectGuid(pull.act.id));
     std::uint32_t const spell = WeaponShot(bot);
+    botAI->castRefusal = CombatTally::CastRefusal::None;
     ShotHeld const held = !creature || !spell                            ? ShotHeld::Weapon
                           : bot->isMoving()                              ? ShotHeld::Moves
                           : bot->IsNonMeleeSpellCast(false)              ? ShotHeld::Casts
@@ -567,6 +582,8 @@ bool ShootsToDraw(PlayerbotAI* botAI, Player* bot, Store& store)
                           : !botAI->CastSpell(spell, creature)           ? ShotHeld::Failed
                                                                          : ShotHeld::None;
     NoteShotHeld(pull, held);
+    if (held == ShotHeld::Refused)
+        pull.shotRefusal = botAI->castRefusal;
     if (held == ShotHeld::None)
     {
         pull.shotMs = std::max<std::uint32_t>(Now(), 1);

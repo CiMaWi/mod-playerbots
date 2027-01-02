@@ -615,6 +615,12 @@ void NoteGlide(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Order cons
                          launch);
 }
 
+void NoteAfter(PlayerbotAI* botAI, Unit const& unit)
+{
+    if (botAI && botAI->motion)
+        botAI->motion->record.asked.after = unit.GetGUID().GetRawValue();
+}
+
 void NoteStop(PlayerbotAI* botAI, Player const& bot, BotMotionRules::Owner owner, std::uint8_t source)
 {
     // The stop is the bot's own: an order of its vehicle goes on

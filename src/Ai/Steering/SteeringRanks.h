@@ -28,6 +28,7 @@ enum class Source : std::uint8_t
     PvpFlight,  // the flight from enemy players (world PvP WP63; FleeEntries.h)
     Breath,     // the way to air of a bot under water, and its stay there (water-movement WM11b; Steering::WishAir)
     Hide,       // a place out of the sight of creatures that shoot, and the stay there (awareness-8 BA3b; GoHide)
+    Untouchable,  // out of the reach of a slow creature that nothing can hurt (awareness-9 BE3; KeepClearRules.h)
     Count
 };
 
@@ -41,6 +42,10 @@ enum class Rank : std::uint8_t
     // Source::Breath: near air. Above all that keeps or draws a bot under water, its own cast and a creature's reach
     // too: out of breath it dies. Below harmful ground, which kills sooner and is left in a second or two
     Breath,
+    // Source::Untouchable: out of the reach of a slow creature that is after the bot and that nothing can hurt. Above
+    // the cast's hold: a cast that ends before it comes states no row (KeepClearRules::Keeps). Above the default too:
+    // it never lets go of the bot, and there is time to go round another creature's reach
+    Untouchable,
     FightHold,       // stand while its own cast prepares or a channel runs: a fresh creature's reach breaks no cast
     DefaultKeepOut,  // the layer's own: farther than a creature's aggro reach plus the margin (INTERFACE.md §4)
     // The flight's rows (AS.26, §19.1), below the default so a flight pulls no fresh creature, and in AS.27's order.

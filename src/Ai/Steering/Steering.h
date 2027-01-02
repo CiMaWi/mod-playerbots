@@ -311,6 +311,11 @@ void GuardRest(PlayerbotAI* botAI);
 // at a transport, at a named place, in the air, or one creatures ignore. Every check of the AI asks; O(1), and while
 // the bot stands one near picture a second
 void WatchStand(PlayerbotAI* botAI);
+// Awareness-9 BE3 (BE.5): a bot no step of the layer runs for is moved out of the reach of a slow creature that is
+// after it and that nothing can hurt (KeepClearRules.h): a party with only such a one left is at peace, and rests.
+// Asked at every update while the bot has attackers, for a cast or the AI's sleep must not delay it; reads the
+// attackers alone
+void WatchClear(PlayerbotAI* botAI);
 // WP67b: whether the bot goes past the players it keeps away from. `waits`: it has nothing to do but what they cover,
 // so this counts against its patience as a walk they hold up does (one count over all of them, SteeringRules::HoldsUp).
 // Ask it only while such a player is near

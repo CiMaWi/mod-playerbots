@@ -23,10 +23,12 @@ namespace WalkChoiceRules
 {
 constexpr std::uint32_t WATCH_MS = 500;  // between two looks
 constexpr std::uint32_t WAIT_ALL_MS = 30000;
-constexpr float WAIT_PLACE_YARDS = 10.0f;  // a follower this near to the last open place stands at it
-constexpr float WAIT_ANEW_YARDS = 25.0f;   // all waits count anew once the least cost left fell by this
-constexpr float WAIT_KEEP_YARDS = 5.0f;    // a waiting bot stands this far outside every circle; the layer keeps it
-constexpr float UNIT_PLACE_YARDS = 3.0f;   // this near to the last open place before its unit a follower waits
+constexpr std::uint32_t UNIT_WAIT_MS = 10000;  // a party member in an instance waits no longer behind its leader
+constexpr float WITH_UNIT_YARDS = 10.0f;       // this near to its leader it is with it
+constexpr float WAIT_PLACE_YARDS = 10.0f;      // a follower this near to the last open place stands at it
+constexpr float WAIT_ANEW_YARDS = 25.0f;       // all waits count anew once the least cost left fell by this
+constexpr float WAIT_KEEP_YARDS = 5.0f;        // a waiting bot stands this far outside every circle; the layer keeps it
+constexpr float UNIT_PLACE_YARDS = 3.0f;       // this near to the last open place before its unit a follower waits
 constexpr float BESIDE_YARDS = 1.0f;  // so near a creature to fight counts as in its circle; no other is, at a fight
 constexpr float NEARER_YARDS = 0.1f;  // a way that leads on by this much leads nearer to a circle
 constexpr std::uint32_t PROGRESS_MS = 20000;
@@ -118,7 +120,9 @@ enum class Mutant : std::uint8_t
     OpenNoClock,
     OpenThoughStruck,
     OpenNotWatched,
-    OpenRouteNotJudged
+    OpenRouteNotJudged,
+    InstanceNotAsked,
+    UnitWaitNotAsked
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -132,7 +136,8 @@ enum class Answer : std::uint8_t
     Fight,
     Wait,
     RunPast,
-    GiveUp
+    GiveUp,
+    WalkOn  // a party member in an instance goes its own route after its leader, past what shuts it (awareness-9 BE.1)
 };
 
 enum class Why : std::uint8_t
@@ -189,6 +194,10 @@ struct WalkIn
     Busy busy = Busy::No;
     std::uint64_t attacker = 0;
     std::uint64_t unit = 0;  // the unit a follower walks to: its walk is the unit, not way.goal. 0: none
+    bool follows = false;    // the unit is a member of the bot's party, and the bot follows it
+    bool instance = false;   // the bot is in a dungeon or raid
+    bool unitFights = false;
+    float unitYards = 0.0f;  // from the bot to the unit
     // Bit i: circle i is a player the bot keeps away from (INTERFACE.md §9). It is shut and stands before the creatures
     std::uint32_t players = 0;
     bool passes = false;  // the bot's patience with them is over: it goes past, their circles are small
@@ -286,7 +295,7 @@ struct WalkOut
 
 inline char const* WordOf(Answer answer)
 {
-    constexpr std::array<char const*, 6> WORDS{"nothing", "round", "fight", "wait", "run_past", "give_up"};
+    constexpr std::array<char const*, 7> WORDS{"nothing", "round", "fight", "wait", "run_past", "give_up", "on"};
     return WORDS[static_cast<std::size_t>(answer)];
 }
 
@@ -398,6 +407,34 @@ inline bool SameWalk(WalkState const& state, WayRoundRules::Spot const& goal, st
         if (unit || state.unit)
             return unit == state.unit;
     return WayRoundRules::Yards(state.goal, goal) <= WayRoundRules::SAME_GOAL_YARDS;
+}
+
+// The walk of a party member after its leader in an instance
+inline bool AfterUnit(WalkIn const& in)
+{
+    bool instance = in.instance;
+#ifdef WALK_CHOICE_RULES_MUTANTS
+    instance = instance || Is(Mutant::InstanceNotAsked);
+#endif
+    return in.unit && in.follows && instance;
+}
+
+// It walks on until it is with its leader, whatever shuts its route: nothing is asked meanwhile
+inline bool GoesOn(WalkState const& state, WalkIn const& in)
+{
+    return state.answer == Answer::WalkOn && state.unit == in.unit && AfterUnit(in) && in.unitYards > WITH_UNIT_YARDS;
+}
+
+// The follow is over, by a fight too
+inline void EndOn(WalkState& state)
+{
+    if (state.answer != Answer::WalkOn)
+        return;
+    state.answer = Answer::Nothing;
+    state.why = Why::Clear;
+    state.creature = 0;
+    state.waitAllMs = state.lookMs = state.askMs = 0;
+    state.cutShort = 0;
 }
 
 struct Entered
@@ -670,6 +707,8 @@ public:
                 if (!Is(Mutant::PastNotStruck))
 #endif
                     _s.struck |= Bit(Answer::RunPast);
+            if (_given.busy == Busy::Fights)
+                EndOn(_s);
             // The answer is over once the bot is free again
             _s.lookMs = _s.askMs = 0;
             WalkOut out = Out();
@@ -679,6 +718,8 @@ public:
             out.aim = _in.bot;
             return out;
         }
+        if (GoesOn(_s, _given))
+            return Out();
         bool const look = !_s.lookMs;
         if (look || (_s.on && !_s.askMs))
         {
@@ -746,7 +787,9 @@ private:
 #ifdef WALK_CHOICE_RULES_MUTANTS
         held = (held && !Is(Mutant::PlayerClocksRun)) || (Is(Mutant::PassHeld) && _s.why == Why::Threat);
 #endif
-        if (held || WaitsForUnit())
+        if (!AfterUnit(_given))
+            EndOn(_s);
+        if (held || _s.answer == Answer::WalkOn || (WaitsForUnit() && !AfterUnit(_given)))
             return;
         if (_s.answer == Answer::Wait)
             _s.waitAllMs += passed;
@@ -899,6 +942,8 @@ private:
             }
 #endif
             _s.on = false;
+            if (AfterUnit(_given))
+                _s.waitAllMs = 0;
             Hold(false);
             _s.walk = {};
             _s.unseenCount = 0;
@@ -1042,6 +1087,8 @@ private:
             Choose(cutShort);
         if (_s.why != Why::CutShort)
             _s.round = _s.answer == Answer::Round;
+        if (Walks() && AfterUnit(_given))
+            _s.waitAllMs = 0;
         _s.struck |= strikes;
         _s.askMs = WayRoundRules::ASK_MS;
         if (strikes || _kept || _s.why == Why::CutShort)
@@ -1254,7 +1301,7 @@ private:
         return Bit(WalksOpenRoute() ? Answer::Nothing : Answer::Fight);
     }
 
-    // This wait has no bound: no clock runs in it (AV.32)
+    // This wait has no bound: no clock runs in it (AV.32), save for a party member in an instance (MayGoOn)
     bool WaitsForUnit() const { return _s.answer == Answer::Wait && _s.why == Why::UnitShut; }
 
     // The same while a player's circle is what the unit stands in
@@ -1263,8 +1310,26 @@ private:
         return WaitsForUnit() || (_given.unit && _s.answer == Answer::Wait && _s.why == Why::Threat);
     }
 
+    // A party member in an instance does not stand for a creature its leader has passed, unless the leader fights
+    bool MayGoOn() const { return AfterUnit(_given) && !_given.unitFights; }
+
+    // The searches find no end. A way round that is lost (CutShort) is no way instead: that waits
+    bool FindsNoEnd() const { return _s.cutShort >= CUT_SHORT_MAX && _s.found.result == WayRoundRules::Result::Bounds; }
+
+    // ... once it waited long enough, or the searches find no end
+    bool WaitedForUnit() const
+    {
+        bool over = _s.waitAllMs >= UNIT_WAIT_MS || FindsNoEnd();
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        over = over || Is(Mutant::UnitWaitNotAsked);
+#endif
+        return MayGoOn() && over;
+    }
+
     void WaitForUnit()
     {
+        if (WaitedForUnit())
+            return Take(Answer::WalkOn, FindsNoEnd() ? Why::CutShort : Why::UnitShut, _atUnit);
 #ifdef WALK_CHOICE_RULES_MUTANTS
         if (Is(Mutant::UnitWaitEnds))
         {
@@ -1455,7 +1520,7 @@ private:
 #ifdef WALK_CHOICE_RULES_MUTANTS
         beside = beside && !Is(Mutant::WaitsBesideStruck);
 #endif
-        bool waits = mover && !beside && _s.waitAllMs < WAIT_ALL_MS;
+        bool waits = mover && !beside && _s.waitAllMs < WAIT_ALL_MS && !WaitedForUnit();
 #ifdef WALK_CHOICE_RULES_MUTANTS
         waits = waits || (mover && Is(Mutant::NoWaitClock));
         if (Is(Mutant::RunsBeforeWait))
@@ -1473,7 +1538,10 @@ private:
         Why why = mover && !beside ? Why::WaitedAll : found ? Why::Struck : Why::StaysPut;
         if (why == Why::StaysPut && !_s.found.shuts && !GroundAhead())
             why = Why::Ground;
-        Take(Answer::GiveUp, why, mover);
+        // A party member behind a leader that fights waits for the end of the fight
+        if (AfterUnit(_given) && !MayGoOn())
+            return WaitForUnit();
+        Take(MayGoOn() ? Answer::WalkOn : Answer::GiveUp, why, mover);
     }
 
     // Of the creatures to fight on the route, one of them `entered` by it (0: none): the one in whose circle the bot

@@ -144,25 +144,25 @@ static void EndsByWalk(Player* bot, TravelRoute::Request& request)
         std::vector<std::uint32_t> const nodes = TravelRoute::EndCandidates(graph, request, isStart);
         if (nodes.empty())
             continue;
-        std::vector<G3D::Vector3> points;
-        points.reserve(nodes.size());
-        for (std::uint32_t const node : nodes)
+        auto const ask = [&](float z, std::vector<std::uint32_t> const& asked)
         {
-            TravelGraphNode const& at = graph.GetNode(node);
-            points.emplace_back(at.x, at.y, at.z);
-        }
-        auto const ask = [&](float z)
-        {
+            std::vector<G3D::Vector3> points;
+            points.reserve(asked.size());
+            for (std::uint32_t const node : asked)
+            {
+                TravelGraphNode const& at = graph.GetNode(node);
+                points.emplace_back(at.x, at.y, at.z);
+            }
             return PathGenerator::NearestByWalk(map, G3D::Vector3(end.x, end.y, z), points, TravelRoute::END_NODES,
                                                 TravelRoute::END_REACH_YARDS, isStart, !isStart);
         };
-        PathGenerator::WalkEnds walked = ask(end.z);
+        PathGenerator::WalkEnds walked = ask(end.z, nodes);
         float swimYards = 0.0f;
         // Under water on a floor that joins no node: once more from the surface (an unknown answer keeps the first)
         float const surface = bot->GetLiquidData().Level;
         if (std::optional<float> const up = TravelRoute::SwimUpYards(isStart, walked.known && walked.ends.empty(),
                                                                      bot->IsInWater(), end.z, surface))
-            if (PathGenerator::WalkEnds above = ask(surface); above.known && !above.ends.empty())
+            if (PathGenerator::WalkEnds above = ask(surface, nodes); above.known && !above.ends.empty())
             {
                 walked = std::move(above);
                 swimYards = *up;
@@ -174,13 +174,20 @@ static void EndsByWalk(Player* bot, TravelRoute::Request& request)
         TravelRoute::EndChoice& choice = isStart ? request.startEnd : request.goalEnd;
         choice.known = true;
         std::string told;
-        for (PathGenerator::WalkEnd const& reached : walked.ends)
+        auto const take = [&](PathGenerator::WalkEnds const& ends, std::vector<std::uint32_t> const& asked)
         {
-            float const yards = reached.mapYards + swimYards;
-            choice.nodes.push_back({nodes[reached.index], yards});
-            told += " " + std::to_string(graph.GetNode(nodes[reached.index]).id) + ":" +
-                    std::to_string(static_cast<int>(yards));
-        }
+            for (PathGenerator::WalkEnd const& reached : ends.ends)
+            {
+                float const yards = reached.mapYards + swimYards;
+                choice.nodes.push_back({asked[reached.index], yards});
+                told += " " + std::to_string(graph.GetNode(asked[reached.index]).id) + ":" +
+                        std::to_string(static_cast<int>(yards));
+            }
+        };
+        take(walked, nodes);
+        // Awareness-9 BE5: behind them those only a note keeps the bot from
+        if (std::vector<std::uint32_t> const noted = TravelRoute::NotedEnds(graph, request, isStart); !noted.empty())
+            take(ask(swimYards > 0.0f ? surface : end.z, noted), noted);
         TravelGraphNode const& nearest = graph.GetNode(nodes.front());
         LOG_DEBUG("playerbots",
                   "[Route] {} {} nodes by walk (id:yd):{}; {} asked, the nearest straight {} at {:.0f} yd, {} search "
@@ -258,6 +265,7 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
     request.freeRides = TestConstraints::RidesFree(botAI->testConstraints);     // a test's case that must ride
     request.straight = TestConstraints::WalksStraight(botAI->testConstraints);  // and one that must pass a place
     request.blocked = botAI->GetTravel().BlockedSpots();
+    request.pastNotes = TravelLegs::MayPassNotes(data.trip);
     EndsByWalk(bot, request);
     DirectWalkOf(bot, request);
     data.goalWalks.clear();  // a leave's rest (TakeShortcut)
@@ -410,10 +418,11 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
                            data.tripId);
         if (WorldLog::Active())
             LogPlannedWay(bot, data, route, "none");
-        // AV5a: where creatures shut the way, a start without a walk is theirs, not a spot the bot is stuck at
+        // AV5a: where creatures shut the way, a start without a walk or a way out is theirs, not a spot the bot is
+        // stuck at: a spot's entry would refuse the next trip's start
         if (route.failure == TravelRoute::Failure::NoStartNode && !data.trip.wayBlocked)
             return StartRefused(data, data.startJoinsNone);
-        if (TravelRoute::ShutIn(route))
+        if (TravelRoute::ShutIn(route) && !data.trip.wayBlocked)
             return SpotShutIn(data, *route.linkOpensMs);
         return LegFailed(data, TravelLegs::FailReason::NoRoute);
     }
@@ -436,6 +445,9 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
     }
     if (WorldLog::Active())
         LogRouteDecision(bot, data, route);
+    if (route.pastNotes)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "past_note", "only_way", route.totalSeconds,
+                           {{"notes", static_cast<float>(route.pastNotes)}}, data.tripId);
     data.progress.AcceptRoute();
     data.routeSeconds = route.totalSeconds;
     LOG_DEBUG("playerbots",

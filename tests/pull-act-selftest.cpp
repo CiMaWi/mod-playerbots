@@ -66,8 +66,10 @@ struct World
     bool closes = true;     // ... and fights hand to hand
     float runs = 1.0f;      // the creature follows after so many seconds
     int bars = 0;           // so many of its attacks the door refuses
-    bool attacks = false;
+    bool attacks = false;   // a shot is in the air
     std::uint32_t hitsAt = 0;
+    std::uint32_t shotAt = 0;
+    bool grips = false;  // the creature becomes its victim while it stands to shoot
     bool wanders = false;
     bool holds = true;
     bool noticed = false;
@@ -94,6 +96,7 @@ struct World
         bars = !shoots || dice.Of(4) ? 0 : dice.Of(200);
         closes = !shoots || dice.Of(2) == 0;
         runs = dice.Of(3) ? 0.0f : 4.0f;
+        grips = shoots && closes && dice.Of(8) == 0;
     }
 
     PullRules::Plan PlanNow() const
@@ -175,12 +178,15 @@ struct World
                 noticedMs = now;
             }
 
+            attacks = attacks && now - shotAt < 2000;
+
             Facts f;
             f.nowMs = now;
             f.bot = bot;
             f.target = target;
             f.noticed = noticed;
-            f.attacks = attacks;
+            f.shot = attacks;
+            f.victim = grips && state.phase == Phase::Shoots;
             f.others = others;
             f.attentive = attentive;
             f.holds = holds;
@@ -188,6 +194,7 @@ struct World
             Phase const before = state.phase;
             Spot const stand = state.plan.stand;
             std::uint32_t const askedBefore = lastAsk;
+            std::uint8_t const missedBefore = state.missed;
             Result const r = Step(state, f, [this](PullRules::Plan& plan) { return Ask(plan); });
             bool const asked = lastAsk != askedBefore;
             waitedMs += before == Phase::Waits ? STEP_MS : 0;
@@ -203,14 +210,14 @@ struct World
             {
                 ++ended[static_cast<std::size_t>(r.end)];
                 Check(1, !state.Runs(), "a pull that has ended runs");
-                if (r.end == End::Fight)
+                if (r.end == End::Fight && !(f.victim && !f.shot && before == Phase::Shoots && !noticed))
                 {
                     Check(4, Yards(bot, stand) <= THERE_YARDS, "fought elsewhere", Yards(bot, stand));
                     Check(4, !closes || Yards(bot, target) <= STRIKES_YARDS, "a melee bot fights one that is not there",
                           Yards(bot, target));
                 }
                 if (r.end == End::Left)
-                    Check(3, asked || waited >= 30.0f, "left without an answer");
+                    Check(3, asked || waited >= 30.0f || missedBefore + 1 == PLACES_TRIED, "left without an answer");
                 if (r.end == End::Late)
                     Check(1, seconds - waited >= 29.9f, "its waits use up its time", seconds - waited);
                 return;
@@ -242,6 +249,8 @@ struct World
                       Yards(r.aim, target));
                 bool const placed = shoots && fresh && !asked && Yards(bot, state.plan.open) <= THERE_YARDS;
                 idleMs = placed && state.phase != Phase::Waits && !r.strikes && !attacks ? idleMs + STEP_MS : 0;
+                Check(2, !f.victim || f.shot || before != Phase::Shoots,
+                      "a pull goes on with the creature as the victim");
                 Check(2, idleMs <= NOTICE_MS / 2, "a shooter at its place does not attack", static_cast<float>(idleMs));
                 shootsMs = r.strikes && !asked ? shootsMs + STEP_MS : 0;
                 Check(3, !shoots || shootsMs <= NOTICE_MS + SOON_MS, "an attack the door refuses asks no new plan",
@@ -253,7 +262,8 @@ struct World
             if (r.strikes && shoots && !noticed && !attacks)
             {
                 attacks = bars-- <= 0;
-                hitsAt = now + 1000 + static_cast<std::uint32_t>(dice.Of(2000));
+                shotAt = now;
+                hitsAt = now + 1000 + static_cast<std::uint32_t>(dice.Of(900));
             }
             else if (r.strikes && !shoots && !noticed)
             {
@@ -369,9 +379,81 @@ void Named()
     }
 }
 
+// A pull without a shot ends: a second place is asked once, and a victim without a shot is the fight's
+void NoShot()
+{
+    PullRules::Plan first;
+    first.why = NoPull::None;
+    first.shoots = true;
+    first.comesSeconds = 8.0f;
+    first.open = {-24.0f, 0.0f, 0.0f};
+    first.stand = {-30.0f, 0.0f, 0.0f};
+    first.way.points[1] = first.open;
+    first.way.count = 2;
+    PullRules::Plan second = first;
+    second.open = {-19.0f, 0.0f, 0.0f};
+    second.way.points[1] = second.open;
+
+    State state;
+    Begin(state, 7, first, {}, 1000);
+    Facts f;
+    f.bot = first.open;
+    End end = End::None;
+    int places = 0;
+    State before;
+    for (f.nowMs = 1000; f.nowMs < 1000 + PULL_MS && end == End::None; f.nowMs += STEP_MS)
+    {
+        before = state;
+        end = Step(state, f,
+                   [&](PullRules::Plan& plan)
+                   {
+                       plan = places++ % 2 ? first : second;
+                       return true;
+                   })
+                  .end;
+        f.bot = state.Runs() ? state.plan.open : f.bot;
+    }
+    Check(3, end == End::Left && Failed(before, end, f.nowMs) && places == 1, "two places without a shot go on",
+          static_cast<float>(places));
+    Check(3, NearerShot(28.5f, 8.0f, 24.0f) == 19.0f && NearerShot(28.5f, 8.0f, 10.0f) == 8.0f,
+          "the second place is no nearer");
+
+    for (bool const inAir : {false, true})
+    {
+        State shooting;
+        Begin(shooting, 7, first, {}, 1000);
+        Facts at;
+        at.nowMs = 1200;
+        at.bot = first.open;
+        at.victim = true;
+        at.shot = inAir;
+        // The first step arrives, the next judges
+        Step(shooting, at, [](PullRules::Plan&) { return false; });
+        at.nowMs += STEP_MS;
+        End const ended = Step(shooting, at, [](PullRules::Plan&) { return false; }).end;
+        Check(2, ended == (inAir ? End::None : End::Fight), "a victim without a shot is not the fight's");
+    }
+    // A bot that attacks from afar by its role has the creature as its victim between its casts
+    {
+        PullRules::Plan afar = first;
+        afar.comesSeconds = 0.0f;
+        State shooting;
+        Begin(shooting, 7, afar, {}, 1000);
+        Facts at;
+        at.nowMs = 1200;
+        at.bot = first.open;
+        at.victim = true;
+        Step(shooting, at, [](PullRules::Plan&) { return false; });
+        at.nowMs += STEP_MS;
+        Check(2, Step(shooting, at, [](PullRules::Plan&) { return false; }).end == End::None,
+              "a caster's pull is ended by its own attack");
+    }
+}
+
 void All(int worlds, std::uint32_t seed)
 {
     Named();
+    NoShot();
     for (int w = 0; w < worlds; ++w)
     {
         Dice dice{std::mt19937(seed + static_cast<std::uint32_t>(w))};
@@ -407,6 +489,8 @@ constexpr MutantRow MUTANTS[] = {
     {Mutant::RimIsNotice, 2, "the rim of the sight is the notice point"},
     {Mutant::RefusedIsFailed, 1, "a pull refused before its first step is failed"},
     {Mutant::WaitedIsUntried, 1, "a pull without a way that waited in vain is not failed"},
+    {Mutant::MissNotKept, 3, "the count of places without a shot is not kept"},
+    {Mutant::VictimWaits, 2, "a pull waits on with the creature as the victim"},
 };
 }  // namespace
 

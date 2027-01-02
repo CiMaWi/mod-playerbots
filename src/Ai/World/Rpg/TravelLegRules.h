@@ -1934,6 +1934,17 @@ inline TravelRoute::Request NextRequest(TravelRoute::Snapshot const& snapshot, P
     return request;
 }
 
+// A trip may go past the notes of blocked ways that leave it no route (TravelRoute::Request::pastNotes) until one of
+// its own legs was given up at a creature: a note refuses the trip that wrote it, not the next one (BE.3)
+constexpr bool MayPassNotes(Trip const& trip) { return !trip.wayBlocked; }
+
+// Whether a failed leg goes to the record. Not a search without a route after the trip's own blocked way: the creature
+// and the way are noted, and the goal's own entry would refuse the next trip there without a search (BE.11)
+constexpr bool NotesFailure(Trip const& trip, FailReason reason)
+{
+    return reason != FailReason::NoRoute || !trip.wayBlocked;
+}
+
 // The reason a trip ends with: awareness AV5a (INTERFACE.md §6), after a blocked way a search that offers no other one
 // (nor the hearthstone, an edge of it) ends the trip as blocked (`danger`)
 constexpr FailReason EndsAs(Trip const& trip, FailReason reason)

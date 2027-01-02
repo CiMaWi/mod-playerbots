@@ -376,6 +376,8 @@ struct Request
     // A test's straight (TestConstraints::WalksStraight): the direct walk the mesh found is the route, at any distance;
     // neither the graph's nodes nor own flying lead from the start
     bool straight{false};
+    // Where the notes of blocked ways leave no route, the route without them (SearchPastNotes)
+    bool pastNotes{false};
 };
 
 // The search's own closures of a request: a failed air link and flying after FLY_TRIES failed flights (Search),
@@ -618,7 +620,8 @@ struct Result
     std::optional<std::uint32_t> linkOpensMs;
     std::uint32_t flightSearches{0};  // the fly legs' FlightRules::Search calls and their time (Search)
     float flightMicros{0.0f};
-    float roundabout{0.0f};  // SearchWithoutRoundabout: the dropped stone way's seconds; 0 = Search's own answer
+    float roundabout{0.0f};      // SearchWithoutRoundabout: the dropped stone way's seconds; 0 = Search's own answer
+    std::uint32_t pastNotes{0};  // SearchPastNotes: the notes left out for this route; 0: it keeps clear of all
 };
 
 // The earlier of two times of getMSTime(), wrap-safe; none counts for nothing
@@ -2021,6 +2024,59 @@ inline Result SearchWithoutRoundabout(TravelGraph const& graph, Request const& r
     }
     way.roundabout = answer.totalSeconds;
     return way;
+}
+
+// The request without its notes of blocked ways: the creatures' places and the record's way_blocked links and walks.
+// `left`: how many there were. What else the record refuses stays
+inline Request WithoutNotes(Request const& request, std::uint32_t& left)
+{
+    Request open = request;
+    left = static_cast<std::uint32_t>(open.blocked.size() +
+                                      std::erase_if(open.refused, [](FailedAttempts::Entry const& entry)
+                                                    { return entry.cause == FailedAttempts::WAY_BLOCKED_WORD; }));
+    open.blocked.clear();
+    return open;
+}
+
+// The scanned nodes of an end whose walk only a note refuses, for a request that may go past the notes: the mesh is
+// asked for them too (EndChoice), since the search without the notes reads the same choice. The search with them leaves
+// their walks out
+inline std::vector<std::uint32_t> NotedEnds(TravelGraph const& graph, Request const& request, bool isStart)
+{
+    std::uint32_t left = 0;
+    if (!request.pastNotes)
+        return {};
+    Request const open = WithoutNotes(request, left);
+    if (!left)
+        return {};
+    std::vector<std::uint32_t> const clear = EndCandidates(graph, request, isStart);
+    std::vector<std::uint32_t> noted = EndCandidates(graph, open, isStart);
+    std::erase_if(noted, [&clear](std::uint32_t node) { return std::ranges::find(clear, node) != clear.end(); });
+    return noted;
+}
+
+// Awareness-9 BE5 (BE.3): a note of a blocked way leads a later trip round the place while there is another way. Where
+// it leaves none, the trip takes the noted way (Request::pastNotes), and its walk decides by what it sees. The whole
+// search is asked again, not Search alone, so a way past a note never replaces one that avoids it. No route past the
+// notes either: the first answer, whose counts and opening time the caller reads
+inline Result SearchPastNotes(TravelGraph const& graph, Request const& request, StuckEdges const& stuck,
+                              Params const& params)
+{
+    Result answer = SearchWithoutRoundabout(graph, request, stuck, params);
+    if (answer.ok || !request.pastNotes)
+        return answer;
+    std::uint32_t left = 0;
+    Request const open = WithoutNotes(request, left);
+    if (!left)
+        return answer;
+    Result past = SearchWithoutRoundabout(graph, open, stuck, params);
+    if (!past.ok)
+        return answer;
+    past.pastNotes = left;
+    past.expandedNodes += answer.expandedNodes;
+    past.flightSearches += answer.flightSearches;
+    past.flightMicros += answer.flightMicros;
+    return past;
 }
 
 // The search without a goal (questing QS20, QS.17): GraphSearch from the bot's position, the seconds to every graph

@@ -94,6 +94,7 @@ struct World
     Spot goal;
     bool final = true;
     float (*height)(Spot const& spot) = nullptr;  // the floor's, null: flat
+    bool (*water)(Spot const& spot) = nullptr;    // where one swims, null: nowhere
 
     // How far the line from a to b goes before a wall or a hole
     float Reach(Spot const& a, Spot const& b) const
@@ -133,6 +134,7 @@ struct Walker
     World const& w;
     Spot bot;
     float speed = SPEED;
+    bool dry = false;           // the walk keeps out of the water
     std::uint32_t players = 0;  // bit i: circle i is a player's
     std::vector<Spot> route;
     std::unique_ptr<Floor> floor = std::make_unique<Floor>();
@@ -196,7 +198,13 @@ struct Walker
         auto const ground = [this](Spot const& a, Spot const& b)
         {
             ++asked;
-            float const reach = w.Reach(a, b);
+            float reach = w.Reach(a, b);
+            if (w.water)
+            {
+                float const length = Yards(a, b);
+                Spot const end = Between(a, b, length > 0.0f ? reach / length : 0.0f);
+                reach = DryReach(a, end, reach, dry, w.water);
+            }
             if (reach + REACH_SLACK_YARDS >= Yards(a, b))
                 passed.push_back({a, b});
             else
@@ -1130,6 +1138,56 @@ void NarrowPassage()
     }
 }
 
+// A creature on the route, a little off it so that the way round it is shorter on the side of +y
+World WetStrip(bool (*water)(Spot const&))
+{
+    World w;
+    w.goal = {40.0f, 0.0f, 0.0f};
+    w.route = {{0.0f, 0.0f, 0.0f}, w.goal};
+    w.water = water;
+    Circle circle;
+    circle.id = 1;
+    circle.at = {20.0f, -1.0f, 0.0f};
+    circle.radius = 6.0f;
+    w.circles.push_back(circle);
+    return w;
+}
+
+// Whether the way swims anywhere along it
+bool SwimsAlong(World const& w, Spot from, Way const& way)
+{
+    for (std::size_t p = 0; p < way.count; ++p)
+    {
+        for (float share = 0.0f; share <= 1.0f; share += 0.02f)
+            if (w.water(Between(from, way.points[p], share)))
+                return true;
+        from = way.points[p];
+    }
+    return false;
+}
+
+// BE1b: one question about dry ground. A walk that keeps dry goes round a wet strip or has no way; another crosses it
+void WetStripCase()
+{
+    constexpr int LOOKS = 12;
+    World const beside =
+        WetStrip([](Spot const& spot) { return spot.x > 12.0f && spot.x < 28.0f && spot.y > 2.0f && spot.y < 40.0f; });
+    World const across = WetStrip([](Spot const& spot) { return spot.x > 7.0f && spot.x < 13.0f; });
+    for (bool const dry : {false, true})
+    {
+        Walker walker(beside);
+        walker.dry = dry;
+        Answer const round = AskOut(walker, LOOKS);
+        Check(2, Found(round) && SwimsAlong(beside, walker.bot, round.way) != dry,
+              "a wet strip beside the creature: the dry walk goes round it, another through it", dry ? 1.0f : 0.0f);
+        Walker river(across);
+        river.dry = dry;
+        Answer const over = AskOut(river, LOOKS);
+        Check(2, Found(over) != dry, "water across the whole way: none for the dry walk, a way for another",
+              dry ? 1.0f : 0.0f);
+    }
+}
+
 World Drawn(Spot const& from, Spot const& to, std::vector<Circle> const& circles)
 {
     World w;
@@ -1670,6 +1728,7 @@ void All(int worlds)
     TwoFights();
     BesideTwoFights();
     NarrowPassage();
+    WetStripCase();
     TurnBesideTheBot();
     AskedBeforeTheNewFloor();
     EndInFights();
@@ -2079,7 +2138,7 @@ struct MutantRow
     void (*drawn)() = nullptr;  // the world made by hand that catches it by itself; else the made-up ones do
 };
 
-constexpr std::array<MutantRow, 32> MUTANTS{{
+constexpr std::array<MutantRow, 33> MUTANTS{{
     {Mutant::CirclesStandStill, "takes a creature on a path where it stands now", 1},
     {Mutant::NoGround, "asks no ground", 2},
     {Mutant::ClearRouteSearched, "searches a way where the route is clear", 3},
@@ -2113,6 +2172,7 @@ constexpr std::array<MutantRow, 32> MUTANTS{{
     {Mutant::NoRim, "prices every yard alike, near a circle or not", 10, GroupBeside},
     {Mutant::GuessThroughThePlayer, "guesses the rest straight through a player's circle", 11, PlayersThatMove},
     {Mutant::AnswersLeftWithTheFloor, "forgets what the ground answered with the bot's floor", 7, KeptOverANewFloor},
+    {Mutant::WetIsGround, "takes wet ground for ground in a dry walk", 2, WetStripCase},
 }};
 }  // namespace
 

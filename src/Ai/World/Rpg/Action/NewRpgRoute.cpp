@@ -1252,6 +1252,7 @@ bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason
     // the recovery where it leaves the bot (RecoverOffMesh), a start refused at the bot's spot by the route's answer
     // (TakeRoute: no_start, PA160; shut_in, planner-8 PQ14)
     bool const notedBefore = reason == TravelLegs::FailReason::OffMesh ||
+                             !TravelLegs::NotesFailure(data.trip, reason) ||
                              (cause && (std::string_view(cause) == FailedAttempts::NO_START_WORD ||
                                         std::string_view(cause) == FailedAttempts::SHUT_IN_WORD));
     if (!notedBefore)

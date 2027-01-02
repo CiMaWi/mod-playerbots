@@ -42,7 +42,14 @@ enum class Mutant
     HideAtOnce,       // a hide follows the last one without a pause
     SeekNotAwaited,   // the bot leaves while the search for a place still runs
     BlowsWait,        // the hide goes on under the blows of one let go or hidden beside the bot
-    WalkForever       // ... and while the bot does not get to its place
+    WalkForever,      // ... and while the bot does not get to its place
+    MarkHolds,        // the rule before awareness-9 BE8: the reach mark stands beside the bot too
+    StaleHeight,      // ... is overruled on any floor
+    StaleSight,       // ... is overruled through a wall
+    MatesNotAsked,    // a bot walks up to a shooter also beside its group (awareness-9 BE4b)
+    HealsNotAsked,    // ... while it is hurt, so its heals wait for the walk
+    AnswersAtOnce,    // ... before its spells had their time
+    AnswerNotKept     // ... and stops at the first blow on the way
 };
 inline Mutant mutant = Mutant::None;
 #endif
@@ -63,6 +70,7 @@ constexpr std::uint32_t NONCOMBAT_GRACE_MS = 2000;  // a non-combat cast with th
 constexpr std::uint32_t TAKE_RETRY_MS = 10000;      // a leave that started no walk is taken again after this
 constexpr std::uint64_t STALL_MS = 300000;          // the flag on this long with the engine out of combat: a stall row
 constexpr std::uint32_t SHOT_STILL_MS = 5000;       // a shooter whose health fell within this is being fought (BA3)
+constexpr std::uint32_t UNANSWERED_MS = 8000;       // a lone bot shot at without doing harm this long walks up (BE4b)
 constexpr std::uint32_t SEEK_MS = 2000;             // the search for a place out of its sight goes on this long (BA3b)
 constexpr std::uint32_t HIDE_MS = 15000;            // a shooter that has not come by then does not come
 constexpr std::uint32_t HIDE_WALK_MS = 8000;        // a bot not at its place by then does not get there
@@ -192,6 +200,31 @@ constexpr bool Moved(Spot const& from, Spot const& to)
     float const dy = to.y - from.y;
     float const dz = to.z - from.z;
     return dx * dx + dy * dy + dz * dz > UNREACHED_MOVED_YARDS * UNREACHED_MOVED_YARDS;
+}
+
+// Whether a unit stands in melee range of the bot, height counted as the core counts it (Unit::IsWithinMeleeRange)
+inline bool InMeleeYards(Spot const& bot, Spot const& unit, float meleeYards)
+{
+    float const dx = unit.x - bot.x;
+    float const dy = unit.y - bot.y;
+    float const dz = unit.z - bot.z;
+#ifdef ENGINE_RULES_MUTANTS
+    if (mutant == Mutant::StaleHeight)
+        return dx * dx + dy * dy < meleeYards * meleeYards;
+#endif
+    return dx * dx + dy * dy + dz * dz < meleeYards * meleeYards;
+}
+
+// Whether a creature reaches its victim (awareness-9 BE8). The core's mark "cannot reach" stays until the creature
+// finds a path again: one in the bot's melee range with a clear sight reaches it whatever the mark says
+inline bool ReachesVictim(bool marked, bool inMelee, bool inSight)
+{
+#ifdef ENGINE_RULES_MUTANTS
+    if (mutant == Mutant::MarkHolds)
+        return !marked;
+    inSight = inSight || mutant == Mutant::StaleSight;
+#endif
+    return !marked || (inMelee && inSight);
 }
 
 // The two places of a mark for a unit left as out of reach (KE2e)
@@ -537,6 +570,9 @@ struct Facts
     bool stealthed = false;
     bool melee = false;         // the bot fights in melee; read before a closed way alone
     bool victimShoots = false;  // the measured creature strikes the bot, and from a range
+    bool alone = false;         // no member of its group is near; read, as hurt, once a shooter stands unharmed (BE4b)
+    bool hurt = false;          // the bot needs its heals first
+    bool beside = false;        // the bot stands within its melee range of the measured unit
     bool shelter = false;       // a place it does not see is near (awareness-8 BA3b)
     bool seeks = false;         // ... is still looked for
     bool hides = false;         // the bot goes to such a place, or stands there
@@ -571,6 +607,8 @@ struct Memory
     std::uint64_t stallSinceMs = 0;
     bool stallWritten = false;  // the stall row of this stretch
     bool victimFell = false;    // the measured unit's health fell since its pick (kept by the ask, for victimFought)
+    std::uint64_t shooter = 0;  // the shooter the bot walks up to (AnswersShooter), 0 for none
+    bool answers = false;       // ... and it walks now: the last answer (kept by the ask, for the trigger)
     NoWayRow noWay;             // the approach's answers (NoteWay, PlayerbotAI::NoteWay)
     std::optional<std::uint64_t> seekMs = std::nullopt;  // the last search for a place out of a shooter's sight began
     std::optional<std::uint64_t> hidMs = std::nullopt;   // the last hide began
@@ -804,6 +842,33 @@ inline bool ChosenOutOfWay(Facts const& facts)
            ((facts.walkBlocked && !facts.flag) ||
             (!facts.victimFought && facts.wayClosed && facts.victimStillMs >= BEGIN_MS) ||
             (facts.noWayMs >= NO_WAY_MS && (!facts.victimFought || OtherFightable(facts))));
+}
+
+// Whether a bot that fights from afar walks up to the measured creature and strikes it (awareness-9 BE4b): alone, shot
+// at from a range, it did no harm for UNANSWERED_MS (a heal spec without a damage spell, a caster without mana), and a
+// shooter does not come to it. Once on its way it goes on until it stands beside the shooter, whatever falls on the
+// way. Invariant: a hurt bot does not walk, since the walk to a melee reach refuses the heals a move breaks (CF.122);
+// nor one beside its group, which fights for it
+inline bool AnswersShooter(Facts const& facts, Memory& memory, std::uint64_t unit)
+{
+    bool const shot = facts.engineInCombat && facts.flag && facts.victimCreature && facts.victimShoots &&
+                      facts.held == Held::None && !facts.instanced && !facts.pulls && !facts.stealthed &&
+                      !facts.waits && !facts.wayClosed && facts.noWayMs < NO_WAY_MS;
+    bool alone = facts.alone;
+    bool hurt = facts.hurt;
+    std::uint32_t dueMs = UNANSWERED_MS;
+#ifdef ENGINE_RULES_MUTANTS
+    alone = alone || mutant == Mutant::MatesNotAsked;
+    hurt = hurt && mutant != Mutant::HealsNotAsked;
+    dueMs = mutant == Mutant::AnswersAtOnce ? 0 : dueMs;
+    if (mutant == Mutant::AnswerNotKept)
+        memory.shooter = 0;
+#endif
+    if (!shot || !alone || facts.beside || memory.shooter != unit)
+        memory.shooter = 0;
+    if (shot && alone && !facts.beside && facts.victimStillMs >= dueMs && facts.readyMs >= dueMs)
+        memory.shooter = unit;
+    return memory.shooter && !hurt && facts.cast.state == CastState::None;
 }
 
 // Whether step 6's unit shoots a melee bot from where the bot does not get to it (awareness-8 BA3): it stands on its

@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "AwarenessRules.h"
+#include "LastOrderRules.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
 #include "ThreatWalkRules.h"
@@ -198,6 +199,9 @@ void CheckTable(WalkIn const& in, WalkState const& state, WalkOut const& out, Wa
             Check(4, out.noPast != NoPast::None && out.noPast != NoPast::Unasked, "given up while a run past holds");
             Check(4, out.why != Why::StaysPut || said.shuts || struck || out.noPast != NoPast::Clear,
                   "given up though nothing shuts the route");
+            break;
+        case Answer::WalkOn:
+            Check(4, false, "walks on outside an instance");
             break;
     }
 }
@@ -480,6 +484,193 @@ void FollowsOn()
                   unit = ms / 1000 % 2 ? 104.0f : 100.0f;
               });
     struck("a stuck follower whose unit stirs on the spot", stirs);
+}
+
+// A party member behind its leader in an instance, 40 yd on, with a creature on the route
+struct Member : Hand
+{
+    explicit Member(Result result, bool moves = false) : Hand(Entry::Shut, false)
+    {
+        told.result = result;
+        told.shuts = result == Result::Round ? 0 : 1;
+        in.unit = 5;
+        in.follows = in.instance = true;
+        in.unitYards = 40.0f;
+        in.moves = moves ? 1 : 0;
+    }
+
+    // Steps until it walks on, at most a minute; returns how long
+    std::uint32_t UntilOn()
+    {
+        std::uint32_t passed = 0;
+        for (; out.answer != Answer::WalkOn && passed < 60000; passed += TICK_MS)
+            Step();
+        return passed;
+    }
+};
+
+// A party member in an instance does not stand for a creature its leader has passed (awareness-9 BE.1)
+void WalksOnInside()
+{
+    constexpr std::uint32_t ASKS_MS = WayRoundRules::ASK_MS + 2 * WATCH_MS;
+    auto const waits = [](char const* what, std::uint32_t passed)
+    { Check(4, passed >= UNIT_WAIT_MS && passed <= UNIT_WAIT_MS + ASKS_MS, what, static_cast<float>(passed)); };
+    // The three ends: no way for 10 s, a way tried in vain, the searches cut short
+    ++world;
+    {
+        Member member(Result::None);
+        waits("a member without a way does not walk on after 10 s", member.UntilOn());
+        Check(1, member.out.why == Why::UnitShut, "walks on without its reason", static_cast<float>(member.out.why));
+        int const asked = member.told.searches;
+        member.Goes(60000);
+        Check(4, member.out.answer == Answer::WalkOn && member.told.searches == asked, "asks while it walks on",
+              static_cast<float>(member.told.searches - asked));
+    }
+    ++world;
+    {
+        Member member(Result::None, true);
+        waits("a member behind a creature that moves does not walk on after 10 s", member.UntilOn());
+    }
+    ++world;
+    {
+        // The leader stands in the creature's circle: the route is cut at its edge
+        Member member(Result::Round);
+        member.circle.at = {100.0f, 0.0f, 0.0f};
+        member.circle.radius = 95.0f;
+        waits("a member at the edge of its leader's circle does not walk on after 10 s", member.UntilOn());
+    }
+    ++world;
+    {
+        Member member(Result::Round);
+        std::uint32_t const passed = member.UntilOn();
+        Check(4, member.out.why == Why::Struck && passed >= PROGRESS_MS && passed <= PROGRESS_MS + ASKS_MS,
+              "a member gives up a way tried in vain", static_cast<float>(passed));
+        // With its leader the way round is the first answer again, once the bot got on
+        member.Goes(WayRoundRules::ASK_MS);
+        member.in.unitYards = 9.0f;
+        member.told.cost = 60.0f;
+        member.Step();
+        Check(4, member.out.asked && member.out.answer == Answer::Round, "walks on though it is with its leader",
+              static_cast<float>(member.out.answer));
+    }
+    ++world;
+    {
+        Member member(Result::Bounds);
+        std::uint32_t const passed = member.UntilOn();
+        Check(4, member.out.why == Why::CutShort && member.told.searches == CUT_SHORT_MAX && passed < 5000,
+              "a member waits on though the searches find no end", static_cast<float>(passed));
+    }
+    // A leader that fights keeps it where it is, for both ends; it walks on once the fight is over
+    ++world;
+    for (Result const result : {Result::None, Result::Bounds, Result::Round})
+    {
+        Member member(result);
+        member.in.unitFights = true;
+        bool gaveUp = false;
+        for (std::uint32_t ms = 0; ms < 60000; ms += TICK_MS)
+            gaveUp = gaveUp || member.Step().answer == Answer::GiveUp;
+        Check(4, member.out.answer != Answer::WalkOn, "a member walks on while its leader fights");
+        Check(4, !gaveUp, "a member gives its walk up while its leader fights", static_cast<float>(result));
+        member.in.unitFights = false;
+        Check(4, member.UntilOn() <= WayRoundRules::ASK_MS + TICK_MS, "a member stands on after its leader's fight");
+        member.in.unitFights = true;
+        member.Goes(5000);
+        Check(4, member.out.answer == Answer::WalkOn, "stops on its way as its leader begins a fight");
+    }
+    // The driver leads a member that is behind up the leader's trail, by places that change; the follow comes and goes
+    ++world;
+    {
+        Member member(Result::None);
+        auto const orders = [&member](bool follow, float x)
+        {
+            BotMotionRules::Moves now;
+            now.runs = now.own = true;
+            now.record.asked.after = follow ? 0 : 5;
+            member.in.unit = WalkRules::WalksAfter(follow ? 5 : 0, now);
+            member.route[1].x = member.in.way.goal.x = x;
+        };
+        orders(true, 100.0f);
+        member.UntilOn();
+        bool stays = true;
+        for (int i = 0; i < 20; ++i)
+        {
+            orders(i % 3 == 2, 60.0f + 9.0f * static_cast<float>(i % 7));
+            member.Goes(1000);
+            stays = stays && member.out.answer == Answer::WalkOn;
+        }
+        Check(4, stays, "a member led up the trail no longer walks on");
+    }
+    ++world;
+    for (Result const result : {Result::None, Result::Bounds, Result::Round})
+    {
+        Member member(result);
+        BotMotionRules::Moves now;
+        now.runs = now.own = true;
+        now.record.asked.after = 5;
+        member.in.unit = WalkRules::WalksAfter(0, now);
+        bool gaveUp = false;
+        for (std::uint32_t ms = 0; ms < 60000 && member.out.answer != Answer::WalkOn; ms += TICK_MS)
+            gaveUp = gaveUp || member.Step().answer == Answer::GiveUp;
+        Check(4, !gaveUp && member.out.answer == Answer::WalkOn, "a member on the trail gives its walk up",
+              static_cast<float>(result));
+    }
+    // It ends with the follow, with another unit and with a fight; the next wait has its 10 s again
+    ++world;
+    for (int const end : {0, 1, 2})
+    {
+        Member member(Result::None);
+        member.UntilOn();
+        if (end == 0)
+            member.in.follows = false;
+        else if (end == 1)
+            member.in.unit = 6;
+        else
+            member.in.busy = Busy::Fights;
+        member.Step();
+        Check(4, member.out.answer != Answer::WalkOn, "walks on though the follow is over", static_cast<float>(end));
+        member.in.follows = true;
+        member.in.busy = Busy::No;
+        member.Step();
+        waits("the next wait is not 10 s", member.UntilOn() + (end == 2 ? 0 : TICK_MS));
+    }
+    // A way walked in between gives the next wait its 10 s
+    ++world;
+    {
+        Member member(Result::None);
+        member.Goes(8000);
+        member.told.result = Result::Round;
+        member.told.shuts = 0;
+        member.Goes(3000);
+        Check(4, member.out.answer == Answer::Round, "a member waits beside a way");
+        member.told.result = Result::None;
+        member.told.shuts = 1;
+        member.UntilCut(1);
+        Check(4,
+              member.UntilOn() <= CUT_SHORT_MAX * WATCH_MS + UNIT_WAIT_MS + ASKS_MS &&
+                  member.state.waitAllMs >= UNIT_WAIT_MS,
+              "the time before a walked way counts", static_cast<float>(member.state.waitAllMs));
+    }
+    // In the open world, and without a follow, every answer is as before
+    ++world;
+    for (Result const result : {Result::None, Result::Bounds, Result::Round})
+        for (bool const moves : {false, true})
+            for (bool const open : {false, true})
+            {
+                Member before(result, moves);
+                before.in.follows = before.in.instance = false;
+                Member now(result, moves);
+                (open ? now.in.instance : now.in.follows) = false;
+                bool same = true;
+                for (std::uint32_t ms = 0; ms < 90000; ms += TICK_MS)
+                {
+                    before.Step();
+                    now.Step();
+                    same = same && Same(before.out, now.out) && before.out.waitAllMs == now.out.waitAllMs &&
+                           before.told.searches == now.told.searches;
+                }
+                Check(4, same && now.out.answer != Answer::WalkOn, "another answer outside an instance or a follow",
+                      static_cast<float>(result), static_cast<float>(open));
+            }
 }
 
 Circle ReachAt(float x, float y, float radius, Entry entry = Entry::Shut)
@@ -3286,6 +3477,7 @@ void All(int worlds)
     Dice dice{std::mt19937(seed)};
     outside = 0;
     ByHand();
+    WalksOnInside();
     AtItsEnd();
     OpenRoute();
     RunsPast();
@@ -4496,7 +4688,9 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 57> MUTANTS{{
+constexpr std::array<MutantRow, 59> MUTANTS{{
+    {Mutant::InstanceNotAsked, "walks on after its unit in the open world too", 4},
+    {Mutant::UnitWaitNotAsked, "walks on without the 10 s", 4},
     {Mutant::WayNotJudged, "leaves out the circles on the way it walks", 6},
     {Mutant::QuestionNotJudged, "asks among circles it did not judge", 6},
     {Mutant::OpenRouteNotJudged, "leaves out the circles far along a route it walks open", 6},

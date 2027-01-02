@@ -644,6 +644,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // The scene's frame of a watched bot (Scene.h, awareness-3 AT3a): one relaxed load while no bot is watched
     if (Scene::Any())
         Scene::Sample(this, bot);
+    // Awareness-9 BE3: away from a slow creature that nothing can hurt, at peace too
+    if (!bot->getAttackers().empty())
+        Steering::WatchClear(this);
     // The work mask's first load (CS5 design 6.2): zero skips the order, the constraints and the visit watch; each
     // step re-tests its bit on a fresh load (an applied order can start constraints, a visit or an aboard placement)
     UpdateFrame frame{perf, GetWork()};
@@ -2386,6 +2389,8 @@ void PlayerbotAI::ChangeEngineOnCombat()
     // The time a chosen fight has to begin starts anew (EngineRules::ChosenNotBegun)
     engineReadyMs = getMSTime();
     chosenNotBegun.Clear();
+    engineMemory.shooter = 0;
+    engineMemory.answers = false;
     // A respawned creature keeps its GUID
     aiObjectContext->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
 

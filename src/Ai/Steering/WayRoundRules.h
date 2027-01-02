@@ -101,7 +101,8 @@ enum class Mutant : std::uint8_t
     AnswersLeftWithTheFloor,
     RimAnywhere,
     NoStepOffTheWall,
-    UnseenBarsTheEnd
+    UnseenBarsTheEnd,
+    WetIsGround
 };
 inline Mutant mutant = Mutant::None;
 inline bool keptShort = false;  // a kept answer that fell short was used: the caller's ground was not asked
@@ -122,6 +123,27 @@ inline float Apart(Spot const& a, Spot const& b) { return std::hypot(a.x - b.x, 
 inline Spot Between(Spot const& a, Spot const& b, float share)
 {
     return {a.x + (b.x - a.x) * share, a.y + (b.y - a.y) * share, a.z + (b.z - a.z) * share};
+}
+
+constexpr float WET_LOOK_YARDS = 3.5f;  // DryReach: a stretch of the layer's 7 yd is asked at its middle and end
+
+// WM17b: how many of the `reached` yards of the stretch from `from` to `end` are ground. To a walk that keeps out of
+// the water wet ground is none. Its end and places between are asked, at least its middle: the search asks pieces many
+// times the layer's stretch long, which would step over the water
+template <class Swims>
+float DryReach(Spot const& from, Spot const& end, float reached, bool dry, Swims const& swims)
+{
+#ifdef WAY_ROUND_RULES_MUTANTS
+    if (Is(Mutant::WetIsGround))
+        return reached;
+#endif
+    if (!dry)
+        return reached;
+    int const looks = std::max(2, static_cast<int>(std::ceil(Yards(from, end) / WET_LOOK_YARDS)));
+    for (int look = 1; look <= looks; ++look)
+        if (swims(look == looks ? end : Between(from, end, static_cast<float>(look) / static_cast<float>(looks))))
+            return 0.0f;
+    return reached;
 }
 
 // The place on the piece from a to b that is nearest to p, as a share of the piece
@@ -252,6 +274,7 @@ struct Floor
     int midJ = 0;
     std::size_t count = 0;
     bool full = false;  // more points than cells
+    bool dry = false;   // `asked` and the closed steps are a walk's that keeps out of the water (DryReach)
     std::array<FloorPoint, CELLS_MAX> cells{};
     std::array<std::uint16_t, CELLS_MAX> next{};  // the next storey over the same lattice point
     std::array<std::uint16_t, FLOOR_SIDE * FLOOR_SIDE> first{};

@@ -506,6 +506,25 @@ void Cases()
               "the layer's, the engine's and a test's orders are no walk's");
     }
     {
+        BotMotionRules::Moves now;
+        now.record.asked.after = 7;
+        now.runs = now.own = true;
+        Check(WR::WalksAfter(0, now) == 7, "a walk up a unit's trail is a walk after it");
+        Check(WR::WalksAfter(9, now) == 9, "the core's follow says whom the bot walks after");
+        now.runs = false;
+        Check(!WR::WalksAfter(0, now), "a trail walk that is over is no walk after the unit");
+        now.runs = true;
+        now.own = false;
+        Check(!WR::WalksAfter(0, now), "a vehicle's order is no walk of the bot");
+        // The next order of another kind has no unit
+        now.own = true;
+        BotMotionRules::Order place;
+        place.owner = BotMotionRules::Owner::Action;
+        BotMotionRules::Note(now.record, place, {}, BotMotionRules::Answer::Made, BotMotionRules::Look{},
+                             BotMotionRules::Launch{8, 1, 1000, {}});
+        Check(!WR::WalksAfter(0, now), "the next order is no walk after the last one's unit");
+    }
+    {
         Walker walker(Kind::Walk);
         walker.seen.reached = true;
         Check(walker.Look(500) == Result::Arrived, "reached is arrived");
@@ -541,7 +560,8 @@ constexpr char const* MUTANTS[] = {"any gain counts",
                                    "a creature that walks is another goal",
                                    "the news of any launch blocks",
                                    "an attack on the goal creature is somebody else's",
-                                   "a trip loses its order at a waypoint"};
+                                   "a trip loses its order at a waypoint",
+                                   "a walk up a unit's trail is nobody's"};
 static_assert(std::size(MUTANTS) + 1 == static_cast<std::size_t>(WR::Mutant::Count), "a name for each wrong rule");
 }  // namespace
 
