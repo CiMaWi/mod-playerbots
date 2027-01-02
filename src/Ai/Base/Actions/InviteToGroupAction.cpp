@@ -426,7 +426,8 @@ bool LfgAction::Execute(Event event)
 
     if (bot->GetGroup())
     {
-        if (botAI->HasGameClientMaster())
+        // A mate's "lfg" is no "leave"
+        if (botAI->HasGameClientMaster() || bot->GetGroup() == group)
             return false;
 
         if (!botAI->DoSpecificAction("leave", event, true))

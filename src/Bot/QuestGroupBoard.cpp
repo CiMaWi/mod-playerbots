@@ -375,6 +375,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                 {
                     share.route = published->shares[i];
                     share.version = published->version;
+                    share.inputSeq = published->inputSeq;
                     own.shared = true;
                     own.askedStop = published->stopNumber;
                     own.askedAway = (published->away >> i) & 1;
@@ -920,6 +921,12 @@ bool QuestGroupBoard::FollowReach(uint32 group, float yards)
         ++entry.inputSeq;
     }
     return true;
+}
+
+uint64 QuestGroupBoard::NewPlan(uint32 group)
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    return ++_state->groups[group].inputSeq;
 }
 
 bool QuestGroupBoard::HasFollowReach(uint32 group) const

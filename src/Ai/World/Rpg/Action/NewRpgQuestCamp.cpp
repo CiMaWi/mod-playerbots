@@ -366,15 +366,18 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
         Planner::QuestFieldExec::SpotAnswer(candidates, spot, x, y, view.idle, help);
     using Planner::QuestFieldExec::SpotWord;
     // WS19a (WS.71): a look with nothing at all, the member at the group's idle spot: the spot moves on to the next
-    // node of the place, or the group waits (SpotAnswer over the place, on the board under its lock, so two members do
-    // not move it twice). The member reads its own place only for such a look (Planner::StopPlace)
+    // node of the place, or the group waits (EmptyLookAt over the place, on the board under its lock, so two members do
+    // not move it twice). PK1: every node of the place in this look is empty, for the group and in the member's memory
     if (moveOn && choice.word == SpotWord::Stay && candidates.empty() && view.idle &&
         std::hypot(x - view.x, y - view.y) <= help)
     {
-        std::vector<Planner::QuestFieldExec::PlaceNode> place;
-        uint32 const leftUntil = Planner::StopPlace(bot, run, view.at, place);
-        Planner::QuestFieldExec::SpotChoice const on = QuestGroupBoard::Instance().MoveSpotOn(
-            bot->GetGUID().GetRawValue(), run.order.node, view.at, place, leftUntil, x, y);
+        uint64 const guid = bot->GetGUID().GetRawValue();
+        QuestGroupBoard& board = QuestGroupBoard::Instance();
+        std::vector<Planner::QuestFieldExec::EmptyNote> const seen = Planner::EmptyInLook(
+            bot, run, board.PublishPlace(guid, run.order.node, view.at, Planner::StopPlace(bot, run)));
+        Planner::QuestFieldExec::SpotChoice const on = board.MoveSpotOn(guid, run.order.node, view.at, seen, x, y);
+        if (on.word == SpotWord::Next || on.word == SpotWord::Wait)
+            Planner::RememberEmpty(GET_PLAYERBOT_AI(bot), run.order, view.at, seen);
         if (on.word == SpotWord::Next)
         {
             Planner::QuestFieldExec::TakePlace(run, GROUP_SPOT_PLACE, on.x, on.y, on.z);

@@ -288,6 +288,22 @@ PerformanceData* StepRow(uint32 index)
     return data;
 }
 
+// A bot's whole update, every return included. Null while the monitor is off, so a toggle stops the row
+PerformanceData* UpdateRow()
+{
+    if (!PerfMonitor::IsEnabled())
+        return nullptr;
+
+    static std::atomic<PerformanceData*> row{nullptr};
+    PerformanceData* data = row.load(std::memory_order_relaxed);
+    if (!data)
+    {
+        data = sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAI");
+        row.store(data, std::memory_order_relaxed);
+    }
+    return data;
+}
+
 PerformanceData* PollRow(uint32 part)
 {
     static std::array<std::string, BotStepRows::PartCount> const names = []
@@ -582,6 +598,7 @@ struct PlayerbotAI::UpdateFrame
 
 void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 {
+    PerfMonitorScope const updateTime(UpdateRow());
     LightweightPerf::AiScope perf;
     // A stop of the bot's own cast in this update is its own (the trace's stopped row, CF11)
     CombatRecord::OwnUpdate const ownStops(bot);

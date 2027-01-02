@@ -856,7 +856,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         run.spotWord = static_cast<uint8>(1 + static_cast<uint8>(SpotWord::Walk));
         return false;
     }
-    // Wait (every node of the place noted empty) is a Stay with nothing in sight: the member's own empty report
+    // Wait (every node of the place seen empty) is a Stay with nothing in sight: the member's own empty report
     // (NoteEmptyLook, Planner::NodeSeenEmpty) and QuestAside's wait, as a lone bot's
     if (spot && (spot->word == SpotWord::Walk || spot->word == SpotWord::Stay || spot->word == SpotWord::Wait))
     {

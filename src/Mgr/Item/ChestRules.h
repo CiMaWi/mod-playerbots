@@ -8,18 +8,54 @@
 #define PLAYERBOTS_CHESTRULES_H
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
 
 // The chest rule (questing-3 QT41, QT.29): a chest a bot at work sees and can open is a loot target at once, no
-// plan names it. Each chest is judged once per stay (the status the bot works in, from its start to its end) and,
-// taken, tried once: one it could not reach or open is not walked to again in that stay. Player-free for the
-// selftest (tests/chest-rules-selftest.cpp); the scan is AddChestLootAction, the ledger lives in LootObjectStack.
+// plan names it. Each chest is judged once per stay (the status the bot works in, from its start to its end, or the
+// trip it holds) and, taken, tried once: one it could not reach or open is not walked to again in that stay.
+// Player-free for the selftest (tests/chest-rules-selftest.cpp); the scan is AddChestLootAction, the ledger lives in
+// LootObjectStack.
 namespace ChestRules
 {
 constexpr std::size_t MAX_CHESTS = 32;     // the chests one stay remembers; a full ledger forgets its oldest
 constexpr float SIGHT_CAP_YARDS = 150.0f;  // the quest executor's look: min(this, SightDistance)
+
+// A trip's stay and a status's never read the same
+constexpr std::uint32_t TRIP_STAY = 0x80000000u;
+
+// The stay the bot is in, 0: none. A trip held is a stay of its own, whatever carries the bot on it (planner PK.5b);
+// otherwise the status it works in, from its start, and not in a flight
+inline std::uint32_t StayOf(bool trip, std::uint32_t tripId, bool flying, bool atWork, std::uint32_t statusStart)
+{
+    if (trip)
+        return tripId | TRIP_STAY;
+    return flying || !atWork ? 0u : std::max(statusStart & ~TRIP_STAY, 1u);
+}
+
+// Whether the bot looks for chests in its stay: on a trip only on foot, one that rides passes them (planner PK.5b)
+inline bool Looks(std::uint32_t stay, bool trip, bool carried) { return stay && !(trip && carried); }
+
+struct Point
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+// The yards from a chest to one straight piece of the way ahead
+inline float YardsToWay(Point const& chest, Point const& from, Point const& to)
+{
+    Point const way{to.x - from.x, to.y - from.y, to.z - from.z};
+    Point const off{chest.x - from.x, chest.y - from.y, chest.z - from.z};
+    float const length2 = way.x * way.x + way.y * way.y + way.z * way.z;
+    float const along =
+        length2 > 0.0f ? std::clamp((off.x * way.x + off.y * way.y + off.z * way.z) / length2, 0.0f, 1.0f) : 0.0f;
+    return std::hypot(off.x - along * way.x, off.y - along * way.y, off.z - along * way.z);
+}
 
 // The chests of one stay: taken (a loot target), refused (no chest the rule takes, or one the bot cannot open) or
 // left (taken, then not reached or not opened)
@@ -107,6 +143,41 @@ private:
 
     std::uint32_t _stay = 0;
     std::vector<Entry> _chests;
+};
+
+// Any other loot target (planner PK.5): it pauses after a failure and, after the LOOT_TRIES-th, is left for the stay
+// it failed in; without a stay (0: no trip and no work) for LEFT_WITHOUT_STAY. A fight or a move away is no
+// failure and is not counted here.
+constexpr std::uint8_t LOOT_TRIES = 3;
+constexpr std::chrono::minutes LEFT_WITHOUT_STAY{10};
+
+class Failures
+{
+public:
+    using Time = std::chrono::steady_clock::time_point;
+
+    // One more failed try in stay `stay`: true once the target is left
+    bool Failed(Time now, std::uint32_t stay)
+    {
+        if (Over(now, stay))
+            *this = {};
+        if (Left())
+            return true;
+        if (++_count < LOOT_TRIES)
+            return false;
+        _stay = stay;
+        _until = now + LEFT_WITHOUT_STAY;
+        return true;
+    }
+
+    bool Left() const { return _count >= LOOT_TRIES; }
+    // The target was left and that ended: a new stay, or the bound without one
+    bool Over(Time now, std::uint32_t stay) const { return Left() && (_stay ? stay != _stay : now >= _until); }
+
+private:
+    Time _until{};
+    std::uint32_t _stay = 0;
+    std::uint8_t _count = 0;
 };
 }  // namespace ChestRules
 

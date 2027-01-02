@@ -564,6 +564,9 @@ MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, Playerbot
     facts.carrying = NewRpgOutdoorPvpAction::Carries(bot);
     facts.patient = PatientWaitsFor(bot, botAI);
     facts.meal = RestToFullAction::MealKeepsFeet(botAI, bot);  // AX3, the heal first of CN24h with it
+    // PK8: the mounts' cooldown category is travel form's, as at a failed try
+    SpellInfo const* const form = sSpellMgr->GetSpellInfo(SPELL_TRAVEL_FORM);
+    facts.cooling = form && bot->GetSpellHistory()->HasGlobalCooldown(form);
     // A transport leg (waiting at the dock, boarding, aboard), a tame, a craft visit (a recipe is not cast mounted;
     // professions WR8), a fishing trip near its stand (WR16b), an objective's radius (WOP13b) or the recovery (AW9,
     // AS15: after a rise or a flight's end; a mounted bot can neither eat nor drink) keeps the bot on foot, as does a

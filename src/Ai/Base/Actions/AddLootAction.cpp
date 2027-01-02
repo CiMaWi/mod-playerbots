@@ -6,6 +6,7 @@
 
 #include "AddLootAction.h"
 
+#include "BotTravel.h"
 #include "CellImpl.h"
 #include "DBCStores.h"
 #include "Event.h"
@@ -14,6 +15,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "LootObjectStack.h"
+#include "MoveSpline.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "PlayerbotAIConfig.h"
@@ -56,6 +58,29 @@ bool AddPassed(PlayerbotAI* botAI, ObjectGuid guid, LootObject const* known)
     // A gather node or a skinnable corpse passes the gather rules first (professions WR13c); refused, it leaves the
     // stack (planner-4 PW17)
     return GatherPassBy::Settle(botAI, guid, known);
+}
+
+// Within the loot distance of the bot or of the walk that runs, from the bot to the walk's end (planner PK.5b)
+bool BesideTheWay(Player* bot, GameObject const* go)
+{
+    float const lootYards = sPlayerbotAIConfig.LootDistance;
+    if (bot->GetExactDist(go) <= lootYards)
+        return true;
+    Movement::MoveSpline const* const spline = bot->movespline;
+    if (spline->Finalized() || spline->onTransport)
+        return false;
+
+    ChestRules::Point const chest{go->GetPositionX(), go->GetPositionY(), go->GetPositionZ()};
+    ChestRules::Point from{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    for (int32 i = spline->_currentSplineIdx() + 1; i <= spline->_Spline().last(); ++i)
+    {
+        G3D::Vector3 const& point = spline->_Spline().getPoint(i);
+        ChestRules::Point const to{point.x, point.y, point.z};
+        if (ChestRules::YardsToWay(chest, from, to) <= lootYards)
+            return true;
+        from = to;
+    }
+    return false;
 }
 }  // namespace
 
@@ -112,12 +137,16 @@ bool AddAllLootAction::AddLoot(ObjectGuid guid) { return AddPassed(botAI, guid, 
 // rule takes (gather nodes keep the gather rules, quest objects their quest), or one the bot cannot open: refused for
 // the stay. One not ready, out of sight or out of line of sight: judged again at a later scan. One it can open: a loot
 // target fetched from the sight distance, the loot path's from there (walk, open, loot), kept in the stack while it
-// stands ready in sight (the stack forgets a target 30 s after its last add). Off during a trip. Its cost
-// is the engine's PerfMonitor action row "add chest loot" (QT.37: the nights read it).
+// stands ready in sight (the stack forgets a target 30 s after its last add). On a trip the bot looks on foot only and
+// takes what stands beside its way (planner PK.5b), from the sight distance too: a walking bot checks 5 s and more
+// apart, 35 yd and farther, and its walk keeps the order to the chest waiting for up to 5 s. Its cost is the engine's
+// PerfMonitor action row "add chest loot" (QT.37: the nights read it).
 bool AddChestLootAction::Execute(Event /*event*/)
 {
     LootObjectStack* const stack = AI_VALUE(LootObjectStack*, "available loot");
-    if (!stack->ChestStay())
+    bool const trip = botAI->GetTravel().Trip();
+    bool const carried = bot->IsMounted() || bot->IsInFlight() || bot->IsFlying() || bot->GetTransport();
+    if (!ChestRules::Looks(stack->ChestStay(), trip, carried))
         return false;
 
     float const sight = std::min(ChestRules::SIGHT_CAP_YARDS, sPlayerbotAIConfig.SightDistance);
@@ -151,6 +180,8 @@ bool AddChestLootAction::Execute(Event /*event*/)
             stack->Add(guid, sight);
             continue;
         }
+        if (trip && !BesideTheWay(bot, go))
+            continue;
         // the static world only: the object's own model would hide its centre
         if (!bot->IsWithinLOSInMap(go, VMAP::ModelIgnoreFlags::M2, LINEOFSIGHT_CHECK_VMAP))
             continue;
@@ -167,7 +198,7 @@ bool AddChestLootAction::Execute(Event /*event*/)
 
         stack->TakeChest(guid, sight);
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "chest", "seen", yards,
-                           {{"entry", static_cast<float>(go->GetEntry())}});
+                           {{"entry", static_cast<float>(go->GetEntry())}, {"trip", trip ? 1.0f : 0.0f}});
         taken = true;
     }
     return taken;

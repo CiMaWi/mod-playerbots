@@ -10,7 +10,6 @@
 
 #include "BotEvents.h"
 #include "NaturalReaction.h"
-#include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "Timer.h"
 
@@ -18,11 +17,6 @@ PlayerbotAIBase::PlayerbotAIBase(bool isBotAI) : nextAICheckDelay(0), _isBotAI(i
 
 void PlayerbotAIBase::UpdateAI(uint32 elapsed, bool minimal)
 {
-    if (totalPmo)
-        totalPmo->finish();
-
-    totalPmo = sPerfMonitor.start(PERF_MON_TOTAL, "PlayerbotAIBase::FullTick");
-
     TickDelay(elapsed);
 
     if (!CanUpdateAI())

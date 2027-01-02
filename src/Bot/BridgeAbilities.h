@@ -214,7 +214,11 @@ Result PersonLead(Player* bot, bool person, Refusal& why);
 Result PersonFollow(PlayerbotAI* ai, Player* person, Refusal& why);
 // Groups-4 GD.1: a call ("follow", "come to me") to a waiting bot ends the wait
 // (GoalApply::CallEndsStay); false: nothing changed, the call has its own rules. World thread or the bot's map thread
+// Planner-10 PK2: in a company the freed bot waits for its share of a new group plan before it starts anything
 bool CallWaiting(PlayerbotAI* ai, Player* person);
+// Planner-10 PK2 (PK.3): whether a bot without a master takes "leave" from `person`: one in its own group, outside a
+// battleground. World thread or the bot's map thread
+bool TakesLeave(PlayerbotAI* ai, Player* person);
 // Groups-3 GC25: for a bot holding a "wait here", ends it when the strategy is gone or GC.24's end has come
 // (GoalApply::StayOver). One a chat command gave ends here only with the party's way out. The bot's own AI check
 void EndStayIfOver(PlayerbotAI* ai);

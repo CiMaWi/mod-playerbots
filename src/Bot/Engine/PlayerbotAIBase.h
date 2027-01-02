@@ -63,7 +63,6 @@ protected:
     bool thinkDelay = false;
     bool chainOn = false;
     uint32 lastCheckDelay = 0;
-    class PerfMonitorOperation* totalPmo = nullptr;
 
 private:
     bool _isBotAI;
