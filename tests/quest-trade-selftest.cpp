@@ -219,7 +219,8 @@ void HandedOut()
 
 void Prices()
 {
-    Check(Budget(100.0f, 500) == 2000 && Budget(100.0f, -2000) == 0, "the quest's worth: its time and its reward");
+    Check(Budget(100.0f, 500) == 2000, "the quest's worth: its time and its reward");
+    Check(Budget(100.0f, -2000) == 1500, "a fee takes nothing from what the goods may cost");
     std::vector<Lack> const lacks{{1, 10, 50, 5}, {2, 1, 500, 5}};
     std::vector<Want> const wants = WantsOf(lacks, 2000);
     Check(wants.size() == 2 && wants[0].worthEach == 100 && wants[1].worthEach == 1000,
@@ -248,10 +249,14 @@ void Lacking()
 void Taking()
 {
     std::vector<Lack> const lacks{{1, 10, 50, 5}};
-    Check(Takes({}, 0, 0, 9), "a quest whose items the bot holds is taken");
-    Check(Takes(lacks, 500, 500, 0), "one that it can pay too");
-    Check(!Takes(lacks, 499, 500, 0) && !Takes(lacks, 500, 499, 0), "not one above its worth or the purse");
-    Check(Takes(lacks, 500, 500, WAITING_MAX - 1) && !Takes(lacks, 500, 500, WAITING_MAX), "only a few wait at once");
+    Check(Takes({}, 0, 0, 0, 9), "a quest whose items the bot holds is taken");
+    Check(Takes(lacks, 500, 500, 0, 0), "one that it can pay too");
+    Check(!Takes(lacks, 499, 500, 0, 0) && !Takes(lacks, 500, 499, 0, 0), "not one above its worth or the purse");
+    Check(Takes(lacks, 500, 500, 0, WAITING_MAX - 1) && !Takes(lacks, 500, 500, 0, WAITING_MAX),
+          "only a few wait at once");
+    Check(Takes(lacks, 500, 2500, 2000, 0), "the fee does not lower what the goods may cost");
+    Check(!Takes(lacks, 500, 2499, 2000, 0), "but the purse holds the goods beside the fee");
+    Check(Takes({}, 0, 2000, 2000, 0) && !Takes({}, 0, 1999, 2000, 0), "a fee the bot cannot pay, goods held or not");
     Check(PaysVendors(0, 0) && PaysVendors(50, 100) && !PaysVendors(51, 100),
           "a vendor's items cost half the purse at most");
     Check(Spares(0, 0, 4) && Spares(14, 10, 4), "a quest takes what the skill path does not use");

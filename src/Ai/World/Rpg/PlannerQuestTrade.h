@@ -21,9 +21,10 @@ namespace Planner
 // still lack, each with what a unit is worth to it (BuyListOf's quest lines)
 std::vector<QuestTrade::Want> QuestTradeWants(PlayerbotAI* botAI);
 // The same threads: whether the bot takes the quest as far as its bought items go, a vendor's
-// (QuestTrade::PaysVendors) and other players' (QuestTrade::Takes), and those a partner quest pays (the bot can do that
-// one); a partner quest itself only while its item is lacking, a quest whose reward starts a class quest only while
-// that one is wanted (Take::StarterWanted). True for a quest without any of these
+// (QuestTrade::PaysVendors) and other players' (QuestTrade::Takes, which also asks whether the purse holds the fee of a
+// quest that takes gold), and those a partner quest pays (the bot can do that one); a partner quest itself only while
+// its item is lacking, a quest whose reward starts a class quest only while that one is wanted (Take::StarterWanted).
+// True for a quest without any of these
 bool ItemsInReach(Player* bot, QuestRecord const& record, Quest const& quest);
 }  // namespace Planner
 

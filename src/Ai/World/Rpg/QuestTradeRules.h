@@ -60,12 +60,13 @@ inline bool HasTrade(QuestRecord const& quest)
                        [](QuestObjective const& objective) { return objective.trade; });
 }
 
-// The gold the quest's items may cost: the reward's (negative: the quest asks for gold) and the time's
+// The gold the quest's items may cost: the reward's and the time's. A quest that asks for gold (a negative reward)
+// takes nothing from it: that fee is a question of the purse alone (Takes)
 inline std::uint64_t Budget(float earnCopperPerMinute, std::int64_t rewardCopper)
 {
-    double const copper =
-        static_cast<double>(std::max(earnCopperPerMinute, 0.0f)) * QUEST_MINUTES + static_cast<double>(rewardCopper);
-    return copper > 0.0 ? static_cast<std::uint64_t>(copper) : 0;
+    double const copper = static_cast<double>(std::max(earnCopperPerMinute, 0.0f)) * QUEST_MINUTES +
+                          static_cast<double>(std::max<std::int64_t>(rewardCopper, 0));
+    return static_cast<std::uint64_t>(copper);
 }
 
 inline double WeightOf(Lack const& lack)
@@ -101,12 +102,15 @@ inline std::vector<Want> WantsOf(std::vector<Lack> const& lacks, std::uint64_t b
     return wants;
 }
 
-// Whether the bot takes a quest with these items lacking, beside the `waiting` ones of its log: it holds them all, or
-// they cost no more than the quest is worth and than its purse
-inline bool Takes(std::vector<Lack> const& lacks, std::uint64_t budget, std::uint64_t purse, std::size_t waiting)
+// Whether the bot takes a quest with these items lacking, beside the `waiting` ones of its log: it can pay the quest's
+// `fee`, and it holds the items all, or they cost no more than the quest is worth and than what the fee leaves of its
+// purse
+inline bool Takes(std::vector<Lack> const& lacks, std::uint64_t budget, std::uint64_t purse, std::uint64_t fee,
+                  std::size_t waiting)
 {
-    return lacks.empty() ||
-           (waiting < WAITING_MAX && CostOf(lacks) <= static_cast<double>(std::min<std::uint64_t>(budget, purse)));
+    return purse >= fee &&
+           (lacks.empty() || (waiting < WAITING_MAX &&
+                              CostOf(lacks) <= static_cast<double>(std::min<std::uint64_t>(budget, purse - fee))));
 }
 
 // Whether a quest of traded items leaves its skill path the units it uses for something else (`used`): what the bot

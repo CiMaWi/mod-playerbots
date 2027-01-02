@@ -197,16 +197,15 @@ bool ItemsInReach(Player* bot, QuestRecord const& record, Quest const& quest)
     if (!botAI || !index || !SparesPath(bot, botAI, record))
         return false;
     std::vector<QuestTrade::Lack> const lacks = LacksOf(bot, botAI, record);
-    if (lacks.empty())
-        return true;
     // A bot whose possessions are not its own buys nothing at the auction house
-    if (!botAI->KeepsPossessions())
+    if (!lacks.empty() && !botAI->KeepsPossessions())
         return false;
     std::size_t waiting = 0;
     for (auto const& [id, progress] : bot->getQuestStatusMap())
         if (progress.Status == QUEST_STATUS_INCOMPLETE)
             if (QuestRecord const* const held = index->Find(id); held && QuestTrade::HasTrade(*held))
                 ++waiting;
-    return QuestTrade::Takes(lacks, BudgetOf(bot, botAI, quest), bot->GetMoney(), waiting);
+    uint64 const fee = std::max(-quest.GetRewOrReqMoney(bot->GetLevel()), 0);
+    return QuestTrade::Takes(lacks, BudgetOf(bot, botAI, quest), bot->GetMoney(), fee, waiting);
 }
 }  // namespace Planner
