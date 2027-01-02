@@ -139,7 +139,8 @@ struct AreaPoint
     std::uint32_t points{0};  // spawns or POI points behind it
     // WT32b: what a bot needs to use the area, set on areas built from item sources only (the index is shared by
     // every bot, so the reader filters, AreaUsable)
-    std::uint16_t need{0};     // a skill id the bot must have (skinning, herbalism, mining, engineering); 0 = none
+    std::uint16_t need{
+        0};  // a skill id the bot must have (skinning, herbalism, mining, engineering, lockpicking); 0 = none
     std::uint8_t notTeams{0};  // a bit per team (1 << Snapshot::team) the area is none for: its creatures are friendly
     // WT35h: a turn-in area's ender (its template and whether it is an object); 0 on every other area. Its notTeams
     // are the sides the ender is hostile to
@@ -187,6 +188,39 @@ bool AreaUsable(AreaPoint const& area, std::uint8_t team, HasSkill hasSkill)
 {
     return (!area.need || hasSkill(area.need, std::max<std::uint16_t>(area.rank, 1))) &&
            !(area.notTeams & (1u << (team & 1u)));
+}
+
+// The skills that a chest's lock is read for, the core's SkillType ids (PlannerQuests.cpp asserts them)
+constexpr std::uint16_t LOCK_HERBALISM = 182;
+constexpr std::uint16_t LOCK_MINING = 186;
+constexpr std::uint16_t LOCK_LOCKPICKING = 633;
+
+// A case of a chest's lock that is not LOCK_KEY_NONE
+struct ChestLockCase
+{
+    bool skillCase{false};   // LOCK_KEY_SKILL; otherwise a key item or a spell
+    std::uint16_t skill{0};  // the lock type's skill, 0: none (open, treasure)
+    std::uint16_t rank{0};   // the value the case asks
+};
+
+// The skill that alone opens a chest (a herb, a vein, a locked box) and the value its lock asks; {0, 0} where the chest
+// has another way in. A chest flagged locked (GO_FLAG_LOCKED) does not open by a case without a skill (as
+// LootObject::IsLootPossible reads it), so only then does lockpicking keep a bot out
+template <typename Cases>
+std::pair<std::uint16_t, std::uint16_t> ChestSkill(Cases const& cases, bool flaggedLocked)
+{
+    std::pair<std::uint16_t, std::uint16_t> asked{0, 0};
+    for (ChestLockCase const& way : cases)
+    {
+        if (flaggedLocked && way.skillCase && !way.skill)
+            continue;
+        bool const counts =
+            way.skill == LOCK_HERBALISM || way.skill == LOCK_MINING || (flaggedLocked && way.skill == LOCK_LOCKPICKING);
+        if (!way.skillCase || !counts)
+            return {0, 0};
+        asked = {way.skill, way.rank};
+    }
+    return asked;
 }
 
 // Whether the giver's scene gives a quest its event. An area trigger completes a trigger quest: the scene is then only

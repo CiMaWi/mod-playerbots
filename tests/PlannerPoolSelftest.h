@@ -411,7 +411,7 @@ inline std::uint32_t PoolSelftest(std::vector<std::string>& failures, std::vecto
         constexpr std::size_t WORST_REWARDED = 2000;
         constexpr std::size_t TYPICAL_QUESTS = 15;
         constexpr std::size_t TYPICAL_REWARDED = 300;
-        constexpr std::size_t ALL_SKILLS = 15;
+        constexpr std::size_t ALL_SKILLS = SNAPSHOT_SKILLS.size();
         constexpr std::size_t TYPICAL_SKILLS = 4;
         // Two crafts, cooking and first aid at their caps, and a typical bot's few; the tools of all of them
         constexpr std::size_t WORST_RECIPES = 900;

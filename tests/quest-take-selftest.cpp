@@ -26,6 +26,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1096,6 +1097,44 @@ void Standings()
           "standing: an item that comes with the quest and an object need no kill");
 }
 
+// A chest's lock keeps a quest from a bot: the item lies in a locked box, which picklock alone opens
+void LockedChests()
+{
+    constexpr std::uint16_t LOCKPICKING = 633;
+    constexpr std::uint16_t MINING = 186;
+    constexpr std::uint8_t ALLIANCE_TEAM = 0;
+    // Lock 24: picklock 70, open, treasure
+    std::vector<ChestLockCase> const lock{{true, LOCKPICKING, 70}, {true, 0, 0}, {true, 0, 0}};
+    Check(ChestSkill(lock, true) == std::pair<std::uint16_t, std::uint16_t>{LOCKPICKING, 70},
+          "chest: a locked box asks its lockpicking");
+    Check(ChestSkill(lock, false).first == 0, "chest: a box with no locked flag opens to everybody");
+    std::vector<ChestLockCase> const keyed{{false, 0, 0}, {true, LOCKPICKING, 70}};
+    Check(ChestSkill(keyed, true).first == 0, "chest: a key is another way in");
+    std::vector<ChestLockCase> const vein{{true, MINING, 65}};
+    Check(ChestSkill(vein, false) == std::pair<std::uint16_t, std::uint16_t>{MINING, 65} &&
+              ChestSkill(vein, true).first == MINING,
+          "chest: a vein asks its mining");
+
+    QuestRecord record;
+    QuestObjective objective;
+    objective.kind = ObjectiveKind::Item;
+    objective.target = 7908;
+    objective.count = 1;
+    AreaPoint area;
+    std::tie(area.need, area.rank) = ChestSkill(lock, true);
+    objective.areas.push_back(area);
+    record.objectives.push_back(objective);
+    auto const barred = [&record](std::uint16_t value)
+    {
+        return SkillBars(
+            record, ALLIANCE_TEAM, [value](std::uint16_t id, std::uint16_t rank)
+            { return id == LOCKPICKING && value >= rank; }, [](std::uint32_t, std::uint32_t) { return false; });
+    };
+    Check(barred(1) && barred(69) && !barred(70), "take: a rogue is offered the locked box with the skill alone");
+    Check(std::find(SNAPSHOT_SKILLS.begin(), SNAPSHOT_SKILLS.end(), LOCKPICKING) != SNAPSHOT_SKILLS.end(),
+          "take: a snapshot carries lockpicking");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -1113,6 +1152,7 @@ int main(int argc, char** argv)
     UpgradeSizes();
     ChainRewards();
     QuestCounts();
+    LockedChests();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

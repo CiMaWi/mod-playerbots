@@ -144,25 +144,27 @@ bool StartItemCovers(Quest const& quest, uint32 item, uint32 count)
     return item == quest.GetSrcItemId() && std::max<uint32>(quest.GetSrcItemCount(), 1) >= count;
 }
 
-// The gathering skill that alone opens a chest (a herb, a vein) and the value the lock asks; {0, 0} where the chest has
-// another way in
-std::pair<uint16, uint16> GatherSkillOf(uint32 entry)
+// The skill that alone opens a chest and the value its lock asks (ChestSkill)
+std::pair<uint16, uint16> ChestSkillOf(uint32 entry)
 {
+    static_assert(LOCK_HERBALISM == SKILL_HERBALISM && LOCK_MINING == SKILL_MINING &&
+                  LOCK_LOCKPICKING == SKILL_LOCKPICKING);
     GameObjectTemplate const* const info = sObjectMgr->GetGameObjectTemplate(entry);
     LockEntry const* const lock =
         info && info->type == GAMEOBJECT_TYPE_CHEST ? sLockStore.LookupEntry(info->GetLockId()) : nullptr;
-    std::pair<uint16, uint16> asked{0, 0};
-    for (uint32 i = 0; lock && i < MAX_LOCK_CASE; ++i)
+    if (!lock)
+        return {0, 0};
+    std::vector<ChestLockCase> cases;
+    for (uint32 i = 0; i < MAX_LOCK_CASE; ++i)
     {
         if (lock->Type[i] == LOCK_KEY_NONE)
             continue;
-        uint32 const skill =
-            lock->Type[i] == LOCK_KEY_SKILL ? SkillByLockType(static_cast<LockType>(lock->Index[i])) : SKILL_NONE;
-        if (skill != SKILL_HERBALISM && skill != SKILL_MINING)
-            return {0, 0};
-        asked = {static_cast<uint16>(skill), static_cast<uint16>(lock->Skill[i])};
+        bool const skillCase = lock->Type[i] == LOCK_KEY_SKILL;
+        uint32 const skill = skillCase ? SkillByLockType(static_cast<LockType>(lock->Index[i])) : SKILL_NONE;
+        cases.push_back({skillCase, static_cast<uint16>(skill), static_cast<uint16>(lock->Skill[i])});
     }
-    return asked;
+    GameObjectTemplateAddon const* const addon = sObjectMgr->GetGameObjectTemplateAddon(entry);
+    return ChestSkill(cases, addon && (addon->flags & GO_FLAG_LOCKED));
 }
 
 QuestRecord RecordOf(Quest const* quest)
@@ -619,7 +621,7 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
         {
             SourceSpawn source{entry, isObject, mapId, x, y, z};
             if (isObject)
-                std::tie(source.skill, source.rank) = GatherSkillOf(entry);
+                std::tie(source.skill, source.rank) = ChestSkillOf(entry);
             else
                 std::tie(source.skill, source.friendlyTo) = factsOf(entry);
             input.sources.spawns.push_back(source);

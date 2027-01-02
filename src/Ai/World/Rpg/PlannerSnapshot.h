@@ -59,10 +59,10 @@ struct Skill
     std::uint16_t max{0};
 };
 
-// The skills a snapshot carries (FillSnapshot reads exactly these, the core's SkillType ids): riding, then the
-// professions. One the snapshot lacks is at 0
-constexpr std::array<std::uint16_t, 15> SNAPSHOT_SKILLS = {762, 129, 185, 356, 171, 164, 333, 202,
-                                                           182, 773, 755, 165, 186, 393, 197};
+// The skills a snapshot carries (FillSnapshot reads exactly these, the core's SkillType ids): riding, the
+// professions, then lockpicking (a locked quest chest asks it). One the snapshot lacks is at 0
+constexpr std::array<std::uint16_t, 16> SNAPSHOT_SKILLS = {762, 129, 185, 356, 171, 164, 333, 202,
+                                                           182, 773, 755, 165, 186, 393, 197, 633};
 
 // One rung of a profession's rank ladder as the needs read it (RecipeIndex::Rung, the ones a trainer teaches)
 struct ProfessionRung

@@ -352,7 +352,7 @@ inline std::uint32_t SkillValue(Snapshot const& snapshot, std::uint32_t skill)
     return 0;
 }
 
-// Riding and the professions: every snapshot carries them, so one it lacks is at 0
+// Riding, the professions and lockpicking: every snapshot carries them, so one it lacks is at 0
 inline bool SnapshotCarries(std::uint32_t skill)
 {
     return std::find(Planner::SNAPSHOT_SKILLS.begin(), Planner::SNAPSHOT_SKILLS.end(), skill) !=

@@ -111,10 +111,10 @@ constexpr uint32 STATE_PURPOSE_STATE_MASK = 3;
 constexpr uint32 STATE_PURPOSE_ASKED_BIT = 1u << 29;  // the bot asked for it
 
 static_assert(SNAPSHOT_SKILLS ==
-                  std::array<std::uint16_t, 15>{SKILL_RIDING, SKILL_FIRST_AID, SKILL_COOKING, SKILL_FISHING,
-                                                SKILL_ALCHEMY, SKILL_BLACKSMITHING, SKILL_ENCHANTING, SKILL_ENGINEERING,
-                                                SKILL_HERBALISM, SKILL_INSCRIPTION, SKILL_JEWELCRAFTING,
-                                                SKILL_LEATHERWORKING, SKILL_MINING, SKILL_SKINNING, SKILL_TAILORING},
+                  std::array<std::uint16_t, 16>{
+                      SKILL_RIDING, SKILL_FIRST_AID, SKILL_COOKING, SKILL_FISHING, SKILL_ALCHEMY, SKILL_BLACKSMITHING,
+                      SKILL_ENCHANTING, SKILL_ENGINEERING, SKILL_HERBALISM, SKILL_INSCRIPTION, SKILL_JEWELCRAFTING,
+                      SKILL_LEATHERWORKING, SKILL_MINING, SKILL_SKINNING, SKILL_TAILORING, SKILL_LOCKPICKING},
               "PlannerPool.h's snapshot skills are the core's SkillType ids");
 }  // namespace
 
