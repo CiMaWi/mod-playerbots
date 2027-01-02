@@ -55,8 +55,9 @@ bool IsWayOut(uint32 spellId)
                                [spellId](TravelRoute::ClassTeleportSpell const& t) { return t.spell == spellId; });
 }
 
-// A bot this hurt heals before it walks up to a shooter (EngineRules::AnswersShooter). Not MediumHealth: a healer
-// without the mana to get above it would stand under the shots for good
+// A bot this hurt heals before it walks up to a shooter (EngineRules::AnswersShooter): from here on the tables' own
+// heals are due. Not MediumHealth: a healer whose instant heals only make up for the shots would stand under them for
+// good. Above it the walk, a few seconds, delays only a healer's heals with a cast time
 bool HealsFirst(Player const* bot) { return bot->GetHealthPct() < sPlayerbotAIConfig.LowHealth; }
 
 // A hold's channel (step 3, channel): the tests of NewRpgErrandsAction::HoldTameChannel and
