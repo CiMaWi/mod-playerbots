@@ -601,7 +601,8 @@ public:
     bool IsActive() override;
 };
 
-// AX.4: the current target's fight did not begin (PlayerbotAI::ChosenNotBegun): the bot walks up and strikes
+// AX.4, awareness-9 BE4b: the current target's fight did not begin, or it shoots the bot, which does it no harm
+// (PlayerbotAI::ChosenNotBegun): the bot walks up and strikes
 class ChosenNotBegunTrigger : public Trigger
 {
 public:

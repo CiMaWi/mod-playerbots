@@ -144,11 +144,12 @@ void PlayerbotAI::DueEngineAsk(uint32 inMs)
     engineAskDue = true;
 }
 
-// Until combat begins, or while the bot walks up to one that shoots it (awareness-9 BE4b)
+// Until combat begins, or while the bot walks up to one that shoots it (awareness-9 BE4b). Its health is read here too:
+// the rule asks once in ASK_MS, and a bot hurt since then stops for its heals
 bool PlayerbotAI::ChosenNotBegun() const
 {
     return !chosenNotBegun.IsEmpty() && currentState == BOT_STATE_COMBAT &&
-           (engineMemory.answers || !bot->IsInCombat());
+           (!bot->IsInCombat() || (engineMemory.answers && bot->GetHealthPct() >= sPlayerbotAIConfig.MediumHealth));
 }
 
 void PlayerbotAI::NoteWay(ObjectGuid creature, bool noWay)

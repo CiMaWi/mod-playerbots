@@ -828,8 +828,9 @@ public:
     void HoldAfterKill(ObjectGuid killed);
     // The units the engine rule dropped while their marks last (EngineRules::DropMarks, CF9d): CombatTarget's refusal
     EngineRules::DropMarks const& EngineDropMarks() const { return engineDropMarks; }
-    // The bot chose a creature and its fight did not begin (EngineRules::ChosenNotBegun, AX.4), until combat begins; of
-    // this unit
+    // The bot walks up to a creature and strikes it: one it chose whose fight did not begin
+    // (EngineRules::ChosenNotBegun, AX.4), until combat begins, or one that shoots it and that it does no harm
+    // (EngineRules::AnswersShooter, awareness-9 BE4b), not while the bot is hurt; of this unit
     bool ChosenNotBegun() const;
     bool ChosenNotBegun(ObjectGuid unit) const { return chosenNotBegun == unit && ChosenNotBegun(); }
     // The approach's answer for a creature: a way, or none (EngineRules::NoteWay, awareness-8 BA.10)
