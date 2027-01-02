@@ -33,6 +33,7 @@
 #include "PathGenerator.h"
 #include "StraightStep.h"
 #include "World.h"
+#include "WorldConfig.h"
 
 namespace
 {

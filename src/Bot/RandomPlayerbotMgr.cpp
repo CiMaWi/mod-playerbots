@@ -34,6 +34,7 @@
 #include "CellImpl.h"
 #include "ChannelMgr.h"
 #include "Chat.h"
+#include "CharacterCache.h"
 #include "Common.h"
 #include "DBCStores.h"
 #include "DBCStructure.h"

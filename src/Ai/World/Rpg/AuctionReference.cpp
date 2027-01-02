@@ -29,8 +29,10 @@
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
 #include "PlayerbotAIConfig.h"
+#include "SpawnChances.h"
 #include "ThreadCheck.h"
 #include "World.h"
+#include "WorldConfig.h"
 #include "WorldTravelConfig.h"
 
 namespace AuctionReference
@@ -137,9 +139,8 @@ void Gather()
     // The items a spawned vendor sells for gold without a stock limit (the recipe index's rule for materials)
     std::unordered_set<uint32> spawned;
     for (auto const& [spawnId, creature] : sObjectMgr->GetAllCreatureData())
-        for (uint32 const id : {creature.id, creature.id2, creature.id3})
-            if (id)
-                spawned.insert(id);
+        for (SpawnEntry const& one : EntriesOfSpawn(creature))
+            spawned.insert(one.entry);
     std::unordered_set<uint32> stocked;
     for (auto const& [entry, creature] : *sObjectMgr->GetCreatureTemplates())
     {

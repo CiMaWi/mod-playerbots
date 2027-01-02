@@ -9,6 +9,7 @@
 #include "AttackersValue.h"
 #include "Awareness.h"
 #include "AwarenessRules.h"
+#include "Battleground.h"
 #include "CellImpl.h"
 #include "CombatManager.h"
 #include "GridNotifiers.h"

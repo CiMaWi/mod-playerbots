@@ -15,42 +15,43 @@
 
 namespace
 {
-    static Player* FindOnlineAltbotByGuid(ObjectGuid guid)
+    static Player* FindOnlineBotByGuid(ObjectGuid guid)
     {
-        if (!guid)
-            return nullptr;
-
-        Player* p = ObjectAccessor::FindPlayer(guid);
-        if (!p)
-            return nullptr;
-
-        PlayerbotAI* botAI = GET_PLAYERBOT_AI(p);
-        if (!botAI || IsSelfBot(p))
-            return nullptr;
-
-        return p;
+        Player* player = ObjectAccessor::FindConnectedPlayer(guid);
+        return player && player->GetSession()->IsHeadless() ? player : nullptr;
     }
 
-    static void ForceLogoutViaPlayerbotHolder(Player* target)
+    // a bot's master is not always the player whose manager holds it
+    static PlayerbotHolder* FindHolder(ObjectGuid botGuid)
     {
-        if (!target)
-            return;
+        if (sRandomPlayerbotMgr.GetPlayerBot(botGuid))
+            return &sRandomPlayerbotMgr;
 
-        PlayerbotAI* botAI = GET_PLAYERBOT_AI(target);
-
-        if (!botAI)
-            return;
-
-        if (Player* master = botAI->GetMaster())
+        std::shared_lock<std::shared_mutex> lock(*HashMapHolder<Player>::GetLock());
+        for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
         {
-            if (PlayerbotMgr* mgr = GET_PLAYERBOT_MGR(master))
-            {
-                mgr->LogoutPlayerBot(target->GetGUID());
-                return;
-            }
+            PlayerbotMgr* mgr = GET_PLAYERBOT_MGR(player);
+            if (mgr && mgr->GetPlayerBot(botGuid))
+                return mgr;
         }
 
-        sRandomPlayerbotMgr.LogoutPlayerBot(target->GetGUID());
+        return nullptr;
+    }
+
+    static void ForceLogoutBot(Player* bot)
+    {
+        ObjectGuid const guid = bot->GetGUID();
+        if (PlayerbotHolder* holder = FindHolder(guid))
+        {
+            holder->LogoutPlayerBot(guid);
+            return;
+        }
+
+        // no manager holds the bot until its OnBotLogin has run; the entry names the session deleted here
+        PlayerbotHolder::FinishPendingLogin(guid);
+        WorldSession* botSession = bot->GetSession();
+        botSession->LogoutPlayer(true);
+        delete botSession;
     }
 }
 
@@ -69,16 +70,14 @@ public:
         ObjectGuid loginGuid;
         pkt >> loginGuid;
 
-        if (!loginGuid)
+        if (!sPlayerbotAIConfig.Enabled || !loginGuid ||
+            sCharacterCache->GetCharacterAccountIdByGuid(loginGuid) != session->GetAccountId())
             return true;
 
-        // The core checks the owner only after this hook
-        if (sCharacterCache->GetCharacterAccountIdByGuid(loginGuid) != session->GetAccountId())
-            return true;
+        PlayerbotHolder::AbandonPendingLogin(loginGuid);
 
-        Player* existingAltbot = FindOnlineAltbotByGuid(loginGuid);
-        if (existingAltbot)
-            ForceLogoutViaPlayerbotHolder(existingAltbot);
+        if (Player* bot = FindOnlineBotByGuid(loginGuid))
+            ForceLogoutBot(bot);
 
         return true;
     }

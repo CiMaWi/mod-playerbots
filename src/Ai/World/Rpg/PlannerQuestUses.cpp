@@ -191,10 +191,11 @@ void GatherUseCredits(QuestUseGather& uses, std::unordered_set<uint32> const& ki
         if (info.AIName == "SmartGameObjectAI")
             read(sSmartScriptMgr->GetScript(static_cast<int32>(entry), SMART_SCRIPT_TYPE_GAMEOBJECT), entry, true);
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
-        for (SpawnEntry const& one : EntriesOfSpawn(data.id, data.id2, data.id3))
+        for (SpawnEntry const& one : EntriesOfSpawn(data))
             read(sSmartScriptMgr->GetScript(-static_cast<int32>(guid), SMART_SCRIPT_TYPE_CREATURE), one.entry, false);
     for (auto const& [guid, data] : sObjectMgr->GetAllGOData())
-        read(sSmartScriptMgr->GetScript(-static_cast<int32>(guid), SMART_SCRIPT_TYPE_GAMEOBJECT), data.id, true);
+        for (SpawnEntry const& one : EntriesOfSpawn(data))
+            read(sSmartScriptMgr->GetScript(-static_cast<int32>(guid), SMART_SCRIPT_TYPE_GAMEOBJECT), one.entry, true);
     auto const key = [](HitCredit const& hit) { return std::tie(hit.credited, hit.spellId, hit.isObject, hit.entry); };
     std::sort(uses.hitCredits.begin(), uses.hitCredits.end(),
               [&key](HitCredit const& a, HitCredit const& b) { return key(a) < key(b); });

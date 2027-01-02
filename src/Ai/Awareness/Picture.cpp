@@ -54,6 +54,7 @@
 #include "UpkeepRules.h"
 #include "WaypointMgr.h"
 #include "WaypointMovementGenerator.h"
+#include "WorldConfig.h"
 
 namespace Awareness
 {

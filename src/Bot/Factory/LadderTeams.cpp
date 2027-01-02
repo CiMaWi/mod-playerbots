@@ -34,6 +34,7 @@
 #include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "World.h"
+#include "WorldConfig.h"
 #include "WorldSession.h"
 
 namespace

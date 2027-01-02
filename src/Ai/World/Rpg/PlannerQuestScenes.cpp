@@ -239,7 +239,7 @@ TalkCredits GatherTalkCredits()
     std::sort(entries.begin(), entries.end());
     std::unordered_map<uint32, std::vector<uint32>>& spawned = found.spawned;
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
-        for (SpawnEntry const& one : EntriesOfSpawn(data.id, data.id2, data.id3))
+        for (SpawnEntry const& one : EntriesOfSpawn(data))
             spawned[one.entry].push_back(guid);
     // A creature with a spawn before one a scene brings, then a hello before a select a page leads to
     auto const better = [&spawned](TalkCredit const& talk, TalkCredit const& held)

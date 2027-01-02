@@ -102,19 +102,19 @@ std::optional<FieldSpawn> FieldCreature(ObjectGuid::LowType guid, CreatureData c
 }
 
 // WQ13: a continent's object spawn for the node targets; a respawn of 0 or less (spawned by a script) is none
-std::optional<FieldSpawn> FieldObject(ObjectGuid::LowType guid, GameObjectData const& data)
+std::optional<FieldSpawn> FieldObject(ObjectGuid::LowType guid, GameObjectData const& data, SpawnEntry const& one)
 {
-    if (!OnContinent(data.mapid) || !sObjectMgr->GetGameObjectTemplate(data.id))
+    if (!OnContinent(data.mapid) || !sObjectMgr->GetGameObjectTemplate(one.entry))
         return std::nullopt;
     FieldSpawn spawn;
     spawn.kind = FieldKind::Object;
-    spawn.entry = data.id;
+    spawn.entry = one.entry;
     spawn.mapId = data.mapid;
     spawn.x = data.posX;
     spawn.y = data.posY;
     spawn.z = data.posZ;
     spawn.respawnSecs = data.spawntimesecs > 0 ? static_cast<uint32>(data.spawntimesecs) : 0;
-    spawn.share = FieldPoolShare<GameObject>(guid);
+    spawn.share = FieldPoolShare<GameObject>(guid) * one.chance;
     spawn.guid = guid;
     return spawn;
 }

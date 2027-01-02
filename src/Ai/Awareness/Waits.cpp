@@ -23,6 +23,7 @@
 #include "Timer.h"
 #include "TravelLegRules.h"
 #include "World.h"
+#include "WorldConfig.h"
 #include "WorldLog.h"
 
 namespace Awareness

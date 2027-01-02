@@ -39,6 +39,7 @@
 #include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
+#include "WorldConfig.h"
 
 namespace
 {

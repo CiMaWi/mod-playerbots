@@ -27,6 +27,7 @@
 #include "ObjectGuid.h"
 #include "QuestIndex.h"
 #include "QuestPlanTypes.h"
+#include "SpawnChances.h"
 
 class ChatHandler;
 struct CreatureData;
@@ -147,7 +148,7 @@ void LogCapabilityCensus(QuestIndex const& quests);
 // WQ13, PlannerFields.cpp: a continent's creature or object spawn for the node targets (world thread, in the gather);
 // none off the continents or without a template. `one`: which of the spawn's creatures
 std::optional<FieldSpawn> FieldCreature(ObjectGuid::LowType guid, CreatureData const& data, SpawnEntry const& one);
-std::optional<FieldSpawn> FieldObject(ObjectGuid::LowType guid, GameObjectData const& data);
+std::optional<FieldSpawn> FieldObject(ObjectGuid::LowType guid, GameObjectData const& data, SpawnEntry const& one);
 // Posts the node targets' build of the gathered spawns (BuildNodeTargets) to the planner pool
 void PostNodeTargetsBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns);
 // QS23, PlannerNodes.cpp: on a planner worker: the loaded node target rows joined to the gathered spawns; published

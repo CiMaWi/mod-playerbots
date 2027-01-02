@@ -807,7 +807,7 @@ public:
                 handler->SendErrorMessage("ROUTE probe: summon needs <map> <x> <y> <z>");
                 return false;
             }
-            bot->SetSummonPoint(id, *x, *y, *z);
+            bot->SetSummonPoint(id, 0, *x, *y, *z);
             bot->SummonIfPossible(true, ObjectGuid::Empty);
             bool const closed = sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, id, bot);
             return mark(moved() ? "lock_moves" : "lock_stays", id, closed,

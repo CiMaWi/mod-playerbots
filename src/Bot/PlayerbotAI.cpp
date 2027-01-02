@@ -176,6 +176,7 @@
 #include "UpdateTime.h"
 #include "UseBuffsStrategy.h"
 #include "Vehicle.h"
+#include "VehicleDefines.h"
 #include "WalkState.h"
 #include "WorkTally.h"
 #include "WorldLog.h"
@@ -189,7 +190,6 @@ namespace
 constexpr uint32 SPELL_TITAN_GRIP = 49152;
 constexpr uint32 SPELL_GRAVITY_LAPSE_TK = 39432;
 constexpr uint32 SPELL_GRAVITY_LAPSE_MGT = 44226;
-constexpr uint32 VEHICLE_FLAG_FIXED_POSITION = 0x00200000;
 // CF14a: a cone's press turns the bot until its target is within this whole angle ahead (a cone is 24 to 104 degrees)
 constexpr float AREA_CONE_FACE_ARC = static_cast<float>(M_PI) / 6.0f;
 constexpr std::size_t AUCTION_RESULT_BYTES = 3 * sizeof(uint32);  // SMSG_AUCTION_COMMAND_RESULT: id, action, error
@@ -1695,10 +1695,6 @@ void PlayerbotAI::HandleTeleportAck()
         if (!bot->IsInWorld())
             return;
 
-        Player* plMover = bot->m_mover ? bot->m_mover->ToPlayer() : nullptr;
-        if (!plMover)
-            return;
-
         // A running mailbox or bank visit ends with its row: its walk was planned from where the bot stood, the spot in
         // reach, and getting back from where it lands is the travel errand's job (WB.12)
         BankMail::EndVisits(this, BankMail::VisitEnd::Teleport);
@@ -1712,12 +1708,8 @@ void PlayerbotAI::HandleTeleportAck()
             if (TravelLegs::TeleportMoves(LogNearTeleport(bot, *trip)))
                 trip->walkRefused = TravelLegs::FailReason::Moved;
 
-        WorldPacket p(MSG_MOVE_TELEPORT_ACK, 20);
-        p << plMover->GetPackGUID();
-        p << uint32(0);  // flags
-        p << uint32(0);  // time
-
-        bot->GetSession()->HandleMoveTeleportAck(p);
+        // A bot has no client to acknowledge the teleport.
+        bot->GetSession()->CompleteNearTeleport();
 
         // clear movement after successful relocation
         if (bot->GetMotionMaster())
@@ -1728,7 +1720,9 @@ void PlayerbotAI::HandleTeleportAck()
         CheckMountStateAction::ClearStaleFlightFlags(bot);
 
         // simulate near teleport latency
-        SetNextCheckDelay(urand(1000, 2000));
+        if (!bot->IsInCombat())
+            SetNextCheckDelay(urand(1000, 2000));
+
         return;
     }
 }
@@ -1909,7 +1903,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
         (filtered.size() > 3 && filtered.substr(0, 3) == "do "))
     {
         std::string const action = filtered.substr(filtered.find(" ") + 1);
-        DoSpecificAction(action);
+        DoSpecificAction(action, Event("do", "", fromPlayer));
     }
     else if (type != CHAT_MSG_WHISPER && filtered.size() > 6 && filtered.substr(0, 6) == "queue ")
     {
@@ -2129,6 +2123,13 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
             float vcos, vsin, horizontalSpeed, verticalSpeed = 0.f;
 
             p >> guid.ReadAsPacked() >> counter >> vcos >> vsin >> horizontalSpeed >> verticalSpeed;
+            // A negative speed pulls the player the other way.
+            if (horizontalSpeed < 0.0f)
+            {
+                horizontalSpeed = -horizontalSpeed;
+                vcos = -vcos;
+                vsin = -vsin;
+            }
             if (horizontalSpeed <= 0.1f)
                 horizontalSpeed = 0.11f;
             verticalSpeed = -verticalSpeed;
@@ -2139,6 +2140,24 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
             bot->CastStop();
             bot->StopMoving();
             bot->GetMotionMaster()->Clear();
+
+            // The core can end a long throw at the bot's feet, so shorten it until the bot moves.
+            constexpr float minThrow = 2.0f;
+            constexpr uint8 steps = 8;
+            float const throwDistance = 2.0f * verticalSpeed / Movement::gravity * horizontalSpeed;
+            float const throwAngle = std::atan2(vsin, vcos) - bot->GetOrientation();
+            for (uint8 step = steps; step > 0; --step)
+            {
+                float const share = static_cast<float>(step) / steps;
+                if (throwDistance * share <= minThrow)
+                    break;
+
+                if (bot->GetExactDist2d(bot->GetFirstCollisionPosition(throwDistance * share, throwAngle)) > minThrow)
+                {
+                    verticalSpeed *= share;
+                    break;
+                }
+            }
 
             // Bots are client-controlled players, so opt past the guard that protects real clients.
             bot->GetMotionMaster()->MoveKnockbackFrom(bot->GetPositionX() - vcos, bot->GetPositionY() - vsin,
@@ -2447,6 +2466,7 @@ void PlayerbotAI::DoNextAction(bool min)
         aiObjectContext->GetValue<Unit*>("enemy player target")->Set(nullptr);
         aiObjectContext->GetValue<ObjectGuid>("pull target")->Set(ObjectGuid::Empty);
         aiObjectContext->GetValue<ObjectGuid>("pull strategy target")->Set(ObjectGuid::Empty);
+        aiObjectContext->GetValue<GuidVector>("prioritized targets")->Reset();
         aiObjectContext->GetValue<LootObject>("loot target")->Set(LootObject());
         // A dead bot's flight from enemy players is over, one under way too; it may flee again in its next PvP combat
         aiObjectContext->GetValue<FleeRules::Flight&>("flee flight")->Get() = FleeRules::Flight();
@@ -3370,7 +3390,7 @@ bool PlayerbotAI::TellError(std::string const text, PlayerbotSecurityLevel secur
         return false;
 
     Player* master = GetMaster();
-    if (!IsTellAllowed(securityLevel) || !master || GET_PLAYERBOT_AI(master))
+    if (!HasGameClientMaster() || !IsTellAllowed(securityLevel))
         return false;
 
     if (PlayerbotMgr* mgr = GET_PLAYERBOT_MGR(master))

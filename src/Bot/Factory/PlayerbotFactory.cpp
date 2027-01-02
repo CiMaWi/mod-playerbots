@@ -57,6 +57,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "ReputationMgr.h"
 #include "SharedDefines.h"
+#include "SpawnChances.h"
 #include "SpellHistory.h"
 #include "SpellMgr.h"
 #include "StartingHistoryRules.h"
@@ -260,14 +261,8 @@ bool HasCreatureSpawnRow(uint32 entry)
     {
         std::unordered_set<uint32> entries;
         for (auto const& itr : sObjectMgr->GetAllCreatureData())
-        {
-            CreatureData const& data = itr.second;
-            entries.insert(data.id);
-            if (data.id2)
-                entries.insert(data.id2);
-            if (data.id3)
-                entries.insert(data.id3);
-        }
+            for (SpawnEntry const& one : EntriesOfSpawn(itr.second))
+                entries.insert(one.entry);
         return entries;
     }();
 
@@ -778,6 +773,7 @@ void PlayerbotFactory::Randomize(bool incremental)
 
     pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Talents");
     LOG_DEBUG("playerbots", "Initializing talents...");
+    RestoreTalents();
     if (!incremental || !sPlayerbotAIConfig.EquipAndSpecPersistence ||
         bot->GetLevel() < sPlayerbotAIConfig.EquipAndSpecPersistenceLevel)
     {
@@ -1599,6 +1595,30 @@ void PlayerbotFactory::ResetQuests()
         bot->RemoveRewardedQuest(entry);
         bot->RemoveActiveQuest(entry, false);
         bot->RemoveTimedQuest(entry);
+    }
+}
+
+// The reset removes the spells and auras of talents that the bot keeps. Give them back.
+void PlayerbotFactory::RestoreTalents()
+{
+    for (auto const& [spellId, talent] : bot->GetTalentMap())
+    {
+        if (talent->State == PLAYERSPELL_REMOVED || !talent->IsInSpec(bot->GetActiveSpec()))
+            continue;
+
+        // The core does not apply a taught passive spell again while the bot still knows it.
+        bot->_removeTalentAurasAndSpells(spellId);
+
+        if (talent->inSpellBook)
+            bot->learnSpell(spellId);
+
+        for (SpellEffectInfo const& effect : sSpellMgr->AssertSpellInfo(spellId)->GetEffects())
+        {
+            if (effect.IsEffect(SPELL_EFFECT_LEARN_SPELL) && sSpellMgr->IsAdditionalTalentSpell(effect.TriggerSpell))
+                bot->learnSpell(effect.TriggerSpell);
+        }
+
+        bot->_addTalentAurasAndSpells(spellId);
     }
 }
 
@@ -3869,12 +3889,46 @@ void PlayerbotFactory::InitClassSpells()
     }
 }
 
+// The item with the lowest level, then the lowest skill rank, that teaches a spell. Returns nullptr if no item does.
+static ItemTemplate const* GetItemTeachingSpell(uint32 spellId)
+{
+    static std::unordered_map<uint32, ItemTemplate const*> const teachers = []
+    {
+        std::unordered_map<uint32, ItemTemplate const*> found;
+        for (auto const& [entry, proto] : *sObjectMgr->GetItemTemplateStore())
+        {
+            for (auto const& itemSpell : proto.Spells)
+            {
+                if (itemSpell.SpellTrigger != ITEM_SPELLTRIGGER_LEARN_SPELL_ID || itemSpell.SpellId <= 0)
+                    continue;
+
+                auto [itr, inserted] = found.try_emplace(uint32(itemSpell.SpellId), &proto);
+                if (!inserted && std::tie(proto.RequiredLevel, proto.RequiredSkillRank) <
+                                     std::tie(itr->second->RequiredLevel, itr->second->RequiredSkillRank))
+                    itr->second = &proto;
+            }
+        }
+        return found;
+    }();
+
+    auto itr = teachers.find(spellId);
+    return itr != teachers.end() ? itr->second : nullptr;
+}
+
 void PlayerbotFactory::InitSpecialSpells()
 {
-    for (std::vector<uint32>::iterator i = sPlayerbotAIConfig.RandomBotSpellIds.begin();
-         i != sPlayerbotAIConfig.RandomBotSpellIds.end(); ++i)
+    for (uint32 spellId : sPlayerbotAIConfig.RandomBotSpellIds)
     {
-        uint32 spellId = *i;
+        // A spell that an item teaches (Cold Weather Flying) needs the level and the skill of that item.
+        if (ItemTemplate const* teacher = GetItemTeachingSpell(spellId))
+        {
+            if (bot->GetLevel() < teacher->RequiredLevel)
+                continue;
+
+            if (teacher->RequiredSkill && bot->GetSkillValue(teacher->RequiredSkill) < teacher->RequiredSkillRank)
+                continue;
+        }
+
         bot->learnSpell(spellId);
     }
     // to leave DK starting area

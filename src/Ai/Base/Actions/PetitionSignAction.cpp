@@ -7,6 +7,7 @@
 #include "PetitionSignAction.h"
 
 #include "ArenaTeam.h"
+#include "Battleground.h"
 #include "CharacterCache.h"
 #include "Event.h"
 #include "GuildBook.h"

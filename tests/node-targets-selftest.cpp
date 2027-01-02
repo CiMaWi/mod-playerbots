@@ -10,7 +10,7 @@
 // id) and an unknown kind, listed spawns left out, determinism under shuffled input, and the publish latch in either
 // order and under a race; a spawn that several creatures share gives all of them, with their shares.
 // Standalone:
-//   clang-cl /std:c++20 /EHsc /W4 /I src/Ai/World/Rpg tests/node-targets-selftest.cpp
+//   clang-cl /std:c++20 /EHsc /W4 /I src/Ai/World/Rpg /I src/Util tests/node-targets-selftest.cpp
 
 #include <algorithm>
 #include <atomic>
@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "NodeTargets.h"
+#include "SpawnChances.h"
 
 using namespace Planner;
 
@@ -245,32 +246,33 @@ void SharedSpawns()
     Check(t.WalkedYards(10, NodeTargetKind::Creature, 2) == 20, "a shared spawn's walked yards");
 }
 
-// The creatures of a spawn's slots and their chances
+// The entries of a spawn and their chances
 void SpawnSlots()
 {
-    auto const chances = [](std::uint32_t id, std::uint32_t id2, std::uint32_t id3)
+    auto const chances = [](std::vector<SpawnEntry> const& weighted, float total = 1.0f)
     {
         std::map<std::uint32_t, float> found;
         std::size_t count = 0;
-        for (SpawnEntry const& one : EntriesOfSpawn(id, id2, id3))
+        for (SpawnEntry const& one : ChancesOf(weighted, total))
         {
             found[one.entry] = one.chance;
             ++count;
         }
         return count == found.size() ? found : std::map<std::uint32_t, float>{};
     };
-    auto alone = chances(5, 0, 0);
+    auto alone = chances({{5, 1.0f}});
     Check(alone.size() == 1 && Near(alone[5], 1.0), "a spawn of one creature always stands as it");
-    auto two = chances(5, 6, 0);
-    Check(two.size() == 2 && Near(two[5], 0.5) && Near(two[6], 0.5), "a spawn of two creatures: half each");
-    auto three = chances(5, 6, 7);
-    Check(three.size() == 3 && Near(three[5], 1.0 / 3) && Near(three[6], 1.0 / 3) && Near(three[7], 1.0 / 3),
-          "a spawn of three creatures: a third each");
-    auto twice = chances(5, 5, 7);
+    auto four = chances({{5, 1.0f}, {6, 1.0f}, {7, 1.0f}, {8, 1.0f}});
+    Check(four.size() == 4 && Near(four[5], 0.25) && Near(four[8], 0.25), "four creatures of one weight: a quarter each");
+    auto unset = chances({{5, 0.0f}, {6, 0.0f}});
+    Check(unset.size() == 2 && Near(unset[5], 0.5) && Near(unset[6], 0.5), "weights that are all 0: equal odds");
+    auto uneven = chances({{5, 3.0f}, {6, 1.0f}, {7, 0.0f}});
+    Check(Near(uneven[5], 0.75) && Near(uneven[6], 0.25) && Near(uneven[7], 0.0), "the weights set the odds");
+    auto twice = chances({{5, 1.0f}, {5, 1.0f}, {7, 1.0f}});
     Check(twice.size() == 2 && Near(twice[5], 2.0 / 3) && Near(twice[7], 1.0 / 3),
-          "a creature in two of three slots is named once, with two thirds");
-    auto same = chances(5, 5, 0);
-    Check(same.size() == 1 && Near(same[5], 1.0), "a creature in both slots always stands");
+          "a creature listed twice is named once, with both shares");
+    auto rare = chances({{5, 1.0f}, {6, 1.0f}}, 0.4f);
+    Check(Near(rare[5], 0.2) && Near(rare[6], 0.2), "a spawn that stands at 40 % shares those out");
 }
 
 // A planted world: spawns of a few entries, rows putting each spawn into 0..3 nodes; every lookup against a brute count

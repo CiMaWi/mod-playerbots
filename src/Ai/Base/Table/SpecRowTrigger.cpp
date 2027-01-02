@@ -40,6 +40,7 @@
 #include "GenericBuffUtils.h"
 #include "GenericSpellActions.h"
 #include "GenericTriggers.h"
+#include "Group.h"
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
 #include "LifeRules.h"
@@ -74,6 +75,7 @@
 #include "Tune.h"
 #include "Value.h"
 #include "World.h"
+#include "WorldConfig.h"
 #include "WorldLog.h"
 
 // SpecTable.h is pure; its dispel types are the core's

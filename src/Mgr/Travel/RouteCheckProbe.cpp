@@ -21,6 +21,7 @@
 #include "TravelWalkRules.h"
 #include "Unit.h"
 #include "World.h"
+#include "WorldConfig.h"
 
 namespace
 {
