@@ -1835,11 +1835,12 @@ Result PersonFollow(PlayerbotAI* ai, Player* partner, Refusal& why)
         Group* group = bot->GetGroup();
         uint32 const groupId = group ? group->GetGUID().GetCounter() : 0;
         GroupPurposeRules::Purpose const* company = groupId ? GroupPurposeMgr::Instance().ByGroupNow(groupId) : nullptr;
+        // The reach goes first: the plan the freed bot waits for (CallWaiting) has to read it
+        bool const reached = company && company->kind == GroupPurposeRules::Kind::Company &&
+                             QuestGroupBoard::Instance().FollowReach(groupId, CompanyRules::FOLLOW_REACH_YARDS);
         bool const freed = CallWaiting(ai, partner);
-        if (company && company->kind == GroupPurposeRules::Kind::Company)
-            return QuestGroupBoard::Instance().FollowReach(groupId, CompanyRules::FOLLOW_REACH_YARDS) || freed
-                       ? Result::Applied
-                       : Result::Failed;
+        if (reached)
+            return Result::Applied;
 
         if (freed)
             return Result::Applied;
@@ -1869,7 +1870,18 @@ bool CallWaiting(PlayerbotAI* ai, Player* person)
         return false;
 
     EndStay(ai);
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+    if (purpose && purpose->kind == GroupPurposeRules::Kind::Company)
+        Planner::AwaitShare(ai, QuestGroupBoard::Instance().NewPlan(group->GetGUID().GetCounter()));
     return true;
+}
+
+bool TakesLeave(PlayerbotAI* ai, Player* person)
+{
+    Player* bot = ai->GetBot();
+    Group const* group = bot->GetGroup();
+    return !ai->GetMaster() && group && !bot->InBattleground() && IsPersonPlayer(person) &&
+           group->IsMember(person->GetGUID());
 }
 
 void EndStayIfOver(PlayerbotAI* ai)

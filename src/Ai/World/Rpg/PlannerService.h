@@ -160,6 +160,10 @@ PlanPlaces PlacesWithin(PlayerbotAI* botAI, std::vector<WorldTravel::SightPoint>
 // is weighed against the running goal as a changed situation (Goals::ReplanDecision); a job out from before the change
 // is not used (the state version moves on). O(1)
 void SituationChanged(PlayerbotAI* botAI, Asker who);
+// Planner-10 PK2: a call ended the "wait here" of a company's member: a plan is due now, and the idle bot starts
+// nothing before its share answers the group's inputs `from` (QuestGroupBoard::NewPlan; GoalApply::WaitsForShare).
+// World thread or the bot's map thread
+void AwaitShare(PlayerbotAI* botAI, std::uint64_t from);
 namespace Goals
 {
 struct Favours;

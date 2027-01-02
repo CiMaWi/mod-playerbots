@@ -10,6 +10,7 @@
 #include <atomic>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,6 +35,7 @@ struct Situation;
 }  // namespace Goals
 namespace QuestFieldExec
 {
+struct EmptyNote;
 struct PlaceNode;
 struct SpotChoice;
 }  // namespace QuestFieldExec
@@ -76,6 +78,7 @@ public:
     {
         std::shared_ptr<Planner::Goals::RoutePlan const> route;
         uint32 version = 0;
+        uint64 inputSeq = 0;  // planner-10 PK2: the group's inputs its plan was made from (NewPlan)
         // Logic cost LI19: the share against the one in the plan the member last took (None: no share given), and
         // whether this write was the fetch of a newer plan
         enum class Change : uint8
@@ -171,6 +174,10 @@ public:
     // instead of PersonReachYards (GroupRoute::Pin), until the group's board entry goes; a new plan is asked. World
     // thread (the bridge's follow); a group with no board entry yet gets one (its first plan keeps the reach)
     bool FollowReach(uint32 group, float yards);
+    // Planner-10 PK2: marks the plan of `group` old, so the next write asks a new one (an entry is made when there is
+    // none). Returns the inputs' count: a share of this inputSeq or later answers the call. World thread or a member's
+    // map thread
+    uint64 NewPlan(uint32 group);
     // Groups-3 GC4: whether a follow reach holds for `group`. World thread
     bool HasFollowReach(uint32 group) const;
     // Groups-2 GR18 (plan 3.6): a member's price (its figures, shared and alone, the join rule's Member) for a
@@ -233,14 +240,17 @@ public:
     // the member marks it busy. False: the spot is no longer the group's at `node`
     bool MoveSpot(uint64 member, uint32 node, float x, float y, float z);
     // Groups-guilds WS19a (WS.71), the member's map thread: its look at the group's idle spot of the held stop at
-    // `node` found nothing, the spot standing at the place's node `at` as its ReadSpot saw it, the member at atX, atY.
-    // The member's place (Planner::StopPlace) stays on the board until the stop ends; the spot's answer over the
-    // present members' places (QuestFieldExec::SpotAnswer) moves the spot on (Next: `at` noted empty until
-    // `leftUntilMs`) or says Wait. Stay: the spot moved meanwhile or is no longer the group's. O(members x place) under
-    // the mutex
+    // `node` found nothing, the spot standing at the place's node `at` as its ReadSpot saw it. Two calls, so that the
+    // respawns are read between them, outside the mutex. PublishPlace: the member's place (Planner::StopPlace)
+    // stays on the board until the stop ends; the answer is the present members' places without the nodes the group
+    // has noted empty, and `at` if it is not noted. MoveSpotOn: the member, at atX, atY, saw the nodes `seen` empty;
+    // the spot's answer (QuestFieldExec::EmptyLookAt) moves the spot on (Next) or says Wait, and keeps the notes. No
+    // node and Stay: the spot moved meanwhile or is no longer the group's. Both sort the place under the mutex
+    std::vector<Planner::QuestFieldExec::PlaceNode> PublishPlace(uint64 member, uint32 node, uint32 at,
+                                                                 std::vector<Planner::QuestFieldExec::PlaceNode> place);
     Planner::QuestFieldExec::SpotChoice MoveSpotOn(uint64 member, uint32 node, uint32 at,
-                                                   std::vector<Planner::QuestFieldExec::PlaceNode> const& place,
-                                                   uint32 leftUntilMs, float atX, float atY);
+                                                   std::span<Planner::QuestFieldExec::EmptyNote const> seen, float atX,
+                                                   float atY);
     // The member's map thread: it holds a target at the spot of the held stop at `node` (renewed while it does, at
     // most every few seconds by the caller; a fight or loot keeps the mark SPOT_BUSY_MS after the last renewal)
     void NoteSpotBusy(uint64 member, uint32 node);

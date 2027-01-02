@@ -746,25 +746,47 @@ void SeenEmpty()
               "empty: a dry end at the node closes its field work beside it, and a node "
               "seen empty again counts from the newer look");
         for (std::uint32_t i = 0; i < MAX_EMPTIED + 2; ++i)
-            NoteEmpty(goals, 100 - i, start + 10000 + i);
+            NoteEmpty(goals, 1000 - i, start + 10000 + i);
         NodeMemory const many = NodesAt(goals, start + 20000);
         bool const sorted = std::is_sorted(many.emptied.begin(), many.emptied.end(),
                                            [](EmptiedNode const& x, EmptiedNode const& y) { return x.node < y.node; });
         bool const newest = many.emptied.size() == MAX_EMPTIED &&
-                            many.emptied.front().node == 100 - (MAX_EMPTIED + 1) && many.emptied.back().node == 100 - 2;
+                            many.emptied.front().node == 1000 - (MAX_EMPTIED + 1) &&
+                            many.emptied.back().node == 1000 - 2;
         Release(goals);
         Check(sorted && newest && NodesAt(goals, start + 20000) == NodeMemory{},
               "empty: at most MAX_EMPTIED nodes, the newest, listed by node; a test's release forgets them");
         // PN34: the look's neighbours, nearest first, more than the cap
-        std::vector<std::uint32_t> const inSight{7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+        std::vector<std::uint32_t> inSight;
+        for (std::uint32_t i = 0; i < MAX_EMPTIED + 2; ++i)
+            inSight.push_back(7 + i);
         NoteEmpty(goals, 3, start);
         NoteSeenEmpty(goals, 9, inSight, start + 1000);
         std::vector<std::uint32_t> kept;
         for (EmptySeen const& seen : goals.emptied)
             kept.push_back(seen.node);
-        Check(kept == std::vector<std::uint32_t>{14, 13, 12, 11, 10, 8, 7, 9},
+        std::vector<std::uint32_t> wanted;
+        for (std::uint32_t node = 7 + MAX_EMPTIED - 1; node >= 7; --node)
+            if (node != 9)
+                wanted.push_back(node);
+        wanted.push_back(9);
+        Check(kept.size() == MAX_EMPTIED && kept == wanted,
               "empty: a look stamps the held node and its nearest, the held node newest, the oldest and the farthest "
               "gone (mutant: the held node first, so the cap drops it)");
+        // PK1: the largest place of one quest (37 nodes within 200 yards), seen in looks of up to 13, each after the
+        // last: its first node is still known at the end (mutant: a memory of 8 forgets it, and the plan leads back to
+        // it)
+        Release(goals);
+        for (std::uint32_t first = 1; first <= 37; first += 13)
+        {
+            std::vector<std::uint32_t> look;
+            for (std::uint32_t node = first; node < std::min(first + 13, 38u); ++node)
+                look.push_back(node);
+            NoteSeenEmpty(goals, first, look, start + first * 1000);
+        }
+        NodeMemory const place = NodesAt(goals, start + 60000);
+        Check(place.emptied.size() == 37 && place.emptied.front().node == 1 && place.emptied.back().node == 37,
+              "empty: the memory holds the largest place whole");
     }
 
     {
@@ -4215,6 +4237,59 @@ void CompanyWish()
           "WGU3b, PX2b: the seat ends the guild's meeting, a trip and an errand's walk, an offer none of them");
 }
 
+// Planner-10 PK2: a called company member waits for the group's answer to the call, a new one for its first share
+void ShareWaits()
+{
+    constexpr std::uint32_t NOW = 5000;
+    constexpr std::uint64_t CALL = 7;
+    auto const taken = [](ShareWait& wait, std::uint64_t from)
+    {
+        wait.jobFrom = from;
+        AnswerShareWait(wait);
+    };
+    ShareWait called;
+    OpenShareWait(called, CALL, NOW);
+    bool const holds = WaitsForShare(called, true, NOW);
+    taken(called, 0);
+    Check(holds && WaitsForShare(called, true, NOW + 1),
+          "share wait (PK2): a called member takes a plan without a share and starts nothing of it (mutant: any plan "
+          "ends the wait)");
+    taken(called, CALL - 1);
+    Check(
+        WaitsForShare(called, true, NOW + 2) && ShareWaitRuns(called, NOW + 2),
+        "share wait (PK2): nor does a share older than the call, held since before the stay, end it, and the next job "
+        "goes out without the pause (mutant: any share ends the wait)");
+    taken(called, CALL);
+    Check(!WaitsForShare(called, true, NOW + 3) && !ShareWaitRuns(called, NOW + 3),
+          "share wait (PK2): the share that answers the call starts at once (mutant: only a newer one does)");
+
+    ShareWait alone;
+    OpenShareWait(alone, CALL, NOW);
+    bool const bound = WaitsForShare(alone, true, NOW + PLAN_WAIT_MS - 1) &&
+                       !WaitsForShare(alone, true, NOW + PLAN_WAIT_MS) && !WaitsForShare(alone, true, NOW + 1);
+    ShareWait left;
+    OpenShareWait(left, CALL, NOW);
+    Check(
+        bound && !WaitsForShare(left, false, NOW) && !WaitsForShare(left, true, NOW),
+        "share wait (PK2): without an answer the bot plans alone 10 s after the call, once, and at once when it is no "
+        "member any more (mutants: no bound; the wait begins anew)");
+
+    ShareWait joined;
+    OpenShareWait(joined, 1, 0);
+    bool const later = !ShareWaitRuns(joined, NOW) && WaitsForShare(joined, true, NOW + PLAN_WAIT_MS) &&
+                       WaitsForShare(joined, true, NOW + 2 * PLAN_WAIT_MS - 1);
+    taken(joined, 3);
+    ShareWait none;
+    Check(later && !WaitsForShare(joined, true, NOW + PLAN_WAIT_MS) && !WaitsForShare(none, true, NOW),
+          "share wait (PK2): a new member's 10 s count from its first idle look, any share ends them, and no other bot "
+          "waits (mutant: the join's clock starts at the join)");
+
+    ShareWait wrapped;
+    OpenShareWait(wrapped, CALL, UINT32_MAX - 1000);
+    Check(WaitsForShare(wrapped, true, 5000) && !WaitsForShare(wrapped, true, 9000),
+          "share wait (PK2): the bound holds over the clock's wrap");
+}
+
 // CN.72: the route's next start waits for the plan that is being made, 10 s at most
 void StartWaits()
 {
@@ -5922,6 +5997,7 @@ int main()
     RouteSwitch();
     HeldAsk();
     StartWaits();
+    ShareWaits();
     EndingRule();
     PlanGivesNoOrderAgain();
     JoinEndsTrip();

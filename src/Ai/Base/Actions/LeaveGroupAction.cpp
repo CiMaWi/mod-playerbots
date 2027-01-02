@@ -6,6 +6,7 @@
 
 #include "LeaveGroupAction.h"
 
+#include "BridgeAbilities.h"
 #include "Event.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotTextMgr.h"
@@ -19,7 +20,7 @@ bool LeaveGroupAction::Execute(Event event)
         return false;
 
     Player* player = event.getOwner();
-    if (player == botAI->GetMaster())
+    if (player == botAI->GetMaster() || PlayerbotBridge::TakesLeave(botAI, player))
         return Leave("ordered");
 
     return false;

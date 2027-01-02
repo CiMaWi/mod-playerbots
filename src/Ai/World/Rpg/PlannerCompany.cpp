@@ -198,10 +198,12 @@ AwayView AwayViewOf(Player* bot, Group* group)
 // online member, from every member's side the same; WS13b: with the bot's view of who is away; WS13c: `atBreak`, its
 // planner's checkpoint not yet planned (the one rule's natural break). Groups-2 GR14 (GR.7): a company's member too,
 // its share near its person. GR16d (plan 3.4(c)): it is reviewed at its breaks and at its join (`reviews`: a test's
-// noleave asks none), and its stay rule reads the review as its wish (NoteCompanyWish), never as a leave of the board
-std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalApply::BotGoals const& goals, GoalsInputs& inputs,
+// noleave asks none), and its stay rule reads the review as its wish (NoteCompanyWish), never as a leave of the board.
+// Planner-10 PK2: the inputs the share answers are noted for the member's wait (GoalApply::ShareWait)
+std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalApply::BotGoals& goals, GoalsInputs& inputs,
                                                    bool atBreak, bool reviews)
 {
+    goals.shareWait.jobFrom = 0;
     if (!inputs.snapshot.purpose || (inputs.snapshot.purposeKind != Goals::PURPOSE_KIND_QUESTING &&
                                      inputs.snapshot.purposeKind != Goals::PURPOSE_KIND_COMPANY))
         return nullptr;
@@ -227,6 +229,7 @@ std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalApply::BotGo
         CountRow(("planner share: " + word + (share.fetch ? " fetch" : " own")).c_str());
     }
     inputs.situation.route = share.route.get();
+    goals.shareWait.jobFrom = share.route ? share.inputSeq : 0;
     return share.route;
 }
 

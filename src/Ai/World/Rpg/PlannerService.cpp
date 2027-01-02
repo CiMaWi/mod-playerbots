@@ -390,6 +390,14 @@ void WriteSickAnswer(Player* bot, GoalApply::BotGoals const& goals, std::string_
          {after.Is() ? Goals::KindWord(after.kind) : "none", adopted ? 1.0f : 0.0f}});
 }
 
+// Planner-10 PK2: a company's member without its share starts nothing (GoalApply::WaitsForShare). An external goal goes
+// on, and a planner a test holds has no plan to wait for
+bool HoldsForShare(PlayerbotAI* botAI, GoalApply::BotGoals& goals, uint32 now)
+{
+    return goals.shareWait.from && !goals.slot.HasExternal() && GoalsDataReady() && PlannerFree(botAI) &&
+           GoalApply::WaitsForShare(goals.shareWait, botAI->planner.purposeBits & STATE_PURPOSE_KIND_BIT, now);
+}
+
 // A fresh plan (GoalApply::OnFreshPlan): for a planner goal ReplanDecision says stay, switch or pick up, and a switch
 // starts the chosen option at once; during a fallback status the plan's best option starts the same way. The start
 // ends the running status as interrupted; an option that cannot start ends nothing (counted). A sickness rest the
@@ -402,6 +410,9 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     // A plan the bridge paused starts nothing, a sick bot's neither (OnIdle holds the idle bot the same way)
     if (!goals.slot.Query().Is() &&
         GoalApply::StillPaused(goals, now, botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT)))
+        return;
+    // A fallback's plan is taken as an idle bot's (OnFreshPlan): a company member's waits for its share there too
+    if (goals.inFallback && HoldsForShare(botAI, goals, now))
         return;
     // Questing-4 QU35 (review note 2): the moments since the last plan that decided; a Keep leaves them to the next
     Goals::Delta const moments = GoalApply::MomentsOf(goals);
@@ -585,6 +596,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     }
     GoalApply::PlanLook const look = GoalApply::TakePlan(goals, answer->plan, result.takenMs, std::move(at));
     goals.planVersion = result.stateVersion;
+    GoalApply::AnswerShareWait(goals.shareWait);
     // NQ32: the repair's level, the needs list's wanted stock and training rise at the plan that first finds them: the
     // rise row, as the pressure trigger writes it for the bags (WorldTravel::LogLevelRose). The repair's here too: a
     // repair picked up at hand was done before the trigger's next look
@@ -898,6 +910,12 @@ void StepStallNet(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uin
 }
 }  // namespace
 
+void AwaitShare(PlayerbotAI* botAI, uint64 from)
+{
+    GoalApply::OpenShareWait(GoalsOf(botAI, botAI->GetBot()).shareWait, from, std::max<uint32>(getMSTime(), 1));
+    SituationChanged(botAI, Asker::Share);
+}
+
 void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick)
 {
     RowTimer const timer("planner hook");
@@ -917,6 +935,13 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick)
             state.goals->situationChanged = true;
             GoalApply::EndSickStone(*state.goals, sick);
         }
+        // Planner-10 PK2: a new company member waits for its first share, whichever plan of the group gives it
+        if ((changed & key & STATE_PURPOSE_KIND_BIT) && (key & STATE_SCOPE_BIT))
+            if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+                purpose && purpose->kind == GroupPurposeRules::Kind::Company)
+                if (GoalApply::ShareWait& wait = GoalsOf(botAI, bot).shareWait;
+                    !GoalApply::ShareWaitRuns(wait, getMSTime()))
+                    GoalApply::OpenShareWait(wait, 1, 0);
     }
     // Groups-2 GR18: a person's invitation no plan answered within its bound is declined `busy` (one atomic load while
     // none is held)
@@ -1062,7 +1087,9 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick)
     bool const due = first || state.snapshotDue;
     if (GoalsDataReady())
     {
-        if (!due || (!first && sinceSnapshot < GoalApply::MIN_SNAPSHOT_MS))
+        bool const paced = !first && sinceSnapshot < GoalApply::MIN_SNAPSHOT_MS &&
+                           !(state.goals && GoalApply::ShareWaitRuns(state.goals->shareWait, now));
+        if (!due || paced)
             return;
         if (TestProbe::On(botAI->testConstraints))  // a test bot's trace (WT63c): why a job goes out
             LOG_INFO("playerbots", "[Probe] {} snapshot submitted flag {} since {} key {:x}", bot->GetName(),
@@ -1097,6 +1124,12 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot)
     // A plan the bridge paused: the bot stands idle until resumed, or while it stays (GoalApply::StillPaused)
     if (GoalApply::StillPaused(goals, now, botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT)))
         return {false, true, "paused"};
+    if (HoldsForShare(botAI, goals, now))
+    {
+        if (GoalApply::ViewStale(goals))
+            Publish(bot, goals);
+        return {false, true, "plan_wait"};
+    }
     // Planner PN24: the own end whose ask the status end held (GoalApply::StatusEndAsks), spent at this step: the route
     // goes on, or the ask is made below (OwesAsk)
     std::optional<QuestOrderEnd> const heldAsk = std::exchange(goals.heldAsk, std::nullopt);
