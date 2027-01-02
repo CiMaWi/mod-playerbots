@@ -71,7 +71,7 @@ inline constexpr auto RestoRows = spec::Rows(
         .Option("healer dps"),
     spec::Spender("lava burst").When(spec::Trigger("healer should attack")).Option("healer dps"),
     spec::Spender("lightning bolt")
-        .When(spec::Trigger("healer should attack"), spec::Trigger("mana to spare"))
+        .When(spec::Trigger("healer should attack"), spec::Trigger("mana to strike"))
         .Option("healer dps"),
     // Filler
     spec::Filler("melee"));

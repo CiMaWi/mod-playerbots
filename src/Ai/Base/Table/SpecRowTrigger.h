@@ -74,7 +74,7 @@ private:
     bool RuleHolds(uint32 now);
     bool TermHolds(spec::Term const& term, uint32 now);
     // CF.153: a long heal yields while a relieve row of the table is live and the patient can wait; a self-heal also
-    // to a stun at the bot's own attacker
+    // to a stun at the bot's own attacker. A heal of the mildest tier yields to a strike along with the team's hold
     bool HealYields();
     // A relieve row whose pick is a stun at an attacker of the bot
     bool StunsAtBot();

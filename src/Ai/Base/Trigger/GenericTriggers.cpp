@@ -38,6 +38,7 @@
 #include "SharedDefines.h"
 #include "SurvivalPick.h"
 #include "TargetValue.h"
+#include "TeamRead.h"
 #include "TemporarySummon.h"
 #include "TestConstraints.h"
 #include "ThreatManager.h"
@@ -381,6 +382,9 @@ bool BoostTrigger::IsActive()
 
 bool HealerShouldAttackTrigger::IsActive()
 {
+    if (TeamRead::StrikesAlong(botAI))
+        return true;
+
     if (botAI->GetNearGroupMemberCount(sPlayerbotAIConfig.SightDistance) <= 1)
         return true;
 

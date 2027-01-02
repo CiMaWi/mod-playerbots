@@ -369,6 +369,17 @@ void Examples()
     facts = {};
     facts.extra = 1.0f;
     wins(facts, plain, "another plan's term");
+    facts.extra = STRIKE;
+    facts.tough = TOUGH_TOP;
+    facts.healed = 1.0f;
+    facts.passes = 0.5f;
+    Facts best;
+    best.healer = true;
+    best.mates = 1;
+    best.tough = 1.0f;
+    Check(Before(facts, false, best, true, Weights{}), "the team's victim before the target a healer has");
+    facts.passes = 0.0f;
+    Check(!Before(facts, false, best, true, Weights{}), "but not one it cannot hurt");
     Facts both;
     both.human = true;
     both.mates = 5;

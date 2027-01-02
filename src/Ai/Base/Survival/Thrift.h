@@ -22,7 +22,16 @@ ThriftRules::Facts Of(Player* bot);
 class ManaToSpareTrigger : public Trigger
 {
 public:
-    ManaToSpareTrigger(PlayerbotAI* botAI) : Trigger(botAI, "mana to spare", 1) {}
+    ManaToSpareTrigger(PlayerbotAI* botAI, std::string const& name = "mana to spare") : Trigger(botAI, name, 1) {}
+
+    bool IsActive() override;
+};
+
+// ... or it strikes along with its team's hold, which has a mana line of its own (SetupRules::StrikesAlong)
+class ManaToStrikeTrigger : public ManaToSpareTrigger
+{
+public:
+    ManaToStrikeTrigger(PlayerbotAI* botAI) : ManaToSpareTrigger(botAI, "mana to strike") {}
 
     bool IsActive() override;
 };

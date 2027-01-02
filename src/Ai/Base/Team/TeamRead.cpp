@@ -534,6 +534,32 @@ void TraceSetup(Player* bot, Store& store, SetupRules::Facts const& facts)
     MatchTrace::OnSetup(bot, static_cast<uint8>(now.moment), now.row, whom.walk, now.same);
 }
 
+// By class: what a healer heals with and what it strikes with. A druid in the tree has no strike
+struct MainSpells
+{
+    char const* heal = nullptr;
+    char const* strike = nullptr;
+};
+
+MainSpells MainSpellsOf(Player const* bot)
+{
+    switch (bot->getClass())
+    {
+        case CLASS_PALADIN:
+            return {"holy light", "judgement of light"};
+        case CLASS_PRIEST:
+            return {"flash heal", "smite"};
+        case CLASS_SHAMAN:
+            return {"lesser healing wave", "lightning bolt"};
+        default:
+            return {};
+    }
+}
+
+uint32 SpellOf(PlayerbotAI* botAI, char const* name)
+{
+    return name ? botAI->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get() : 0;
+}
 }  // namespace
 
 bool SetsUpHere(PlayerbotAI* botAI)
@@ -578,6 +604,46 @@ Setup const* SetupOf(PlayerbotAI* botAI)
     else if (facts.own[0].goes)
         GroupIntents::WriteHold(botAI, nullptr);
     return &store->setup;
+}
+
+ObjectGuid StrikeVictim(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    if (!bot->InArena() || !Tune::Value(botAI, Tune::Key::SetupStrike, true) || !PlayerbotAI::IsHeal(bot))
+        return ObjectGuid::Empty;
+    Setup const* const setup = SetupOf(botAI);
+    return setup && setup->call.moment == SetupRules::Moment::Strike ? ObjectGuid(setup->call.victim)
+                                                                     : ObjectGuid::Empty;
+}
+
+bool StrikesAlong(PlayerbotAI* botAI)
+{
+    ObjectGuid const victim = StrikeVictim(botAI);
+    if (!victim)
+        return false;
+    Player* const bot = botAI->GetBot();
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    Unit const* const target = context->GetValue<Unit*>("current target")->Get();
+    SpellInfo const* const heal = sSpellMgr->GetSpellInfo(SpellOf(botAI, MainSpellsOf(bot).heal));
+    if (!heal)
+        return false;
+    SetupRules::Striker striker;
+    striker.strikes = true;
+    striker.onVictim = target && target->GetGUID() == victim;
+    striker.worst = static_cast<float>(context->GetValue<uint8>("health", "party member to heal")->Get()) / 100.0f;
+    striker.medium = static_cast<float>(sPlayerbotAIConfig.MediumHealth) / 100.0f;
+    striker.mana = static_cast<float>(bot->GetPower(POWER_MANA));
+    striker.healCost = static_cast<float>(heal->CalcPowerCost(bot, heal->GetSchoolMask()));
+    return SetupRules::StrikesAlong(striker);
+}
+
+bool StrikeGoes(PlayerbotAI* botAI)
+{
+    if (!StrikesAlong(botAI))
+        return false;
+    uint32 const strike = SpellOf(botAI, MainSpellsOf(botAI->GetBot()).strike);
+    Unit* const victim = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+    return strike && botAI->CanCastSpell(strike, victim);
 }
 
 bool IsPerson(Player* player) { return IsRealPlayer(player) || IsSelfBot(player); }

@@ -262,6 +262,20 @@ void Fights()
     Check(!LeavesForm(false, true, true, true), "nothing to leave out of the tree");
     Check(!LeavesForm(true, true, true, false), "with the key off never");
 
+    Striker const striker{true, true, 0.7f, 0.65f, 3000.0f, 1000.0f};
+    auto const strikes = [&striker](auto const& change)
+    {
+        Striker other = striker;
+        change(other);
+        return StrikesAlong(other);
+    };
+    Check(StrikesAlong(striker), "a healer strikes along while nobody is under the medium line");
+    Check(strikes([](Striker& s) { s.worst = 0.65f; }) && !strikes([](Striker& s) { s.worst = 0.64f; }),
+          "a mate under it is healed first");
+    Check(!strikes([](Striker& s) { s.strikes = false; }), "without a hold, off arenas or with the key off never");
+    Check(!strikes([](Striker& s) { s.onVictim = false; }), "nobody but the held healer's partner");
+    Check(!strikes([](Striker& s) { s.mana = 2999.0f; }), "mana for two heals is left after it");
+
     Facts facts = Fight();
     Call const call = Evaluate(facts, D);
     Check(call.moment == Moment::HoldNow && call.control == 0 && call.walk == 0.0f && call.healer == FOE_HEALER &&

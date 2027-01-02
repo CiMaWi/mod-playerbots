@@ -102,6 +102,15 @@ Store* Of(PlayerbotAI* botAI);
 // arena match of two against two (a test's pair: SetsUpHere)
 Setup const* SetupOf(PlayerbotAI* botAI);
 
+// The enemy a healing bot goes for while its team's hold runs: the held healer's partner (setup.strike); empty: none
+ObjectGuid StrikeVictim(PlayerbotAI* botAI);
+
+// Whether the healing bot strikes him now (SetupRules::StrikesAlong)
+bool StrikesAlong(PlayerbotAI* botAI);
+
+// ... and has a strike that goes off at him from where it stands: the milder heals wait for it
+bool StrikeGoes(PlayerbotAI* botAI);
+
 // A person plays it: a client, the test player, or a player whose own AI helps
 bool IsPerson(Player* player);
 

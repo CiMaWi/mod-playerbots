@@ -5,7 +5,8 @@
  */
 
 // Offline selftest of a healer's thrift in arenas (class matchups VM25): the rule (ThriftRules.h) before and after the
-// gates, by size, health and place, and the rows of the healers' tables that ask it through "mana to spare"
+// gates, by size, health and place, and the rows of the healers' tables that ask it through "mana to spare" or "mana to
+// strike"
 
 #include <algorithm>
 #include <iostream>
@@ -34,7 +35,8 @@ void Check(bool ok, std::string const& what)
 bool Asks(spec::Row const& row)
 {
     for (std::size_t term = 0; term < row.whenCount; ++term)
-        if (row.when[term].atom == spec::Atom::Trigger && row.when[term].name == "mana to spare")
+        if (row.when[term].atom == spec::Atom::Trigger &&
+            (row.when[term].name == "mana to spare" || row.when[term].name == "mana to strike"))
             return true;
     return false;
 }

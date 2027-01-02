@@ -36,6 +36,7 @@
 #include "SpellInfo.h"
 #include "Steering.h"
 #include "TargetValue.h"
+#include "TeamRead.h"
 #include "Timer.h"
 #include "Tune.h"
 #include "WorldLog.h"
@@ -662,6 +663,13 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
     if (!weighedCount || (candidates.creatures && candidates.wished))
         return;
 
+    // A healer that strikes along with its team's hold takes the held one's partner (setup.strike), unless a person
+    // wishes for somebody
+    bool const wish =
+        std::any_of(weighed.begin(), weighed.begin() + weighedCount, [](Facts const& one) { return one.human; });
+    if (ObjectGuid const victim = wish ? ObjectGuid::Empty : TeamRead::StrikeVictim(botAI))
+        for (std::size_t i = 0; i < weighedCount; ++i)
+            weighed[i].extra += weighed[i].unit == victim.GetRawValue() ? TargetRules::STRIKE : 0.0f;
     TargetRules::WishBeforeTaste(std::span<Facts>(weighed.data(), weighedCount));
     bool const hadTarget = state.target && getMSTimeDiff(state.lastMs, nowMs) < TargetPick::COMMITMENT_GAP_MS;
     TargetRules::Choice const choice = TargetRules::Pick(std::span<Facts const>(weighed.data(), weighedCount),

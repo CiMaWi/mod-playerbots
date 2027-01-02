@@ -33,6 +33,8 @@ constexpr std::uint32_t HEALER_READINGS = 120;  // [E] with so many the older on
 constexpr float NEAR_S = 3.0f;                  // [E] a player within this goes before creatures (VG.5)
 constexpr float NEAR_CURRENT_S = 6.0f;          // [E] the same for the current target and a human's wish
 
+constexpr float STRIKE = 600.0f;  // [E] the team's victim, for a healer: more than all else together
+
 enum class Armour : std::uint8_t
 {
     Cloth,

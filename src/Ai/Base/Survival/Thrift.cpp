@@ -9,6 +9,7 @@
 #include "Battleground.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "TeamRead.h"
 
 ThriftRules::Facts Thrift::Of(Player* bot)
 {
@@ -24,3 +25,5 @@ ThriftRules::Facts Thrift::Of(Player* bot)
 }
 
 bool ManaToSpareTrigger::IsActive() { return !ThriftRules::Spares(Thrift::Of(bot)); }
+
+bool ManaToStrikeTrigger::IsActive() { return ManaToSpareTrigger::IsActive() || TeamRead::StrikesAlong(botAI); }

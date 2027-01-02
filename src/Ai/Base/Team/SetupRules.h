@@ -156,6 +156,25 @@ constexpr std::uint64_t DrawKey(std::uint32_t healerCounter, std::uint32_t nowMs
 // Cyclone, when it is the set-up's tool and the part is his, and for nothing else
 constexpr bool LeavesForm(bool tree, bool cyclone, bool part, bool key) { return tree && cyclone && part && key; }
 
+// A healer while its team's hold runs (Moment::Strike)
+struct Striker
+{
+    bool strikes = false;     // the moment, in an arena, with the key on
+    bool onVictim = false;    // it has the healer's partner as its target
+    float worst = 1.0f;       // health of the one of its team who needs a heal most
+    float medium = 0.65f;     // the line under which that one comes first
+    float mana = 0.0f;        // points
+    float healCost = 0.0f;    // of its main heal
+    float healsAfter = 2.0f;  // so many it keeps the mana for [E]
+};
+
+// Whether the healer strikes along. A strike costs no more than a heal
+constexpr bool StrikesAlong(Striker const& striker)
+{
+    return striker.strikes && striker.onVictim && striker.worst >= striker.medium &&
+           striker.mana >= (striker.healsAfter + 1.0f) * striker.healCost;
+}
+
 inline bool InDanger(Own const& own, Numbers const& numbers)
 {
     return own.attacked &&

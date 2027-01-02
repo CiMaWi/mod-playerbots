@@ -67,6 +67,7 @@
 #include "SurvivalPick.h"
 #include "TankTargetValue.h"
 #include "TargetValue.h"
+#include "TeamRead.h"
 #include "TestConstraints.h"
 #include "ThreatStrategy.h"
 #include "Timer.h"
@@ -1706,6 +1707,9 @@ bool SpecRowTrigger::DispelYields()
 // them, through Live (no trace count); their pick is one per update, so asking again is free
 bool SpecRowTrigger::HealYields()
 {
+    if (row->health == spec::HealthTier::AlmostFull && row->scope == spec::HealScope::One &&
+        TeamRead::StrikeGoes(botAI))
+        return true;
     if (relieveRows.empty() || !healSpellId || !patient)
         return false;
     SpellInfo const* const info = sSpellMgr->GetSpellInfo(healSpellId->Get());
