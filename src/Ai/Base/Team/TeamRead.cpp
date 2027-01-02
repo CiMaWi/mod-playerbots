@@ -611,30 +611,25 @@ ObjectGuid StrikeVictim(PlayerbotAI* botAI)
     Player* const bot = botAI->GetBot();
     if (!bot->InArena() || !Tune::Value(botAI, Tune::Key::SetupStrike, true) || !PlayerbotAI::IsHeal(bot))
         return ObjectGuid::Empty;
-    Setup const* const setup = SetupOf(botAI);
-    return setup && setup->call.moment == SetupRules::Moment::Strike ? ObjectGuid(setup->call.victim)
-                                                                     : ObjectGuid::Empty;
+    SpellInfo const* const heal = sSpellMgr->GetSpellInfo(SpellOf(botAI, MainSpellsOf(bot).heal));
+    Setup const* const setup = heal ? SetupOf(botAI) : nullptr;
+    if (!setup || setup->call.moment != SetupRules::Moment::Strike)
+        return ObjectGuid::Empty;
+    SetupRules::Striker striker;
+    striker.worst =
+        static_cast<float>(botAI->GetAiObjectContext()->GetValue<uint8>("health", "party member to heal")->Get()) /
+        100.0f;
+    striker.medium = static_cast<float>(sPlayerbotAIConfig.MediumHealth) / 100.0f;
+    striker.mana = static_cast<float>(bot->GetPower(POWER_MANA));
+    striker.healCost = static_cast<float>(heal->CalcPowerCost(bot, heal->GetSchoolMask()));
+    return SetupRules::StrikesAlong(striker) ? ObjectGuid(setup->call.victim) : ObjectGuid::Empty;
 }
 
 bool StrikesAlong(PlayerbotAI* botAI)
 {
     ObjectGuid const victim = StrikeVictim(botAI);
-    if (!victim)
-        return false;
-    Player* const bot = botAI->GetBot();
-    AiObjectContext* const context = botAI->GetAiObjectContext();
-    Unit const* const target = context->GetValue<Unit*>("current target")->Get();
-    SpellInfo const* const heal = sSpellMgr->GetSpellInfo(SpellOf(botAI, MainSpellsOf(bot).heal));
-    if (!heal)
-        return false;
-    SetupRules::Striker striker;
-    striker.strikes = true;
-    striker.onVictim = target && target->GetGUID() == victim;
-    striker.worst = static_cast<float>(context->GetValue<uint8>("health", "party member to heal")->Get()) / 100.0f;
-    striker.medium = static_cast<float>(sPlayerbotAIConfig.MediumHealth) / 100.0f;
-    striker.mana = static_cast<float>(bot->GetPower(POWER_MANA));
-    striker.healCost = static_cast<float>(heal->CalcPowerCost(bot, heal->GetSchoolMask()));
-    return SetupRules::StrikesAlong(striker);
+    Unit const* const target = victim ? botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get() : nullptr;
+    return target && target->GetGUID() == victim;
 }
 
 bool StrikeGoes(PlayerbotAI* botAI)
