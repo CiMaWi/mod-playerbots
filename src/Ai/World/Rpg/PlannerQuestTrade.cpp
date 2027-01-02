@@ -52,7 +52,7 @@ std::vector<QuestTrade::Lack> LacksOf(Player* bot, PlayerbotAI* botAI, QuestReco
             continue;
         AuctionIndex::ItemEntry const* const entry = market ? market->Find(item->ItemId) : nullptr;
         QuestTrade::Lack lack{item->ItemId, objective.count, entry ? entry->typical.unitPrice : 0u,
-                              static_cast<uint32>(item->SellPrice)};
+                              QuestTrade::PayoutOf(item->SellPrice, std::max(item->BuyPrice, 0))};
         if (whole)
             *whole += QuestTrade::WeightOf(lack) * lack.units;
         lack.units = QuestTrade::UnitsLacking(objective.count, GuildBankStore::InBags(bot, item->ItemId),

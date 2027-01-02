@@ -35,8 +35,15 @@ struct Lack
     std::uint32_t item{0};
     std::uint32_t units{0};
     std::uint32_t typicalEach{0};  // the market's typical unit price; 0: none known
-    std::uint32_t payoutEach{0};   // what a vendor pays for one
+    std::uint32_t payoutEach{0};   // what a vendor pays for one (PayoutOf)
 };
+
+// What a vendor pays for one, for the guess of an unknown price (GUESS_OF_PAYOUT). Nothing for what an enchanter draws
+// from gear (q9121's crystals): then its template's price stands for the guess, or it would weigh a copper
+inline std::uint32_t PayoutOf(std::uint32_t sellPrice, std::uint32_t buyPrice)
+{
+    return sellPrice ? sellPrice : static_cast<std::uint32_t>(static_cast<float>(buyPrice) / GUESS_OF_PAYOUT);
+}
 
 // A unit's worth to the bot, copper
 struct Want

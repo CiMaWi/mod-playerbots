@@ -228,6 +228,15 @@ void Prices()
     std::vector<Want> const guessed = WantsOf({{1, 2, 0, 100}, {2, 2, 0, 0}}, 1604);
     Check(guessed.size() == 2 && guessed[0].worthEach == 800 && guessed[1].worthEach == 2,
           "without a price the vendor's payout guides it, and a worthless item still has a worth");
+    // Quest 9122 with its crystals held, the shard (a vendor pays nothing for it, its template's price is 6 gold)
+    // lacking and never seen at the auction
+    Lack const shard{20725, 1, 0, PayoutOf(0, 60000)};
+    std::vector<Want> const unseen = WantsOf({shard}, 120000, 110000);
+    Check(unseen.size() == 1 && unseen[0].worthEach == 65454,
+          "an item no vendor pays for weighs its template's price, not a copper");
+    Check(!Takes({shard}, 59999, 100000, 0, 0) && Takes({shard}, 60000, 100000, 0, 0),
+          "so the quest is not taken as if it were free");
+    Check(PayoutOf(70, 60000) == 70 && PayoutOf(0, 0) == 0, "a vendor's own payout stands");
     Check(WantsOf(lacks, 0).empty() && WantsOf({}, 100).empty(), "nothing to pay with or to buy: no want");
     Check(WantsOf({{1, 1, 100, 0}}, 1000, 1000)[0].worthEach == 100,
           "the last unit gets its part, not the whole budget");
