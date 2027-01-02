@@ -1158,6 +1158,14 @@ void RewardCounts()
     Check(!covers(60, 1), "an item that the quest does not pay is not covered");
 }
 
+// What gives a quest its event when its giver answers the accept
+void SceneOrTrigger()
+{
+    Check(!SceneGivesEvent(true, false), "a trigger quest is explored, not read as the giver's scene");
+    Check(SceneGivesEvent(true, true), "a trigger quest with an escort stays with the scene");
+    Check(SceneGivesEvent(false, false) && SceneGivesEvent(false, true), "the scene of another quest stays");
+}
+
 // Three creatures that share their spawns give one area three times (q9051): it takes one of the places
 void SameAreas()
 {
@@ -1282,6 +1290,7 @@ int main()
     RewardCounts();
     Revivals();
     SameAreas();
+    SceneOrTrigger();
     Hubs(idx);
     Guards(idx);
     Determinism(idx, input);

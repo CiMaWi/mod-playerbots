@@ -189,6 +189,10 @@ bool AreaUsable(AreaPoint const& area, std::uint8_t team, HasSkill hasSkill)
            !(area.notTeams & (1u << (team & 1u)));
 }
 
+// Whether the giver's scene gives a quest its event. An area trigger completes a trigger quest: the scene is then only
+// talk, unless the giver starts an escort
+inline bool SceneGivesEvent(bool triggerQuest, bool escort) { return !triggerQuest || escort; }
+
 // WT35a: the source kinds of an item objective (a bit per SourceKind) and the creatures its seek looks for. Both
 // take the sources a place is built from: above the chance floor, with spawns. The seek takes the corpses, the
 // likeliest first, or the skinned creatures when the item has no corpse source; at most SEEK_ENTRIES

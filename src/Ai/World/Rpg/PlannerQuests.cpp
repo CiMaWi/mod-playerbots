@@ -551,6 +551,10 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                         !talkCredits.spawned.count(objective.target) &&
                         SummonsAtAccept(entry, questId, objective.target))
                         objective.talk = {TalkHow::Guard, 0, 0, factsOf(entry).second, entry};
+    std::unordered_set<uint32> explored;  // quests that an area trigger completes
+    for (uint32 trigger = 1; trigger < AREATRIGGER_ID_LIMIT; ++trigger)
+        if (uint32 const questId = sObjectMgr->GetQuestForAreaTrigger(trigger))
+            explored.insert(questId);
     // WT35g: an event quest's talker, the chain's last link after its use; WQC1: or the event's own work
     for (QuestRecord& record : input.quests)
         if (auto const scene = scenes.find(record.id); record.event == QuestEvent::Escort && scene != scenes.end())
@@ -572,7 +576,7 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                 record.eventUse.talk = {TalkHow::Beat, 0, 0, factsOf(giver->second).second, giver->second};
                 record.eventUse.seek = {giver->second};
             }
-            else if (scene != scenes.end())
+            else if (scene != scenes.end() && SceneGivesEvent(explored.count(record.id), escorts.count(record.id)))
                 record.eventUse.talk = {TalkHow::Guard, 0, 0, factsOf(scene->second).second, scene->second};
 
     // WT35h: the sides a giver or ender creature is hostile to, once per template (GiverHostility). Questing-3 QT45b:
