@@ -14,6 +14,7 @@
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
 #include "CombatTally.h"
+#include "ControlStrategy.h"
 #include "GroupClaimsBot.h"
 #include "Log.h"
 #include "Map.h"
@@ -31,7 +32,6 @@
 #include "SpellMgr.h"
 #include "ThreatManager.h"
 #include "Timer.h"
-#include "Tune.h"
 
 namespace
 {
@@ -204,7 +204,7 @@ Unit* LatePress(PlayerbotAI* botAI, std::string const& toolName)
             continue;
 
         // Nor a second silence on a healer a mate has silenced for the set-up: there was no cast to claim
-        if (bot->InArena() && Tune::Value(botAI, Tune::Key::SetupHold, true) && GroupClaims::Silences(tool) &&
+        if (GroupClaims::Silences(tool) && CcSetupHealer(botAI) == unit->GetGUID() &&
             GroupClaims::SeenSilence(botAI, unit))
             continue;
 

@@ -19,7 +19,7 @@
 // tests/setup-rules-selftest.cpp proves it: when the enemy healer is to be held and which of the two does it. The
 // victim is always the healer's partner. There is no commander: each bot answers for itself from its own view, and the
 // mate's goal to hold (GroupClaims::Intent::Hold) outranks what the bot computed. A caller writes that goal in the same
-// update in which it gets HoldNow or HoldNext, and ends it with every other answer and when its control has landed.
+// update in which it gets a moment it acts on, and ends it with every other answer and when its control has landed.
 //
 // What a bot may know. Of an enemy: TeamReadRules::Member, nothing of its cooldowns or its mana. Of the mate: the tools
 // of its class and spec, and that one is not ready after the bot saw it go out.
@@ -156,7 +156,10 @@ constexpr std::uint64_t DrawKey(std::uint32_t healerCounter, std::uint32_t nowMs
 // Cyclone, when it is the set-up's tool and the part is his, and for nothing else
 constexpr bool LeavesForm(bool tree, bool cyclone, bool part, bool key) { return tree && cyclone && part && key; }
 
-// A healer while its team's hold runs (Moment::Strike)
+// Whether the healer is held: the others strike his partner, also when the own control could follow
+constexpr bool HoldRuns(Moment moment) { return moment == Moment::Strike || moment == Moment::HoldNext; }
+
+// A healer while its team's hold runs (HoldRuns)
 struct Striker
 {
     float worst = 1.0f;       // health of the one of its team who needs a heal most

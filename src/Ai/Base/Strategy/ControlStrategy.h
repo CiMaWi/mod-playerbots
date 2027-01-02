@@ -63,6 +63,9 @@ public:
 // CC_OPTIONS named. mateOn: the other one of the pair fights him
 void CcSetupControls(PlayerbotAI* botAI, Player* of, Unit* healer, bool mateOn, SetupRules::Own& own);
 
+// The enemy healer of the bot's set-up, in an arena of two against two with setup.hold; empty: none
+ObjectGuid CcSetupHealer(PlayerbotAI* botAI);
+
 // "cc ready" -> "team cc": the bot's CC (PickCc over its known, ready rows) on the team's CC target: the moon in an
 // arena; elsewhere the player marked for control first; else the enemy player that ControlChoice.h picks
 class TacticCcStrategy : public Strategy

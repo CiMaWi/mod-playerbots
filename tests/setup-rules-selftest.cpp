@@ -273,6 +273,9 @@ void Fights()
     Check(strikes([](Striker& s) { s.worst = 0.65f; }) && !strikes([](Striker& s) { s.worst = 0.64f; }),
           "a mate under it is healed first");
     Check(!strikes([](Striker& s) { s.mana = 2999.0f; }), "mana for two heals is left after it");
+    Check(HoldRuns(Moment::Strike) && HoldRuns(Moment::HoldNext) && !HoldRuns(Moment::HoldNow) &&
+              !HoldRuns(Moment::Partner) && !HoldRuns(Moment::None) && !HoldRuns(Moment::Over),
+          "his team's hold runs until its end, also for who could hold him next");
 
     Facts facts = Fight();
     Call const call = Evaluate(facts, D);

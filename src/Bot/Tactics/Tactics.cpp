@@ -1135,7 +1135,7 @@ void RunCcSelftest(ChatHandler* handler)
             {"maim", CLASS_DRUID, DIMINISHING_CONTROLLED_STUN},
             {"freezing arrow", CLASS_HUNTER, DIMINISHING_DISORIENT},
         }};
-        bool present = CC_OPTION_COUNT == 31;
+        bool present = CC_OPTION_COUNT == 33;
         std::string missing;
         std::string groups;
         for (NewRow const& expected : NewRows)
@@ -1153,7 +1153,7 @@ void RunCcSelftest(ChatHandler* handler)
                                               groupName(spells[row].Group), groupName(expected.Group));
         }
 
-        check(present, Acore::StringFormat("not 31 rows, or a G4d row is missing or in another class: {}", missing));
+        check(present, Acore::StringFormat("not 33 rows, or a G4d row is missing or in another class: {}", missing));
         check(groups.empty(), Acore::StringFormat("a G4d row's DR group differs from the plan's: {}", groups));
 
         constexpr int8 Hex = CcOptionIndex("hex");

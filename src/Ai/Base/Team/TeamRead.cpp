@@ -598,8 +598,8 @@ Setup const* SetupOf(PlayerbotAI* botAI)
     SetupRules::Call const& call = store->setup.call;
     if (call.control != SetupRules::NO_CONTROL)
         store->setup.row = facts.own[0].controls[call.control].row;
-    // Only HoldNow is acted on: a goal for more would keep the mate from his own
-    if (call.moment == SetupRules::Moment::HoldNow)
+    // Only HoldNow is acted on, and only with setup.hold: a goal for more would keep the mate from his own
+    if (call.moment == SetupRules::Moment::HoldNow && Tune::Value(botAI, Tune::Key::SetupHold, true))
         GroupIntents::WriteHold(botAI, ObjectAccessor::GetUnit(*bot, ObjectGuid(call.healer)));
     else if (facts.own[0].goes)
         GroupIntents::WriteHold(botAI, nullptr);
@@ -613,7 +613,7 @@ ObjectGuid StrikeVictim(PlayerbotAI* botAI)
         return ObjectGuid::Empty;
     SpellInfo const* const heal = sSpellMgr->GetSpellInfo(SpellOf(botAI, MainSpellsOf(bot).heal));
     Setup const* const setup = heal ? SetupOf(botAI) : nullptr;
-    if (!setup || setup->call.moment != SetupRules::Moment::Strike)
+    if (!setup || !SetupRules::HoldRuns(setup->call.moment))
         return ObjectGuid::Empty;
     SetupRules::Striker striker;
     striker.worst =

@@ -610,6 +610,8 @@ void CcSetupControls(PlayerbotAI* botAI, Player* of, Unit* healer, bool mateOn, 
     }
 }
 
+ObjectGuid CcSetupHealer(PlayerbotAI* botAI) { return CcSetupNow(botAI).healer; }
+
 bool CcTacticActs(PlayerbotAI* botAI) { return CcHere(botAI, TacticId::Cc) && CcKnownAtSkill(botAI); }
 
 bool CcOldActionName(std::string_view name, bool crowdControlAction)
