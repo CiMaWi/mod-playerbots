@@ -2026,6 +2026,26 @@ inline FailureBook::Added NoteQuestFailure(BotGoals& goals, std::uint32_t quest,
     return NoteFailure(goals, failure, gameMs);
 }
 
+// Questing classic QC8 (QC.4): the ends that say the targets an order passed over were shut: danger by a way given up
+// at a creature (`wayBlocked`), and a dry one, which found no other target. A flight's danger says nothing of them
+constexpr bool EndsShut(QuestOrderEnd end, bool wayBlocked)
+{
+    return end == QuestOrderEnd::Dry || (end == QuestOrderEnd::Danger && wayBlocked);
+}
+
+// These quests want company now. Returns those that did not yet
+inline std::vector<std::uint32_t> NoteWantsCompany(BotGoals& goals, std::span<std::uint32_t const> quests,
+                                                   std::uint8_t level, std::uint64_t gameMs)
+{
+    std::vector<std::uint32_t> marked;
+    for (std::uint32_t const quest : quests)
+        if (FailureBook::Added const added =
+                NoteQuestFailure(goals, quest, FailureBook::Cause::WantsCompany, level, gameMs);
+            added.written && !added.renewed)
+            marked.push_back(quest);
+    return marked;
+}
+
 // The quests an order is about, each once
 inline std::vector<std::uint32_t> QuestsOf(QuestOrder const& order)
 {

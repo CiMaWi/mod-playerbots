@@ -512,6 +512,52 @@ void MergeRules()
 
 // --- The hand-built worlds
 
+// Whether an order of the route works field needs of the quest
+bool WorksField(std::vector<QuestOrder> const& orders, std::uint32_t quest)
+{
+    for (QuestOrder const& order : orders)
+        for (QuestOrderNeed const& need : order.expected)
+            if (need.quest == quest && need.objective != ORDER_HAND_IN && need.objective != ORDER_TAKE)
+                return true;
+    return false;
+}
+
+// Questing classic QC8 (QC.4): a quest whose targets were shut is left out of a lone bot's route, as its own and as a
+// group of one's, and is ordinary work of two, the plan a lone newcomer's join is weighed on; finished, it is handed in
+void CompanyQuest()
+{
+    World world;
+    for (std::uint32_t id = 1; id <= 3; ++id)
+    {
+        world.Node(id, 300.0f * static_cast<float>(id - 1));
+        if (id > 1)
+            world.Link(id - 1, id);
+    }
+    world.Spawn(2, FIRST_CREATURE, 8);
+    world.Npc(3, FIRST_NPC);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 6}}, FIRST_NPC, FIRST_NPC);
+    Check(world.Plant(), "company: the graph plants");
+    std::vector<Bot> bots = {MakeBot(world, 11, 10, 1, {Slot(FIRST_QUEST)}),
+                             MakeBot(world, 12, 10, 1, {Slot(FIRST_QUEST)})};
+    auto const own = [&world](Bot const& bot)
+    {
+        NodeRoute::Search const search = GroupRoute::MemberSearch(world.graph, bot.snapshot.route, {}, 1);
+        return GoalRoute::Build(world.graph, *world.targets, search, bot.snapshot, bot.context, bot.situation).orders;
+    };
+    auto const plan = [&world](std::vector<Bot> const& of)
+    { return GroupRoute::Build(world.graph, *world.targets, MembersOf(world, of)).route.orders; };
+    Check(WorksField(own(bots[0]), FIRST_QUEST) && WorksField(plan({bots[0]}), FIRST_QUEST),
+          "company: without a mark a lone bot works the quest");
+    for (Bot& bot : bots)
+        bot.situation.companyQuests = {FIRST_QUEST};
+    Check(own(bots[0]).empty() && plan({bots[0]}).empty(),
+          "company: marked, a lone bot's route has no work of it (mutants: not filtered in either build)");
+    Check(WorksField(plan(bots), FIRST_QUEST), "company: two bots work it, each marked and alone until now");
+    Bot member = bots[0];
+    member.snapshot.groupSize = 2;
+    Check(WorksField(own(member), FIRST_QUEST), "company: a grouped bot's own route keeps it");
+}
+
 // Nodes 1 to 4 in a line, 300 yd apart; eight wolves at node 3, an NPC at node 4 who gives and ends quest 100 (six
 // wolves). Two members at node 1 hold it, one with four done
 void SharedKill()
@@ -4062,6 +4108,7 @@ int main(int argc, char** argv)
     if (argc > 1)
         seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     MergeRules();
+    CompanyQuest();
     SharedKill();
     SpawnsForAll();
     HelpOrder();

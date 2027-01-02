@@ -2357,10 +2357,12 @@ inline ClassQuests::Route ClassQuestRoute(Snapshot const& bot, RouteContext cons
 }
 
 // Whether the route may give a held quest a stop: the route's own filters (QuestFields::Needs), less the quests given
-// up, set aside or away. A trip for one it leaves out would end at a place where the bot has no order
+// up, set aside, away or waiting for company. A trip for one it leaves out would end at a place where the bot has no
+// order
 inline bool RouteWorks(Snapshot const& bot, QuestIndex const& quests, Situation const& situation, QuestSlot const& slot)
 {
-    if (Take::Holds(situation.setAsideQuests, slot.quest) || Take::Holds(situation.awayQuests, slot.quest))
+    if (Take::Holds(situation.setAsideQuests, slot.quest) || Take::Holds(situation.awayQuests, slot.quest) ||
+        WaitsForCompany(situation, slot.quest, bot.groupSize))
         return false;
     QuestFields::Pricing pricing;
     pricing.level = bot.level;

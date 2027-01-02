@@ -477,6 +477,23 @@ void NoteCreatures(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, 
     LogCreatureMarks(bot, goals, "shut", marked);
     ++botAI->planner.stateVersion;  // a job out from before would list the nodes the mark closes
 }
+
+// Questing classic QC8 (QC.4): the order ended because targets of these quests were shut: a lone bot leaves them until
+// it has a group or is two levels higher, with a row for each that it did not leave yet
+void NoteCompany(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, std::vector<uint32> quests,
+                 QuestOrderEnd end)
+{
+    std::erase_if(quests, [bot](uint32 quest) { return bot->GetQuestStatus(quest) != QUEST_STATUS_INCOMPLETE; });
+    std::vector<uint32> const marked = GoalApply::NoteWantsCompany(goals, quests, bot->GetLevel(), GameMs());
+    if (marked.empty())
+        return;
+    ++botAI->planner.stateVersion;  // a job out from before would list their needs
+    if (!WorldLog::Active())
+        return;
+    for (uint32 const quest : marked)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "wants_company", QuestOrderEndName(end),
+                           bot->GetGroup() ? static_cast<float>(bot->GetGroup()->GetMembersCount()) : 1.0f, {}, quest);
+}
 }  // namespace
 
 void NoteKilledBy(PlayerbotAI* botAI, uint32 creature)
@@ -523,6 +540,8 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrderRun const& run, QuestOrderEnd end)
     // Awareness-7 AZ13 (AZ.6): what the end says of the creatures that shut the order's ways
     if (route)
         NoteCreatures(botAI, bot, goals, run, GoalApply::CreatureSaysOf(end, wayBlocked, !run.shutBy.empty()), at);
+    if (route && GoalApply::EndsShut(end, wayBlocked))
+        NoteCompany(botAI, bot, goals, QuestFieldExec::ShutQuests(run), end);
     SettleFailures(bot, goals);
     // Groups and guilds WS17c (WS.48): a questing member's route order that ended without success (dry, time, danger,
     // unreached, a stall) at its group's held stop ends that stop (`failed`). A help order (no own need of the bot's
@@ -596,6 +615,8 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrderRun const& run, StatusEnd::Outc
     // Awareness-7 AZ13 (AZ.6): what the end says of the creatures that shut the order's ways
     if (route)
         NoteCreatures(botAI, bot, goals, run, GoalApply::CreatureSaysOf(outcome, wayBlocked, !run.shutBy.empty()), at);
+    if (route && wayBlocked)
+        NoteCompany(botAI, bot, goals, QuestFieldExec::PlaceQuests(order), QuestOrderEnd::Danger);
     SettleFailures(bot, goals);
     // WS17c: as an order's own failed end; a help order's fails no stop (OnOrderEnd)
     if (route && (state.purposeBits & STATE_PURPOSE_KIND_BIT) && !QuestFieldExec::HelpOnly(order))

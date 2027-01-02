@@ -442,6 +442,7 @@ struct Situation
     std::vector<std::uint32_t> givenUpQuests;                 // sorted: QuestLog::Record::givenUp (WU21a, WQ34)
     std::vector<std::uint32_t> setAsideQuests;                // sorted: the route's alone (FailureBook::QuestsRefused)
     std::vector<std::uint32_t> awayQuests;                    // sorted: an ender or a giver away, targets dead
+    std::vector<std::uint32_t> companyQuests;                 // sorted: no work for a lone bot (WaitsForCompany)
     std::vector<std::uint32_t> trainerTaught;                 // sorted: the table's spells the class trainer teaches
     std::vector<std::pair<std::uint32_t, float>> classBonus;  // PlanGoals fills: (quest, bonus in quests), sorted
     std::vector<ClassTrip> classTrips;                        // PlanGoals fills: to the next place of each bonus quest
@@ -496,6 +497,14 @@ struct Situation
     // (Playerbots.QuestGroup.LevelGap, the live job's; its default here): the slots are counted at its floor
     std::uint8_t eliteGap{4};
 };
+
+// Questing classic QC8 (QC.4): whether the quest's work waits until the bot has a group. Its targets were shut for the
+// bot; a route of several lists it like any other, so a group gains by it. Not one the bot was told to do (CN.74)
+inline bool WaitsForCompany(Situation const& situation, std::uint32_t quest, std::uint32_t groupSize)
+{
+    return groupSize <= 1 && quest != situation.onlyQuest &&
+           std::binary_search(situation.companyQuests.begin(), situation.companyQuests.end(), quest);
+}
 
 // The member that asks for its questing group (WS3b, dungeons WD26): the asker of the group's purpose at Ready
 // (assembly adds to its group); never another member, so one group asks once

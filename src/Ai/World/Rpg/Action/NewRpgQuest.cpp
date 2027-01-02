@@ -139,11 +139,21 @@ std::vector<Planner::QuestSlot> LogSlots(Player* bot)
     return slots;
 }
 
+// Questing classic QC8 (QC.4): less, for a lone bot, the quests that want company: a held route may still list them,
+// and an order for another quest would seek the targets that were shut. Not one it was told to do (as WaitsForCompany)
 std::vector<Planner::QuestFields::Need> LogNeeds(Player* bot, Planner::QuestIndex const& index)
 {
-    std::shared_ptr<Planner::QuestLog::Record const> const record =
-        NewRpgHelpers::OrderRecord(GET_PLAYERBOT_AI(bot), bot);
-    return SlotNeeds(bot, index, LogSlots(bot), record->givenUp);
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    std::shared_ptr<Planner::QuestLog::Record const> const record = NewRpgHelpers::OrderRecord(botAI, bot);
+    std::vector<uint32> waiting = bot->GetGroup() ? std::vector<uint32>{} : Planner::CompanyQuests(botAI);
+    if (botAI->planner.goals)
+        std::erase(waiting, Planner::GoalApply::OnlyQuestOf(*botAI->planner.goals));
+    if (waiting.empty())
+        return SlotNeeds(bot, index, LogSlots(bot), record->givenUp);
+    std::vector<uint32> leftOut;
+    std::set_union(record->givenUp.begin(), record->givenUp.end(), waiting.begin(), waiting.end(),
+                   std::back_inserter(leftOut));
+    return SlotNeeds(bot, index, LogSlots(bot), leftOut);
 }
 
 // Whether the bot can still take a quest an order expects it to take (questing WQ18b): not in its log, not handed

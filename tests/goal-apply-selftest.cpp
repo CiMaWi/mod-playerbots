@@ -932,6 +932,64 @@ ReplayResult ReplayOrders(std::span<ReplayedOrder const> orders, bool asRecorded
     return result;
 }
 
+// Questing classic QC8 (QC.4): an order that ended because its targets were shut marks their quests as wanting company
+void CompanyMarks()
+{
+    namespace X = Planner::QuestFieldExec;
+    using Word = QuestOrderWord;
+    using End = QuestOrderEnd;
+    using Quests = std::vector<std::uint32_t>;
+    constexpr std::uint64_t AT = 1000;
+    auto const closed = [](BotGoals const& goals, std::uint8_t level)
+    { return FailureBook::CompanyQuests(goals.failures, level, [](std::uint32_t) { return false; }, AT); };
+
+    // Two targets' quests and one only handed in; quest 4 is a mate's
+    QuestOrderRun run;
+    run.order =
+        OrderAt(0, 0, Word::Field, {{1, 0, 3}, {2, 1, 1}, {3, ORDER_HAND_IN, 1}, {4, 0, 0, 2}, {5, ORDER_TAKE, 1}});
+    run.marks = {{1, 10, 0}, {2, 20, 0}};
+    Check(X::PlaceQuests(run.order) == Quests{1, 2},
+          "company: a way to the place shuts the bot's own field quests (mutants: the hand-in, the take, the mate's)");
+    X::NoteShut(run, 2);
+    X::NoteShut(run, 2);
+    Check(X::ShutQuests(run) == Quests{2}, "company: a target passed over shuts its own quest alone, once");
+    X::Note(run.marks, 1, 11);
+    bool const other = X::ShutQuests(run) == Quests{2};
+    X::Note(run.marks, 2, 21);
+    bool const credited = X::ShutQuests(run).empty();
+    X::NoteShut(run, 2);
+    Check(other && credited && X::ShutQuests(run) == Quests{2},
+          "company: a credit of the quest after the pass takes it back, a pass after the credit counts again");
+
+    // Which ends say so: danger by a way given up at a creature, and a dry one (with targets passed over)
+    bool none = EndsShut(End::Danger, true) && EndsShut(End::Dry, false) && !EndsShut(End::Danger, false);
+    for (End const end :
+         {End::Done, End::Time, End::Stall, End::Replaced, End::Arrived, End::NoEnder, End::Bags, End::EnderAway})
+        none = none && !EndsShut(end, false);
+    Check(none, "company: a flight's danger and every other end mark no quest");
+
+    BotGoals goals;
+    bool const first = NoteWantsCompany(goals, Quests{1, 2}, 10, AT) == Quests{1, 2};
+    bool const again = NoteWantsCompany(goals, Quests{2}, 10, AT + 1).empty();
+    FailureBook::RefusedQuests const refused = FailureBook::QuestsRefused(
+        goals.failures, 10, [](std::uint32_t) { return false; }, [](std::uint32_t) { return true; }, AT);
+    Check(first && again && closed(goals, 10) == Quests{1, 2} && closed(goals, 11) == Quests{1, 2} &&
+              closed(goals, 12).empty() && refused.aside.empty() && refused.held.empty(),
+          "company: the mark is told once and holds until the bot is two levels higher");
+    FailureBook::Credit(goals.failures, 1, AT + 2);
+    Check(closed(goals, 10) == Quests{2}, "company: a credit ends its quest's mark");
+
+    // An ordinary death on such an order marks no quest, twice by one creature neither
+    BotGoals died;
+    for (std::uint32_t at : {1000u, 2000u})
+    {
+        FailedAt when = FailedWhen(1, at);
+        when.level = 10;
+        NoteKilledBy(died, Quests{1}, run.order.node, 77, when);
+    }
+    Check(!died.failures.entries.empty() && closed(died, 10).empty(), "company: a death marks no quest");
+}
+
 void CreatureReplays()
 {
     for (auto const& [bot, orders] : {std::pair<char const*, std::span<ReplayedOrder const>>{"2694", REPLAY_2694},
@@ -6013,6 +6071,7 @@ int main()
     DangerMemory();
     DangerEntries();
     CreatureReplays();
+    CompanyMarks();
     DangerSpanLapse();
     DangerPredicate();
     HealFirst();

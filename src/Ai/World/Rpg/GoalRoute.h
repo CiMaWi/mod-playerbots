@@ -207,7 +207,7 @@ inline void PriceMoves(std::vector<Goals::RoutePlan>& farRoutes, TravelGraph con
 struct Listing
 {
     QuestFields::Pricing pricing;
-    std::vector<std::uint32_t> notWorked;  // given up, set aside and away
+    std::vector<std::uint32_t> notWorked;  // given up, set aside, away and waiting for company
     std::vector<std::uint32_t> notTaken;   // given up and away (its giver is gone)
     std::uint32_t triedQuest{0};           // CN.79: Situation::triedQuest
     std::vector<std::uint32_t> inLog;
@@ -253,6 +253,16 @@ inline Listing ListingOf(Snapshot const& bot, RouteContext const& context, Goals
               [](DangerNode const& a, DangerNode const& b) { return a.node < b.node; });
     std::sort(listing.remembered.creatures.begin(), listing.remembered.creatures.end());
     return listing;
+}
+
+// Questing classic QC8 (QC.4): the quests that wait for company give a lone bot's route no need. A route of several
+// members never calls it
+inline void LeaveForCompany(Listing& listing, Goals::Situation const& situation, std::uint32_t groupSize)
+{
+    for (std::uint32_t const quest : situation.companyQuests)
+        if (Goals::WaitsForCompany(situation, quest, groupSize) && !Take::Holds(listing.notWorked, quest))
+            listing.notWorked.insert(std::lower_bound(listing.notWorked.begin(), listing.notWorked.end(), quest),
+                                     quest);
 }
 
 // The take rules' facts of the bot; elite and group quests only those its listing's party holds against (WS3a)
@@ -728,6 +738,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
         begun = Meter::Clock::now();
     QuestIndex const& index = *context.quests;
     Listing listing = ListingOf(bot, context, situation, depth);
+    LeaveForCompany(listing, situation, bot.groupSize);
     AskParts parts;
     NodeRoute::Ask ask = AskOf(bot, context, situation, depth, listing, parts, meter);
     SetOwnArea(ask, graph);

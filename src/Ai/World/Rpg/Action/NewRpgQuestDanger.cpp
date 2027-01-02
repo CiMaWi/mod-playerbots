@@ -74,6 +74,9 @@ bool NewRpgDoQuestAction::EndsInDanger(NewRpgInfo::DoQuest& data)
         botAI->GetTravel().NoteBlocked(shut);
         // a held target's every walk is to it, the one its attack ordered too
         bool const toTarget = !data.held.targetGuid.IsEmpty();
+        // Questing classic QC8: what the order's end may say of these quests (Planner::OnOrderEnd)
+        if (toTarget && !data.held.assist)
+            Planner::QuestFieldExec::NoteShut(run, data.questId);
         WorldPosition const aim =
             run.waitSpot ? WorldPosition(run.order.mapId, run.waitX, run.waitY, run.waitZ) : data.pos;
         float const pointYards =
@@ -94,6 +97,9 @@ bool NewRpgDoQuestAction::EndsInDanger(NewRpgInfo::DoQuest& data)
                 return true;
             }
         }
+        if (!toTarget)
+            for (uint32 const quest : Planner::QuestFieldExec::PlaceQuests(run.order))
+                Planner::QuestFieldExec::NoteShut(run, quest);
     }
     // Planner-8 PQ14b: a flight's danger of the order's time takes the event (RaiseForOrder), and the place is
     // dangerous

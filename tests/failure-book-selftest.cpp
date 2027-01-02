@@ -854,12 +854,69 @@ void CheckCreatures(Counts& counts, std::uint64_t start)
                      std::string(ended[0].why) == "credit" && level.size() == 1 && std::string(level[0].why) == "level",
                  "creatures: the mark's end by a credit and by a level is told, once (mutant: TellsEnd without it)");
 }
+
+// Questing classic QC8 (QC.4): a quest whose targets were shut waits for company: a lone bot's work only, without an
+// end of its own, until the bot is two levels higher, earns a credit of it or drops it
+void CheckCompany(Counts& counts, std::uint64_t start)
+{
+    Failure failure;
+    failure.subject = {SubjectKind::Quest, QUEST};
+    failure.cause = Cause::WantsCompany;
+    failure.level = LEVEL;
+    Subject const subject = failure.subject;
+    auto const marked = [&]()
+    {
+        Book book;
+        Add(book, failure, start);
+        return book;
+    };
+    Book book = marked();
+    std::uint64_t const weeks = start + 30ull * 24 * 60 * MINUTE;
+    counts.Check(Refused(book, subject, Lone(), start) && Refused(book, subject, StrongLone(), start) &&
+                     Refused(book, subject, Lone(), weeks),
+                 "company: a lone bot leaves the quest, strong or not, and no time ends it");
+    counts.Check(!Refused(book, subject, InParty(WEAK), start) && !Refused(book, subject, HandIn(), start),
+                 "company: a party works it, and a lone bot hands it in");
+    counts.Check(Refused(book, subject, Lone(LEVEL + 1), start) && !Refused(book, subject, Lone(LEVEL + 2), start),
+                 "company: it waits one level up and is open two levels up (mutant: ends at the next level)");
+    Level(book, LEVEL + 1);
+    bool const kept = book.entries.size() == 1;
+    Level(book, LEVEL + 2);
+    counts.Check(kept && book.entries.empty(), "company: the book drops it two levels up");
+
+    Added const again = [&]()
+    {
+        Book twice = marked();
+        return Add(twice, failure, start + MINUTE);
+    }();
+    counts.Check(again.written && again.renewed && !again.giveUp, "company: a second mark renews the first");
+    Book credited = marked();
+    Credit(credited, OTHER_QUEST, start + 1);
+    bool const other = credited.entries.size() == 1;
+    Credit(credited, QUEST, start + 1);
+    counts.Check(other && credited.entries.empty(), "company: a credit of the quest ends it, one of another does not");
+    Book dropped = marked();
+    LeftLog(dropped, QUEST);
+    counts.Check(dropped.entries.empty(), "company: a quest that left the log is forgotten");
+
+    auto const ready = [](std::uint32_t quest) { return quest == OTHER_QUEST; };
+    Book both = marked();
+    Failure done = failure;
+    done.subject.id = OTHER_QUEST;
+    Add(both, done, start);
+    RefusedQuests const refused = QuestsRefused(both, LEVEL, ready, [](std::uint32_t) { return true; }, start);
+    counts.Check(CompanyQuests(both, LEVEL, ready, start) == std::vector<std::uint32_t>{QUEST} &&
+                     CompanyQuests(both, LEVEL + 2, ready, start).empty(),
+                 "company: its own list, without a quest that is ready to hand in");
+    counts.Check(refused.aside.empty() && refused.held.empty(),
+                 "company: it is neither set aside nor held, which would shut a party's route too");
+}
 }  // namespace
 
 int main()
 {
     Counts counts;
-    counts.Check(std::size(CAUSES) == 14, "fourteen causes");
+    counts.Check(std::size(CAUSES) == 15, "fifteen causes");
     // The second start lets every pause and window run across 2^32 ms, the third lies past it
     for (std::uint64_t const start : {std::uint64_t{1000}, WRAP - 5 * MINUTE, WRAP + MINUTE})
     {
@@ -872,6 +929,7 @@ int main()
         CheckReads(counts, start);
         CheckQuests(counts, start);
         CheckCreatures(counts, start);
+        CheckCompany(counts, start);
     }
     std::printf("failure book selftest: %d passed, %d failed\n", counts.passed, counts.failed);
     return counts.failed ? 1 : 0;

@@ -295,6 +295,9 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrderRun const& run, StatusEnd::Outc
 // shut`, OnOrderEnd and OnOrderFailed). While the mark holds, one more death or shut order closes its node at once. The
 // bot's map thread; O(the book)
 void NoteKilledBy(PlayerbotAI* botAI, std::uint32_t creature);
+// Questing classic QC8 (QC.4): the open quests of the bot that want company (FailureBook::CompanyQuests), sorted,
+// whether or not it has a group now. A thread of the bot's map; O(the book)
+std::vector<std::uint32_t> CompanyQuests(PlayerbotAI* botAI);
 // Groups-guilds WS18g (WS.65): an errand trip's status ended. While the route's running order is the member's share of
 // its group's service stop, a finished trip that gave something of its needs (GoalApply::ServiceGave) ends it done, a
 // finished one that gave none or a failure (FailsOrder) ends it failed, and the route goes on either way; any other end

@@ -756,6 +756,8 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
             listings.back().remembered = {};
         }
     }
+    if (alone)
+        GoalRoute::LeaveForCompany(listings.front(), *members.front().situation, lead.groupSize);
     // WS16b: each member alone, a party of one (ListingOf), and the side, the bot alone or the party; WS17e
     // (WS.50): the party of the members not away; groups-2 GR13: the person adds nothing to it
     std::vector<EliteQuest::Party> soloParties;

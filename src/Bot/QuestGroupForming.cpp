@@ -143,6 +143,14 @@ bool Questing(Player* bot, bool logToo)
     return open;
 }
 
+// Questing classic QC8 (QC.4): a quest that waits for company is a reason to group, so a bot that left one may be asked
+// though it runs no quest order now. Both bots' map thread
+bool WantsCompany(Player* bot)
+{
+    PlayerbotAI* const ai = GET_PLAYERBOT_AI(bot);
+    return ai && !Planner::CompanyQuests(ai).empty();
+}
+
 // A join is a moment of every member's planner (WS.34): the moment `group` (reason opportunity_group) and a plan asked
 void MarkGroupMoment(Group* group)
 {
@@ -323,7 +331,7 @@ bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInpu
         }
         else
         {
-            if (!Questing(other, false) || (sight && awaitsRespawn(other)))
+            if ((!Questing(other, false) && !WantsCompany(other)) || (sight && awaitsRespawn(other)))
                 return failed(4, "lone");
             fit = Rules::Fit(DungeonAsk::SeatOf(other), std::span<Rules::Seat const>(&mine, 1), config);
         }

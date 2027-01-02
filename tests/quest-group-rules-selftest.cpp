@@ -699,6 +699,12 @@ std::vector<Edit> Marks()
          "a quest set aside"},
         {[](Inputs& in)
          {
+             in.situation.companyQuests.push_back(403);
+             return true;
+         },
+         "a quest that wants company (QC8)"},
+        {[](Inputs& in)
+         {
              in.situation.remembered.dry.push_back(6);
              return true;
          },
@@ -773,6 +779,20 @@ void KeyStable()
     Check(KeyOf(credited, &index) == KeyOf(finished, &index), "credits past a done objective ask nothing");
     Check(KeyOf(credited, nullptr) == KeyOf(base, nullptr), "without the index a quest counts by its state alone");
     Check(KeyOf(base, &index) != KeyOf(base, nullptr), "the index's view is part of the key");
+}
+
+// Questing classic QC8 (QC.4): a quest that wants company is no work for a lone bot and ordinary work in a group, so
+// the shared plan gains by it; one the bot was told to do is worked alone too
+void CompanyRule()
+{
+    Planner::Goals::Situation situation;
+    situation.companyQuests = {5, 9};
+    auto const waits = [&situation](std::uint32_t quest, std::uint32_t groupSize)
+    { return Planner::Goals::WaitsForCompany(situation, quest, groupSize); };
+    Check(waits(5, 0) && waits(9, 1) && !waits(7, 0), "company: a lone bot leaves the marked quests and no other");
+    Check(!waits(5, 2) && !waits(9, 4), "company: a group ends the wait");
+    situation.onlyQuest = 5;
+    Check(!waits(5, 0) && waits(9, 0), "company: a quest the bot was told to do does not wait");
 }
 
 // Invariant 7: every change of a member that is walking or a credit short of its objective leaves the key, every
@@ -2403,6 +2423,7 @@ int main()
     FitTable();
     Search();
     HeldStop();
+    CompanyRule();
     KeyStable();
     KeySearch();
     HoldSearch();

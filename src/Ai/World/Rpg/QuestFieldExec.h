@@ -1589,6 +1589,41 @@ inline std::uint32_t QuestsCredited(std::span<QuestOrderMark const> marks)
         std::count_if(marks.begin(), marks.end(), [](QuestOrderMark const& mark) { return mark.gained > 0; }));
 }
 
+// Questing classic QC8 (QC.4): the field quests of the bot's own that the order's place is for, each once
+inline std::vector<std::uint32_t> PlaceQuests(QuestOrder const& order)
+{
+    std::vector<std::uint32_t> quests;
+    for (QuestOrderNeed const& need : order.expected)
+        if (need.objective != QuestFields::HAND_IN && need.objective != QuestFields::TAKE && !HelpNeed(need) &&
+            std::find(quests.begin(), quests.end(), need.quest) == quests.end())
+            quests.push_back(need.quest);
+    return quests;
+}
+
+inline std::uint32_t GainedOf(std::span<QuestOrderMark const> marks, std::uint32_t quest)
+{
+    auto const mark =
+        std::find_if(marks.begin(), marks.end(), [quest](QuestOrderMark const& one) { return one.quest == quest; });
+    return mark == marks.end() ? 0 : mark->gained;
+}
+
+// A walk to a target of the quest, or to the order's place for it, was given up at a creature
+inline void NoteShut(QuestOrderRun& run, std::uint32_t quest)
+{
+    std::erase_if(run.shutQuests, [quest](QuestOrderShut const& shut) { return shut.quest == quest; });
+    run.shutQuests.push_back({quest, GainedOf(run.marks, quest)});
+}
+
+// The quests so noted that earned nothing since: a credit shows that the bot reaches targets of it
+inline std::vector<std::uint32_t> ShutQuests(QuestOrderRun const& run)
+{
+    std::vector<std::uint32_t> quests;
+    for (QuestOrderShut const& shut : run.shutQuests)
+        if (GainedOf(run.marks, shut.quest) == shut.gained)
+            quests.push_back(shut.quest);
+    return quests;
+}
+
 // The QuestOrder row's amount: place credits, way credits and minutes (12 bits each, capped) and the place's cell
 // (10 bits a coordinate, two's complement), then (questing-3 QT13) the plans' bits (ORDER_KEPT_FIRST,
 // ORDER_KEPT_WORKING, ORDER_ROUTE_REPLACED) at bit 56 and (consolidation-4 CN25b) why the order ended short of its

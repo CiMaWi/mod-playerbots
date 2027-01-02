@@ -227,6 +227,16 @@ FailureBook::RefusedQuests QuestsNow(Player* bot, GoalApply::BotGoals& goals)
     return refused;
 }
 
+std::vector<uint32> CompanyQuests(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    if (!botAI->planner.goals || !bot)
+        return {};
+    return FailureBook::CompanyQuests(
+        botAI->planner.goals->failures, bot->GetLevel(),
+        [bot](uint32 quest) { return bot->GetQuestStatus(quest) != QUEST_STATUS_INCOMPLETE; }, GameMs());
+}
+
 GoalApply::FailedAt FailedNow(Player* bot) { return {LogNow(bot), getMSTime(), GameMs(), bot->GetLevel()}; }
 
 GoalApply::ErrandAt ErrandNow(Player* bot) { return {GameMs(), bot->GetLevel(), bot->GetMoney()}; }

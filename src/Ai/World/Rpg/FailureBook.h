@@ -34,7 +34,9 @@ constexpr std::uint32_t GIVE_UP_IN_ROW = 3;               // the third away in a
 constexpr std::uint32_t CLOSING_DEATHS = 2;               // to one kind of creature (AZ.6)
 constexpr std::uint32_t CLOSING_ENDS = 3;                 // orders in a row that one kind of creature ended (BA.3)
 constexpr std::size_t MAX_COUNTS = 32;
-constexpr std::size_t MARK_NODES = 8;  // that a mark names; one more takes the oldest's place
+constexpr std::uint8_t LEVELS_HELD = 1;          // a Pause::Levels entry holds at this many more (QC.4)
+constexpr std::uint64_t NO_END_MS = 1ull << 48;  // its pause; PhaseOf doubles it, so not the type's maximum
+constexpr std::size_t MARK_NODES = 8;            // that a mark names; one more takes the oldest's place
 
 // The kinds do not share one number space: a goal key and a giver's guid each use all 64 bits
 enum class SubjectKind : std::uint8_t
@@ -87,6 +89,7 @@ enum class Cause : std::uint8_t
     GiverGone,      // dead or away
     OrderInPlace,   // an order without a node ended on the spot
     CreatureThere,  // the creature killed the bot or shut the ways of its orders again and again
+    WantsCompany,   // an order ended because the quest's targets were shut (QC.4): a lone bot leaves it
     Count
 };
 
@@ -102,7 +105,8 @@ enum class Pause : std::uint8_t
 {
     Doubles,  // 10, 20, 40, 80 min
     Respawn,  // until the respawn, at most FIRST_PAUSE_MS; an unknown one holds that long
-    InRow     // as Respawn; the count in a row outlives the hold and says when to give up
+    InRow,    // as Respawn; the count in a row outlives the hold and says when to give up
+    Levels    // no time ends it: until the bot is LEVELS_HELD + 1 levels higher, where any other ends at the next
 };
 
 // What ends an entry early, as bits
@@ -148,6 +152,7 @@ inline constexpr std::array<Row, static_cast<std::size_t>(Cause::Count)> CAUSES 
     {"giver_gone",      Bit(Kind::Giver),  Pause::InRow,   NOTHING,  Answer::Shut,    Answer::Shut,    Answer::Shut},
     {"order_in_place",  ORDER_SUBJECTS,    Pause::Doubles, NOTHING,  Answer::Shut,    Answer::Shut,    Answer::Shut},
     {"creature_there",  Bit(Kind::Creature), Pause::Doubles, NOTHING, Answer::Shut,    Answer::Shut,    Answer::Open},
+    {"wants_company",   Bit(Kind::Quest),  Pause::Levels,  CREDIT,   Answer::Shut,    Answer::Open,    Answer::Open},
 }};
 // clang-format on
 
@@ -252,6 +257,8 @@ namespace Detail
 {
 inline std::uint64_t EndOf(Failure const& failure, std::uint32_t repeats, std::uint64_t nowMs)
 {
+    if (RowOf(failure.cause).pause == Pause::Levels)
+        return nowMs + NO_END_MS;
     bool const known = failure.endsMs && *failure.endsMs > nowMs;  // a past end says nothing of this failure
     if (RowOf(failure.cause).pause != Pause::Doubles)
         return known ? std::min(*failure.endsMs, nowMs + FIRST_PAUSE_MS) : nowMs + FIRST_PAUSE_MS;
@@ -340,7 +347,7 @@ inline Added Add(Book& book, Failure failure, std::uint64_t nowMs)
     entry.cause = failure.cause;
     entry.quests = failure.quests;
     entry.nodes = failure.nodes;
-    entry.level = failure.level;
+    entry.level = static_cast<std::uint8_t>(failure.level + (row.pause == Pause::Levels ? LEVELS_HELD : 0));
     entry.fight = failure.fight;
     entry.price = failure.price;
     entry.writtenMs = failure.writtenMs;
@@ -648,7 +655,8 @@ RefusedQuests QuestsRefused(Book const& book, std::uint8_t level, Ready const& r
         if (entry.cause == Cause::GiverGone && Refuses(entry, {level, Question::Work, false, {}}, nowMs))
             std::copy_if(entry.quests.begin(), entry.quests.end(), std::back_inserter(refused.held),
                          [&inLog](std::uint32_t quest) { return !inLog(quest); });
-        if (entry.subject.kind != SubjectKind::Quest)
+        // One that wants company is shut for a lone bot only (CompanyQuests)
+        if (entry.subject.kind != SubjectKind::Quest || entry.cause == Cause::WantsCompany)
             continue;
         std::uint32_t const quest = static_cast<std::uint32_t>(entry.subject.id);
         if (Refuses(entry, {level, ready(quest) ? Question::HandIn : Question::Work, false, {}}, nowMs))
@@ -660,6 +668,21 @@ RefusedQuests QuestsRefused(Book const& book, std::uint8_t level, Ready const& r
         quests->erase(std::unique(quests->begin(), quests->end()), quests->end());
     }
     return refused;
+}
+
+// Questing classic QC8 (QC.4): the quests whose work waits until the bot has a group, sorted. They are open to a group,
+// so they are not among QuestsRefused. `ready(quest)`: no work of it is left
+template <typename Ready>
+std::vector<std::uint32_t> CompanyQuests(Book const& book, std::uint8_t level, Ready const& ready, std::uint64_t nowMs)
+{
+    std::vector<std::uint32_t> quests;
+    for (Entry const& entry : book.entries)
+        if (std::uint32_t const quest = static_cast<std::uint32_t>(entry.subject.id);
+            entry.cause == Cause::WantsCompany &&
+            Refuses(entry, {level, ready(quest) ? Question::HandIn : Question::Work, false, {}}, nowMs))
+            quests.push_back(quest);
+    std::sort(quests.begin(), quests.end());
+    return quests;
 }
 
 // The zones whose gathering the book refuses, sorted

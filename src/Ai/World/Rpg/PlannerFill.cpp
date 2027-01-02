@@ -1198,6 +1198,7 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     FailureBook::RefusedQuests refused = QuestsNow(bot, goals);
     inputs.situation.setAsideQuests = std::move(refused.aside);
     inputs.situation.awayQuests = std::move(refused.held);
+    inputs.situation.companyQuests = CompanyQuests(botAI);
     // planner-9 PR5 (PR.4): nor is a finished quest worked whose reward the game refuses for more than room; it stays
     // in the log and the next plan asks again
     std::vector<std::uint32_t>& aside = inputs.situation.setAsideQuests;

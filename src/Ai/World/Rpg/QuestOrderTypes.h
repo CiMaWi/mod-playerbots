@@ -260,6 +260,12 @@ struct QuestOrderMark
     std::uint32_t gained{0};
 };
 
+struct QuestOrderShut
+{
+    std::uint32_t quest{0};
+    std::uint32_t gained{0};  // QuestOrderMark::gained when a walk was last given up
+};
+
 constexpr std::size_t ORDER_CREDIT_STAMPS = 16;  // WQ23: the last credits' times kept for the rate
 
 // WQ19a: the executor's state of a running order (NewRpgInfo::DoQuest::order; QuestFieldExec.h reads it). Times are
@@ -412,6 +418,9 @@ struct QuestOrderRun
     // Awareness-7 AZ13 (AZ.6): the entries of the creatures the order's walks were given up at, passed-over targets and
     // spots and its trip's legs too, each once (QuestFieldExec::NoteShutBy)
     std::vector<std::uint32_t> shutBy;
+    // Questing classic QC8 (QC.4): the quests whose targets, or whose place, no walk of the order reached, each with
+    // the credits it had then (QuestFieldExec::NoteShut)
+    std::vector<QuestOrderShut> shutQuests;
     // Groups-guilds WS20e2: the order's party take wrote its row (`quest_exec party_take`, one an order)
     bool partyTaken{false};
     // Groups and guilds WS16d-2, WS18d: the last look of the sight trigger at a camp moment (getMSTime, 0: none)
