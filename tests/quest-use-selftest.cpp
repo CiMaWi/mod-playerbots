@@ -470,6 +470,11 @@ void Credits()
     in.spells.push_back(Spell(42323, UseTarget::OBJECT | UseTarget::UNIT, {{23720, false, false}}));
     in.items.push_back({11145, 33061, 42323, {186287}});
     quests.push_back(Quest(11145, {{UseGoalKind::Kill, 23720}}));
+    // One key on several objects, each a goal of its own, and one object no goal names (q8889, q553)
+    in.spells.push_back(Spell(31614, UseTarget::OBJECT));
+    in.items.push_back({8889, 24337, 31614, {180916, 180919, 180920, 180999}});
+    quests.push_back(
+        Quest(8889, {{UseGoalKind::Object, 180916}, {UseGoalKind::Object, 180919}, {UseGoalKind::Object, 180920}}));
     // A creature nearby is the last resort: the spell's focus keeps the rule
     UseSpell brazier = Spell(39999, UseTarget::SELF, {{17702, false, false}}, 1451, {185296});
     brazier.nearYards = 5.0f;
@@ -568,6 +573,12 @@ void Credits()
     rule = only(11145);
     Check(rule.objective == 0 && rule.kind == UseKind::Object && rule.entries == std::vector<std::uint32_t>{186287},
           "q11145: the key is used on the cage, for the prisoner's goal");
+    std::vector<QuestUseRule> const keyed = RulesOf(table, 8889);
+    Check(keyed.size() == 3 && keyed[0].objective == 0 &&
+              keyed[0].entries == std::vector<std::uint32_t>{180916, 180999} && keyed[1].objective == 1 &&
+              keyed[1].entries == std::vector<std::uint32_t>{180919} && keyed[2].objective == 2 &&
+              keyed[2].entries == std::vector<std::uint32_t>{180920} && keyed[2].kind == UseKind::Object,
+          "q8889: each goal's own object is the key's target for it (mutant: every object for the first goal)");
     rule = only(9999);
     Check(rule.kind == UseKind::Focus,
           "a spell with a focus is used at its focus, not at a creature it asks for nearby");

@@ -201,6 +201,10 @@ inline Refusal RefusalOf(ItemUse::Cause cause)
     return index < REFUSALS.size() ? REFUSALS[index] : Refusal::GiveUp;
 }
 
+// Questing-classic QC9: whether a refusal that ends the need gives its quest up too. Not a place the item refuses: the
+// bot stands outside the item's own area, and the route's next order may stand in it (q11169)
+constexpr bool GivesQuestUp(ItemUse::Cause cause) { return cause != ItemUse::Cause::Place; }
+
 // After a refusal with `tries` refusals at this target before it: a retriable cause is passed over at the last try
 inline Refusal AfterRefusal(ItemUse::Cause cause, std::uint8_t tries)
 {

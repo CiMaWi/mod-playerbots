@@ -362,6 +362,9 @@ void Chains(Impl const& impl)
           "q9303: the owlkin used on turns into the unspawned credit (left by the kill step while not hostile)");
     Check(dead->objectives[0].brings == UseBrings::Credit && !impl.chains(dead->objectives[0]),
           "a use on the objective's own creature has no kill step");
+    Check(RefusalOf(ItemUse::Cause::Place) == Refusal::GiveUp && !GivesQuestUp(ItemUse::Cause::Place) &&
+              GivesQuestUp(ItemUse::Cause::NoCharges) && GivesQuestUp(ItemUse::Cause::Engine),
+          "q11169: a place the item refuses ends the need for the order and keeps the quest (mutant: given up)");
     QuestObjective item = aquantion;
     item.kind = ObjectiveKind::Item;
     Check(!impl.chains(item), "an item objective has no kill step");

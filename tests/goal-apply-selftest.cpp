@@ -5728,6 +5728,21 @@ void OnlyQuest()
     bool const bounded =
         WaitsForPlan(works, true, NOW) && !WaitsForPlan(works, true, NOW + PLAN_WAIT_MS) && PlanFits(works);
     Check(bounded && gives(works) == TOLD, "only quest: its plan's order starts, and the wait has its bound again");
+    // Questing-classic QC9 (q10723): the route's next order is a hand-in the quest is not ready for, so the step after
+    // a use that gave one credit of three gives none, and the ask held at that end is owed
+    BotGoals partly = told();
+    TakePlan(partly, planFor(TOLD, OTHER), 2);
+    EndPlanWait(partly);
+    bool const nothing =
+        NextOrderOnMap(partly, [](QuestOrderNeed const&) { return false; }, {}, 0, true).step == RouteStep::Done;
+    Check(nothing && ToldQuestGoesOn(partly, true, false) && ToldQuestGoesOn(partly, false, true) &&
+              !ToldQuestGoesOn(partly, false, false),
+          "only quest: the goal goes on with a new plan where an order's end held the ask, and ends where the new plan "
+          "gives nothing either (mutant: it ends at the first step without an order)");
+    BotGoals alone;
+    alone.slot.Set(own);
+    BeginRun(alone, ownKey, 5);
+    Check(!ToldQuestGoesOn(alone, true, true), "only quest: the bot's own route goal ends as before");
     // A pressing need in the held plan switches the bot's own route goal at a checkpoint, not the told quest's
     auto pressed = std::make_shared<Goals::GoalPlan>(*planFor(TOLD, TOLD));
     Goals::Option need;

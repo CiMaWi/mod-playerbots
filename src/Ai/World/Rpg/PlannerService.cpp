@@ -1182,6 +1182,14 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot)
         if (goals.run.running && GoalApply::RunsRoute(current) && GoalApply::AwaitsPlan(goals) &&
             (state.pending || state.snapshotDue))
             return {false, true, "awaits_plan"};
+        // Questing-classic QC9: a told quest's goal waits for that quest's next plan
+        if (bool const jobComing = state.pending || state.snapshotDue;
+            GoalApply::ToldQuestGoesOn(goals, heldAsk.has_value(), jobComing))
+        {
+            if (!jobComing)
+                state.AskPlan(ASK_STATUS_END, Asker::StatusEnd);
+            return {false, true, "plan_wait"};
+        }
         if (std::exchange(goals.route.resumeWord, nullptr))
             NoteResumeNotStarted(bot, current, GoalApply::Executor::Route);
         if (goals.run.running && !Goals::IsInterlude(current.kind))

@@ -22,6 +22,7 @@
 #include "QuestCallRules.h"
 #include "QuestExecRules.h"
 #include "QuestFetchRules.h"
+#include "QuestFieldExec.h"
 #include "QuestFields.h"
 #include "QuestPlaceFixture.h"
 
@@ -66,6 +67,8 @@ constexpr std::uint32_t Q_CALLED = 13;   // a creature to kill that the quest's 
 constexpr std::uint32_t HIDDEN = 5000;   // + the quest: its hidden source
 constexpr std::uint32_t VIA = 6000;      // + the quest: what the act is done at
 constexpr std::uint32_t FOCUS = 7000;
+constexpr std::uint32_t ITEM_SET_DOWN = 8000;
+constexpr std::uint32_t FOE = 8001;
 
 std::uint32_t ItemOf(std::uint32_t quest) { return 1000 + (quest == Q_OTHER ? Q_ACCEPT : quest); }
 
@@ -381,6 +384,34 @@ void Calls()
           "any call awaited; a refused one is not");
     Check(!QC::Awaits(calls, 4, at + 1000 + QC::AGAIN_MS), "a call is awaited for 60 s");
 }
+
+// Where the item of an act at the order's place is used (q11169: an objective keeps its four largest areas, its foes
+// stand at many nodes more)
+void Spots()
+{
+    QuestObjective objective;
+    objective.bring = {BringHow::Item, {ITEM_SET_DOWN}, 0.0f, true};
+    objective.seek = {FOE};
+    objective.areas = {{MAP, 500.0f, 0.0f, 10.0f, 5.0f, 1}};
+    QuestOrderRun run;
+    run.order.mapId = MAP;
+    run.order.x = 450.0f;
+    run.waitSpot = 3;
+    run.waitX = 440.0f;
+    std::optional<AreaPoint> const area = QuestFieldExec::BringSpot(objective, run, 100.0f);
+    Check(area && area->x == 500.0f, "the objective's area within the node's reach");
+    run.order.x = 2000.0f;
+    run.waitX = 2010.0f;
+    run.waitZ = 7.0f;
+    std::optional<AreaPoint> const foes = QuestFieldExec::BringSpot(objective, run, 100.0f);
+    Check(foes && foes->mapId == MAP && foes->x == 2010.0f && foes->z == 7.0f,
+          "q11169: without one, an item set down among its foes is used at the foes' drawn place (mutant: nowhere)");
+    objective.bring.first = false;
+    Check(!QuestFieldExec::BringSpot(objective, run, 100.0f), "another act needs its own place");
+    objective.bring.first = true;
+    run.waitSpot = 0;
+    Check(!QuestFieldExec::BringSpot(objective, run, 100.0f), "no place drawn: none");
+}
 }  // namespace
 
 int main()
@@ -392,6 +423,7 @@ int main()
     Seeks(index);
     Turns();
     Calls();
+    Spots();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

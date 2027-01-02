@@ -453,7 +453,8 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
             if (result.cause == ItemUse::Cause::NotReady)
                 data.useWaitMs = ItemUse::CooldownLeftMs(bot, result.spellId, via);
             if (Planner::QuestExec::RefusalOf(result.cause) == Planner::QuestExec::Refusal::GiveUp)
-                CloseWorked(data, Planner::QuestExec::GiveUpWord(result.cause));
+                CloseWorked(data, Planner::QuestExec::GiveUpWord(result.cause),
+                            Planner::QuestExec::GivesQuestUp(result.cause));
             return false;
         }
     }
@@ -477,27 +478,18 @@ bool NewRpgDoQuestAction::WorkBring(NewRpgInfo::DoQuest& data)
         return false;
     std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     float const reach = Planner::QuestFieldExec::ViewOf(nodes.get()).reachYards;
-    // The objective of a need this can still work, with the order's nearest area of it; nullptr for none
+    // The objective of a need this can still work, with its place at the order (BringSpot); none: no such place
     Planner::QuestObjective const* objective = nullptr;
-    auto const areaOf = [&](Planner::QuestOrderOpen const& open) -> Planner::AreaPoint const*
+    auto const areaOf = [&](Planner::QuestOrderOpen const& open) -> std::optional<Planner::AreaPoint>
     {
         Planner::QuestRecord const* const record = index->Find(open.quest);
         if (!open.left || Planner::QuestFieldExec::StandClosed(open.refusals) || !record ||
             open.objective >= Planner::QuestExec::ObjectiveCount(*record))
-            return nullptr;
+            return std::nullopt;
         objective = &Planner::QuestExec::ObjectiveAt(*record, open.objective);
         if (objective->bring.how == BringHow::None)
-            return nullptr;
-        Planner::AreaPoint const* nearest = nullptr;
-        float nearestYards = reach;
-        for (Planner::AreaPoint const& area : objective->areas)
-            if (float const yards = std::hypot(area.x - run.order.x, area.y - run.order.y);
-                area.mapId == run.order.mapId && yards <= nearestYards)
-            {
-                nearest = &area;
-                nearestYards = yards;
-            }
-        return nearest;
+            return std::nullopt;
+        return Planner::QuestFieldExec::BringSpot(*objective, run, reach);
     };
     auto const acted = [&data](Planner::QuestOrderOpen const& open)
     { return data.broughtAt && open.quest == data.broughtQuest && open.objective == data.broughtObjective; };
@@ -517,7 +509,7 @@ bool NewRpgDoQuestAction::WorkBring(NewRpgInfo::DoQuest& data)
         Planner::QuestOrderOpen& open = data.order.open[need];
         if (alone && !acted(open))
             continue;
-        Planner::AreaPoint const* const nearest = areaOf(open);
+        std::optional<Planner::AreaPoint> const nearest = areaOf(open);
         if (!nearest || Planner::BringsAtTarget(objective->bring.how))
             continue;
         bringOpen = true;

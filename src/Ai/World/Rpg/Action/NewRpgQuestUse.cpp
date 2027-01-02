@@ -645,7 +645,8 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     switch (Planner::QuestExec::AfterUseRefusal(result.cause, data.held.useTries, go != nullptr, data.held.sightPoints))
     {
         case Planner::QuestExec::Refusal::GiveUp:
-            CloseWorked(data, Planner::QuestExec::GiveUpWord(result.cause));
+            CloseWorked(data, Planner::QuestExec::GiveUpWord(result.cause),
+                        Planner::QuestExec::GivesQuestUp(result.cause));
             return true;
         case Planner::QuestExec::Refusal::PassOver:
             if (go && result.cause == ItemUse::Cause::Sight)

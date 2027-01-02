@@ -947,6 +947,11 @@ private:
             rule.entries = item.lockObjects;
             rule.objective = GoalOf(quest, UseGoalKind::Object, rule.entries);
             rule.credits = spell.completes == quest.id;
+            // Questing-classic QC9: one key on several objects, each a goal of its own (q8889, q553): each goal keeps
+            // its own object (OtherGoals), as another's gives it nothing
+            named = rule.entries;
+            for (std::uint32_t const goal : OtherGoals(quest, rule, named))
+                std::erase(rule.entries, quest.goals[goal].second);
             if (rule.objective == USE_COMPLETES_QUEST && !rule.credits)
                 rule.objective = FollowingGoal(quest, item.itemId);
             return true;

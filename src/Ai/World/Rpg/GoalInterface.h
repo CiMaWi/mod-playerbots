@@ -2792,6 +2792,17 @@ inline bool StatusEndAsks(BotGoals& goals, StatusEnd::Outcome outcome, bool toId
 // a plan coming
 constexpr bool OwesAsk(bool askHeld, bool jobComing) { return askHeld && !jobComing; }
 
+// Questing-classic QC9: whether the goal of a told quest goes on at an idle step whose route gave no order. The held
+// plan may end in a hand-in that the credits so far do not open (q10723: each use gives one of three), so the quest's
+// own next plan decides: one that is coming, or the one the last order's end held back (OwesAsk). Ending here would
+// leave the quest half done, as the plan asked for after it is no longer that quest's. A plan that gives no order
+// either holds no ask, so the goal ends then
+inline bool ToldQuestGoesOn(BotGoals const& goals, bool askHeld, bool jobComing)
+{
+    Active const& goal = goals.slot.Query();
+    return goals.run.running && goal.onlyQuest && RunsRoute(goal) && (askHeld || jobComing);
+}
+
 // The order NextOrder gave could not start (its executor refused): the route gives it again at its next start
 inline void OrderNotStarted(BotGoals& goals)
 {

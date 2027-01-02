@@ -166,6 +166,28 @@ constexpr float PLACE_YARDS = 4.0f;
 // The yards within which the bot stands at its wait's place: the drawn place's, else the aim's
 inline float WaitYards(QuestOrderRun const& run) { return run.waitSpot ? PLACE_YARDS : POINT_YARDS; }
 
+// Where an act at the order's place, at no target, is done: the nearest of the objective's areas within `reach` of the
+// order's point. Questing-classic QC9 (q11169): an objective keeps its largest areas only, so a node of its foes may
+// have none; an item set down before its foes are fought (QuestBring::first) is then used at the drawn place, which is
+// at one of their spawns. None: nowhere at this order
+inline std::optional<AreaPoint> BringSpot(QuestObjective const& objective, QuestOrderRun const& run, float reach)
+{
+    AreaPoint const* nearest = nullptr;
+    float nearestYards = reach;
+    for (AreaPoint const& area : objective.areas)
+        if (float const yards = std::hypot(area.x - run.order.x, area.y - run.order.y);
+            area.mapId == run.order.mapId && yards <= nearestYards)
+        {
+            nearest = &area;
+            nearestYards = yards;
+        }
+    if (nearest)
+        return *nearest;
+    if (!objective.bring.first || !run.waitSpot)
+        return std::nullopt;
+    return AreaPoint{run.order.mapId, run.waitX, run.waitY, run.waitZ, 0.0f, 1};
+}
+
 inline float ArriveYards(QuestOrder const& order, NodeView const& view, bool aimNpc)
 {
     if (order.word == QuestOrderWord::Field && order.node && !aimNpc)
