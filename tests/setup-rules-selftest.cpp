@@ -261,7 +261,7 @@ void Fights()
     Check(call.moment == Moment::HoldNow && call.control == 0 && call.walk == 0.0f && call.healer == FOE_HEALER &&
               call.victim == FOE_DEALER,
           "who has the healer in reach holds him");
-    Check(At(facts, H) == Moment::Partner && Evaluate(facts, H).good, "the other one has the partner");
+    Check(At(facts, H) == Moment::Partner, "the other one has the partner");
 
     facts.own[D].count = 0;
     Check(At(facts, H) == Moment::HoldNow && Evaluate(facts, H).walk == 10.0f, "else the one who walks");
@@ -287,19 +287,30 @@ void Fights()
 
     facts = Fight();
     facts.enemy[0].health = 0.9f;
-    Check(At(facts, D) == Moment::Partner && !Evaluate(facts, D).good, "no good moment: only the partner");
+    Check(At(facts, D) == Moment::Partner, "no good moment: only the partner");
     facts.own[D].burstAgeS = 2.0f;
     Check(At(facts, D) == Moment::HoldNow, "a big cooldown on the partner is one");
     facts.own[D].fights = FOE_HEALER;
-    Check(At(facts, D) == Moment::Partner && !Evaluate(facts, D).good, "on the healer it is none");
+    Check(At(facts, D) == Moment::Partner, "on the healer it is none");
     facts.enemy[0].health = 0.4f;
-    Check(At(facts, D) == Moment::Partner && Evaluate(facts, D).good, "who fights the healer turns first");
+    Check(At(facts, D) == Moment::Partner, "who fights the healer turns first");
 
     facts = Fight();
     facts.contactAgeS = 2.0f;
     Check(At(facts, D) == Moment::Partner, "at the first contact the partner is known already");
     facts.contactAgeS = -1.0f;
-    Check(At(facts, D) == Moment::None, "before it nothing is");
+    Check(At(facts, D) == Moment::Partner, "before it the partner is known too");
+    facts.enemy[0].health = 0.4f;
+    facts.own[D].burstAgeS = 1.0f;
+    Check(At(facts, D) == Moment::Partner && At(facts, H) == Moment::Partner, "and no hold is called before the blow");
+    facts.enemy[1].heldS = 0.6f;
+    Check(At(facts, D) == Moment::None && At(facts, H) == Moment::None, "nor anything for a healer held by then");
+    facts.enemy[1].heldS = 0.0f;
+    Check(Named(Evaluate(facts, D)) == FOE_DEALER, "the named one is the partner");
+    facts.contactAgeS = 30.0f;
+    Check(At(facts, D) == Moment::HoldNow && Named(Evaluate(facts, D)) == FOE_DEALER, "with hold now too");
+    facts.enemy[1].heldS = 5.0f;
+    Check(Named(Evaluate(facts, D)) == 0, "a strike names nobody");
     facts = Fight();
     facts.own[D].controls[0].readyS = 4.0f;
     facts.own[H].count = 0;
@@ -565,7 +576,8 @@ int Replay(std::string const& file, Numbers const& numbers, bool forms)
             seconds["n first attacks: on the healer"] += row.first == 'h';
             seconds["n first attacks: on the healer, partner known"] += row.first == 'h' && known;
         }
-        if (known && calls[D].good && onHealer)
+        if (known && onHealer && row.facts.contactAgeS >= numbers.openingS &&
+            IsGood(row.facts, row.facts.enemy[1], false, numbers))
         {
             if (row.ms - lastTurn >= SAME_CASE_MS)
             {

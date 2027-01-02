@@ -29,6 +29,7 @@ constexpr std::size_t OCCASION_BYTES = 56 + MAX_OCCASION_NAME;
 constexpr std::size_t CLAIM_BYTES = 96;
 constexpr std::size_t INTERRUPT_BYTES = 88;
 constexpr std::size_t TEAM_BYTES = 120;
+constexpr std::size_t SETUP_BYTES = 96;
 
 constexpr std::size_t PLACE_BYTES = 162;
 constexpr std::size_t CAST_BYTES = 96;
@@ -206,6 +207,16 @@ inline std::string TeamJson(std::uint32_t ms, std::uint64_t unit, std::string_vi
 {
     return RowStart(ms, "team", unit) + ",\"phase\":\"" + std::string(phase) + "\",\"tgt\":" + std::to_string(target) +
            ",\"own\":" + std::to_string(own) + ",\"enemy\":" + std::to_string(enemy) + "}";
+}
+
+// The unit's answer on its team's set-up (PvP round 2, VZ16): the moment (SetupRules::MomentName), the row of the
+// control it would hold with (-1: none), the tenths of a yard to walk for it, and whether the answer without walks,
+// which it acts on, says the same
+inline std::string SetupJson(std::uint32_t ms, std::uint64_t unit, std::string_view moment, std::int32_t row,
+                             std::int32_t yards, bool same)
+{
+    return RowStart(ms, "setup", unit) + ",\"m\":\"" + std::string(moment) + "\",\"row\":" + std::to_string(row) +
+           ",\"yd\":" + std::to_string(yards) + ",\"same\":" + (same ? "1" : "0") + "}";
 }
 
 // The casts that ended on this thread and not by their caster, until the spell that ended them names itself. The core

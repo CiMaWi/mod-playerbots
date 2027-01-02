@@ -34,6 +34,7 @@
 #include "PlayerbotAIConfig.h"
 #include "PvpTestRecord.h"
 #include "ScriptMgr.h"
+#include "SetupRules.h"
 #include "SkillStrategy.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
@@ -93,6 +94,8 @@ size_t RowBytes(TraceKind kind)
             return MatchTraceRules::INTERRUPT_BYTES;
         case TraceKind::Team:
             return MatchTraceRules::TEAM_BYTES;
+        case TraceKind::Setup:
+            return MatchTraceRules::SETUP_BYTES;
         case TraceKind::Death:
         default:
             return DeathBytes;
@@ -535,6 +538,10 @@ std::string TraceRowJson(TraceRow const& row)
             return MatchTraceRules::TeamJson(
                 row.Ms, row.Guid, TeamReadRules::PhaseName(static_cast<TeamReadRules::Phase>(row.Extra)), row.Other,
                 static_cast<int32>(row.X * 10.0f), static_cast<int32>(row.Y * 10.0f));
+        case TraceKind::Setup:
+            return MatchTraceRules::SetupJson(
+                row.Ms, row.Guid, SetupRules::MomentName(static_cast<SetupRules::Moment>(row.Extra)),
+                static_cast<int32>(row.Spell) - 1, static_cast<int32>(row.X * 10.0f), row.Extra2 != 0);
         case TraceKind::Death:
         default:
             return Acore::StringFormat("{{\"t\":{},\"k\":\"death\",\"u\":{},\"by\":{}}}", row.Ms, row.Guid, row.Other);
@@ -740,6 +747,22 @@ void MatchTrace::OnTeamPhase(Player* bot, uint8 phase, ObjectGuid unit, float ow
     PushRow(key, row);
 }
 
+void MatchTrace::OnSetup(Player* bot, uint8 moment, int row, float walk, bool same)
+{
+    uint32 const key = ArenaKeyOf(bot);
+    if (!key)
+        return;
+
+    TraceRow trace;
+    trace.Kind = TraceKind::Setup;
+    trace.Guid = bot->GetGUID().GetCounter();
+    trace.Extra = moment;
+    trace.Extra2 = same ? 1 : 0;
+    trace.Spell = static_cast<uint32>(row + 1);
+    trace.X = walk;
+    PushRow(key, trace);
+}
+
 std::string MatchTrace::StatusText()
 {
     size_t live = 0;
@@ -808,7 +831,8 @@ bool MatchTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*args*
     MatchTrace trace(record.MatchId, 1, 20000, 4194304);
     TraceKind const kinds[] = {TraceKind::Pos,   TraceKind::CastStart, TraceKind::CastFinish, TraceKind::Cancel,
                                TraceKind::CcOn,  TraceKind::CcOff,     TraceKind::Action,     TraceKind::Occasion,
-                               TraceKind::Claim, TraceKind::Interrupt, TraceKind::Team,       TraceKind::Death};
+                               TraceKind::Claim, TraceKind::Interrupt, TraceKind::Team,       TraceKind::Setup,
+                               TraceKind::Death};
     uint32 ms = 0;
     for (TraceKind const kind : kinds)
     {

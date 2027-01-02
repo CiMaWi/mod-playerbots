@@ -507,6 +507,19 @@ void CountAgreement(PlayerbotAI* botAI, Store const& store)
             botAI->CountTactic(TacticCounter::TrSame);
     }
 }
+// The match trace's row of the second answer, when its moment, its control or its agreement with the first changes
+void TraceSetup(Player* bot, Store& store, SetupRules::Facts const& facts)
+{
+    SetupRules::Call const& whom = store.setup.whom;
+    int const row = whom.control != SetupRules::NO_CONTROL ? facts.own[0].controls[whom.control].row : -1;
+    Store::Traced const now{whom.moment, row, whom.moment == store.setup.call.moment};
+    Store::Traced& last = store.traced;
+    if (now.moment == last.moment && now.row == last.row && now.same == last.same)
+        return;
+    last = now;
+    MatchTrace::OnSetup(bot, static_cast<uint8>(now.moment), now.row, whom.walk, now.same);
+}
+
 }  // namespace
 
 Store* Of(PlayerbotAI* botAI) { return Current(botAI); }
@@ -530,7 +543,13 @@ Setup const* SetupOf(PlayerbotAI* botAI)
     store->setup = Setup{};
     SetupRules::Facts facts;
     if (SetupFacts(botAI, *store, nowMs, facts))
-        store->setup.call = SetupRules::Evaluate(facts, 0, SetupRules::InReach());
+    {
+        // Before the first blow nothing is done yet: only whom to fight is known
+        if (facts.contactAgeS >= 0.0f)
+            store->setup.call = SetupRules::Evaluate(facts, 0, SetupRules::InReach());
+        store->setup.whom = SetupRules::Evaluate(facts, 0);
+    }
+    TraceSetup(bot, *store, facts);
     SetupRules::Call const& call = store->setup.call;
     if (call.control != SetupRules::NO_CONTROL)
         store->setup.row = facts.own[0].controls[call.control].row;

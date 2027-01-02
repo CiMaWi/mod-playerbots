@@ -36,6 +36,7 @@
 #include "SpellInfo.h"
 #include "Steering.h"
 #include "TargetValue.h"
+#include "TeamRead.h"
 #include "Timer.h"
 #include "Tune.h"
 #include "WorldLog.h"
@@ -603,7 +604,19 @@ TargetRules::Weights WeightsOf(PlayerbotAI* botAI)
     TargetRules::Weights weights;
     weights.healer = Tune::Value(botAI, Tune::Key::TargetHealer, weights.healer);
     weights.current = Tune::Value(botAI, Tune::Key::TargetKeep, weights.current);
+    if (!Tune::Value(botAI, Tune::Key::SetupTarget, botAI->GetBot()->InArena()))
+        weights.setup = 0.0f;
     return weights;
+}
+
+// Arenas of two against two: the enemy the team's set-up names (VZ16), 0 none. Asked with the key off too, so that the
+// match trace counts alike; without the hold (setup.hold) there is no set-up
+uint64 SetupVictim(PlayerbotAI* botAI)
+{
+    if (!botAI->GetBot()->InArena() || !Tune::Value(botAI, Tune::Key::SetupHold, true))
+        return 0;
+    TeamRead::Setup const* const setup = TeamRead::SetupOf(botAI);
+    return setup ? SetupRules::Named(setup->whom) : 0;
 }
 
 void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
@@ -663,6 +676,7 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
         return;
 
     TargetRules::WishBeforeTaste(std::span<Facts>(weighed.data(), weighedCount));
+    TargetRules::NameForSetup(std::span<Facts>(weighed.data(), weighedCount), weighedCurrent, SetupVictim(botAI));
     bool const hadTarget = state.target && getMSTimeDiff(state.lastMs, nowMs) < TargetPick::COMMITMENT_GAP_MS;
     TargetRules::Choice const choice = TargetRules::Pick(std::span<Facts const>(weighed.data(), weighedCount),
                                                          weighedCurrent, hadTarget, changedMs, WeightsOf(botAI));

@@ -30,7 +30,8 @@ constexpr uint32 SETUP_MS = 250;   // as often as a control is chosen
 // What the bot does for its team's set-up, and by which row of CC_OPTIONS (HoldNow, HoldNext)
 struct Setup
 {
-    SetupRules::Call call;
+    SetupRules::Call call;  // as if nobody walked for the hold: what the bot acts on
+    SetupRules::Call whom;  // with the walks: whom to fight (VZ16)
     std::uint8_t row = 0;
 };
 
@@ -72,6 +73,14 @@ struct Store
     Setup setup;
     uint32 setupMs = 0;
     bool setupRead = false;
+    // What the match trace was told of `whom` last
+    struct Traced
+    {
+        SetupRules::Moment moment = SetupRules::Moment::None;
+        int row = -1;
+        bool same = true;
+    };
+    Traced traced;
 
     // A counted match: the reading that was counted last; whoever asked for the readings, each is counted once
     struct Counted

@@ -41,6 +41,9 @@ int main()
     Check(TeamJson(1500, 11, "push", 22, 300, 45) ==
               R"({"t":1500,"k":"team","u":11,"phase":"push","tgt":22,"own":300,"enemy":45})",
           "a phase's row");
+    Check(SetupJson(1600, 11, "hold now", 3, 45, true) ==
+              R"({"t":1600,"k":"setup","u":11,"m":"hold now","row":3,"yd":45,"same":1})",
+          "a set-up's row, the yards in tenths");
     Check(InterruptJson(1400, 22, 11, 2060, 1766) ==
               "{\"t\":1400,\"k\":\"interrupt\",\"u\":22,\"by\":11,\"spell\":2060,\"with\":1766}",
           "a stopped cast names its author and both spells");
@@ -61,6 +64,7 @@ int main()
         Check(ClaimJson(ms, guid, what, guid, spell).size() + 1 <= CLAIM_BYTES, "claim bound");
     Check(InterruptJson(ms, guid, guid, spell, spell).size() + 1 <= INTERRUPT_BYTES, "interrupt bound");
     Check(TeamJson(ms, guid, "opening", guid, -10, 36000).size() + 1 <= TEAM_BYTES, "team bound");
+    Check(SetupJson(ms, guid, "hold next", -1, 36000, false).size() + 1 <= SETUP_BYTES, "set-up bound");
 
     // Places and casts (pvp repairs VX12a)
     Check(PlaceIntervalMs(true) == 100 && PlaceIntervalMs(false) == 1000, "a forced trace samples every 100 ms");

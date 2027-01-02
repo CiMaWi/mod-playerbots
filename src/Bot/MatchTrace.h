@@ -32,7 +32,8 @@ enum class TraceKind : uint8
     Occasion,
     Claim,
     Interrupt,
-    Team
+    Team,
+    Setup
 };
 
 // One event of a trace: plain values only (no strings, no game objects), formatted on the writer thread. Guid and
@@ -47,7 +48,8 @@ struct TraceRow
     // slowed; Speed: the run speed);
     // CastStart: With = the cast time in ms. Extra - Cancel: 1 = cancelled by the caster; CcOn/CcOff: the mechanic;
     // Action: the skill category; Occasion: its kind; Claim: MatchTraceRules::ClaimIndex; Team: TeamReadRules::Phase
-    // (X, Y: the sides' seconds)
+    // (X, Y: the sides' seconds); Setup: SetupRules::Moment (Extra2: 1 = the first answer says the same, Spell: the
+    // control's row + 1, X: yards to walk)
     uint8 Extra = 0;
     // Pos: mana %; CcOff: the AuraRemoveMode
     uint8 Extra2 = 0;
@@ -132,6 +134,9 @@ public:
     // The bot reads a new phase of its team's fight (TeamReadRules::Phase) about a unit (0 = none), with the seconds
     // until its own side and the enemy lose their next member (-1 = unknown)
     static void OnTeamPhase(Player* bot, uint8 phase, ObjectGuid unit, float ownS, float enemyS);
+    // The bot's answer with walks on its team's set-up changed (SetupRules::Moment): the row of CC_OPTIONS (-1: none)
+    // and the yards to walk for it, and whether the answer it acts on says the same
+    static void OnSetup(Player* bot, uint8 moment, int row, float walk, bool same);
 
     // The traces line of .playerbots matchlog status
     static std::string StatusText();

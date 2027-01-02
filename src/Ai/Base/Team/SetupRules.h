@@ -121,10 +121,35 @@ struct Call
     Moment moment = Moment::None;
     std::uint64_t victim = 0;
     std::uint64_t healer = 0;
-    bool good = false;                 // with Partner: the moment is there, so a turn to him in mid-fight pays
     std::size_t control = NO_CONTROL;  // HoldNow, HoldNext: an index of the reader's controls
     float walk = 0.0f;                 // and the yards to go for it
 };
+
+constexpr char const* MomentName(Moment moment)
+{
+    switch (moment)
+    {
+        case Moment::None:
+            return "none";
+        case Moment::Partner:
+            return "partner";
+        case Moment::HoldNow:
+            return "hold now";
+        case Moment::HoldNext:
+            return "hold next";
+        case Moment::Strike:
+            return "strike";
+        case Moment::Over:
+            return "over";
+    }
+    return "none";
+}
+
+// Whom the answer asks to fight (VZ16): the partner while he is the one or while the hold begins, else nobody
+constexpr std::uint64_t Named(Call const& call)
+{
+    return call.moment == Moment::Partner || call.moment == Moment::HoldNow ? call.victim : 0;
+}
 
 // A set-up is drawn once for each healer and stretch of time
 constexpr std::uint32_t DRAW_MS = 10000;
@@ -218,8 +243,10 @@ inline Call Evaluate(Facts const& facts, std::size_t self, Numbers const& number
                                   [&numbers](Own const& own) { return !own.member.alive || InDanger(own, numbers); });
     bool const held = healer.heldS > 0.0f;
     call.moment = going ? Moment::Over : Moment::None;
-    if (lost || !facts.thought || facts.contactAgeS < 0.0f)
+    if (lost || !facts.thought)
         return call;
+    // Before the first blow only the partner is known: a target is chosen then already, and nothing is held
+    bool const begun = facts.contactAgeS >= 0.0f;
 
     bool const good = facts.contactAgeS >= numbers.openingS && IsGood(facts, victim, going || held, numbers);
     std::array<Way, PAIR> ways;
@@ -232,12 +259,13 @@ inline Call Evaluate(Facts const& facts, std::size_t self, Numbers const& number
     Call acts;
     acts.victim = victim.unit;
     acts.healer = healer.unit;
-    acts.good = good;
     // Nobody breaks the hold: a dealer who fights the healer turns first
     bool const open = std::none_of(facts.own.begin(), facts.own.end(), [&healer](Own const& own)
                                    { return !own.member.healer && own.fights == healer.unit; });
     if (held)
     {
+        if (!begun)
+            return call;
         bool const next = good && mine && open && healer.heldS <= way.landS + numbers.handS;
         acts.moment = next ? Moment::HoldNext : Moment::Strike;
     }
