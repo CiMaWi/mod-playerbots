@@ -410,7 +410,8 @@ constexpr Row ROWS[] = {
     {"noway", Kind::Other, NOWAY,
      "a flight's entries (awareness-8 BA1b LookRound): the flight looks for no free way; nothing to apply"},
     {"standshot", Kind::Other, STANDSHOT,
-     "engine rule (awareness-8 BA3 ShotFromClosed): a melee bot shot from ground it may not enter stands there; "
+     "engine rule (awareness-8 BA3 ShotFromClosed, awareness-9 BE4b AnswersShooter): a melee bot shot from ground it "
+     "may not enter stands there, and so does a lone ranged bot that does its shooter no harm; "
      "nothing to apply"},
     {"followwait", Kind::Other, FOLLOWWAIT,
      "walk's choice (awareness-9 BE1c StepWalk): a party member in an instance never walks on past what shuts the way "
@@ -521,7 +522,8 @@ inline bool LeaveJudged(Set set) { return !(set & LEAVEHOLD); }
 inline bool Retreats(Set set) { return !(set & NORETREAT); }
 // a flight looks round for a free way only while this holds (awareness-8 BA1b: `noway`, the old arm)
 inline bool LooksForWay(Set set) { return !(set & NOWAY); }
-// a melee bot answers a shooter behind closed ground only while this holds (awareness-8 BA3: `standshot`, the old arm)
+// a melee bot answers a shooter behind closed ground, and a lone ranged bot one it does no harm to, only while this
+// holds (awareness-8 BA3, awareness-9 BE4b: `standshot`, the old arm)
 inline bool AnswersShot(Set set) { return !(set & STANDSHOT); }
 // a party member in an instance walks on after its leader only while this holds (awareness-9 BE1c: `followwait`, the
 // old arm)

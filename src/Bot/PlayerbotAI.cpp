@@ -2372,6 +2372,8 @@ void PlayerbotAI::ChangeEngineOnCombat()
     // The time a chosen fight has to begin starts anew (EngineRules::ChosenNotBegun)
     engineReadyMs = getMSTime();
     chosenNotBegun.Clear();
+    engineMemory.shooter = 0;
+    engineMemory.answers = false;
     // A respawned creature keeps its GUID
     aiObjectContext->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
 

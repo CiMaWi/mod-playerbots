@@ -144,9 +144,11 @@ void PlayerbotAI::DueEngineAsk(uint32 inMs)
     engineAskDue = true;
 }
 
+// Until combat begins, or while the bot walks up to one that shoots it (awareness-9 BE4b)
 bool PlayerbotAI::ChosenNotBegun() const
 {
-    return !chosenNotBegun.IsEmpty() && currentState == BOT_STATE_COMBAT && !bot->IsInCombat();
+    return !chosenNotBegun.IsEmpty() && currentState == BOT_STATE_COMBAT &&
+           (engineMemory.answers || !bot->IsInCombat());
 }
 
 void PlayerbotAI::NoteWay(ObjectGuid creature, bool noWay)
@@ -315,7 +317,21 @@ void PlayerbotAI::AskEngineRules()
                                              (facts.attackers[i].strikes && !Awareness::CastingOf(units[i]).casts);
         }
     }
-    chosenNotBegun = EngineRules::ChosenNotBegun(facts) ? victim->GetGUID() : ObjectGuid::Empty;
+    // awareness-9 BE4b: who is near a bot that fights from afar, and its health, are asked only before a shooter it did
+    // no harm to
+    std::uint64_t const measured = victim ? victim->GetGUID().GetRawValue() : 0;
+    if (facts.victimCreature && facts.flag && !facts.melee &&
+        (facts.victimStillMs >= EngineRules::UNANSWERED_MS || engineMemory.shooter == measured) &&
+        TestConstraints::AnswersShot(testConstraints) && !IsMelee(bot))
+    {
+        facts.victimShoots = victim->GetVictim() == bot && Awareness::CastingOf(victim->ToCreature()).casts;
+        facts.alone = facts.victimShoots && GetNearGroupMemberCount(sPlayerbotAIConfig.SightDistance) <= 1;
+        facts.hurt = bot->GetHealthPct() < sPlayerbotAIConfig.MediumHealth;
+        facts.beside = bot->IsWithinMeleeRange(victim);
+    }
+    engineMemory.answers = EngineRules::AnswersShooter(facts, engineMemory, measured);
+    bool const walksUp = engineMemory.answers || EngineRules::ChosenNotBegun(facts);
+    chosenNotBegun = walksUp ? victim->GetGUID() : ObjectGuid::Empty;
 
     // awareness-8 BA3b: a place none of the attackers that shoot sees. The search takes several asks
     Steering::HiddenWish hideFrom{.walk = HIDE_WALK_YARDS};
