@@ -86,6 +86,10 @@ struct NeedPlace
     // QS24b: the area's keys among the nodes' targets (AreaPoint's), by which a need no spawn places finds its nodes
     std::uint32_t trigger{0};
     std::vector<std::uint64_t> floors{};
+    // QC10: a place of an act or a trigger, which the node rows may not hold: the need then takes the node nearest it
+    // (NodeRoute::NodesOfNeed). Not set on a spawn's own place, which a node holds or none reaches
+    float z{0.0f};
+    bool byNearestNode{false};
 };
 
 // questing-2 QS.24: an item from more source creature kinds than this is a wide need: it brings no place (no node's
@@ -453,9 +457,12 @@ inline std::vector<NeedSource> SourcesOf(QuestIndex const& index, QuestRecord co
 inline std::vector<NeedPlace> PlacesOf(QuestObjective const& objective, std::uint8_t team)
 {
     std::vector<NeedPlace> places;
+    bool const act =
+        objective.bring.how != BringHow::None || objective.act.how != ActHow::None || objective.use != UseHow::None;
     for (AreaPoint const& area : objective.areas)
         if (team >= SIDES || !(area.notTeams & (1u << team)))
-            places.push_back({area.mapId, area.x, area.y, area.radius, area.trigger, area.floors});
+            places.push_back({area.mapId, area.x, area.y, area.radius, area.trigger, area.floors, area.z,
+                              area.floors.empty() && (act || area.trigger)});
     return places;
 }
 }  // namespace Detail

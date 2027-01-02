@@ -6084,6 +6084,53 @@ void GoalOnlyQuest()
     }
     context.quests = &f.index;
 
+    // QC10: a trigger's or an act's place that no node row holds takes the node nearest it, within the reach
+    constexpr std::uint32_t TRIGGER = 4095;
+    Planting::At const at = *f.p.Find(3);
+    gather.quests.push_back(MakeQuest(93, 900, {}));
+    gather.relations.push_back({93, CLERK, false, true});
+    gather.triggers = {{93, TRIGGER, at.map, at.x + 20.0f, at.y, at.z, 15.0f}};
+    QuestIndex const explored = QuestIndex::Build(gather);
+    context.quests = &explored;
+    Snapshot const walker = TakeFixture::Answered(GoalBot(10, 0, f.p.PlaceOf(1), {{93, 0, {}}}), context);
+    auto const placed = [&](std::uint16_t reach)
+    {
+        NodeTargetBuildRow row;
+        row.reachYards = reach;
+        NodeTargets held = NodeTargets::Build(row, f.p.rows, f.p.spawns);
+        std::vector<NodePlace> places;
+        for (Planting::At const& node : f.p.nodes)
+            places.push_back({node.id, node.map, node.x, node.y, node.z});
+        held.SetNodePlaces(std::move(places));
+        return held;
+    };
+    NodeTargets const near = placed(100);
+    Goals::Situation explore;
+    explore.onlyQuest = 93;
+    std::vector<QuestFields::Need> const open = GoalRoute::OnlyQuestNeeds(
+        GoalRoute::ListingOf(walker, context, explore, {}), explored, walker, walker.groupSize, 93);
+    NodeRoute::NeedNodes const taken =
+        open.size() == 1 ? NodeRoute::NodesOfNeed(near, open.front()) : NodeRoute::NeedNodes{};
+    Check(taken.atPlaces && taken.nodes == std::vector<std::uint32_t>{3},
+          "only quest: a trigger no row holds takes the node nearest it (mutant: no node, the order refused)");
+    Check(GoalRoute::WorksOnlyQuest(f.world.graph, near, walker, context, explore, 93) &&
+              !GoalRoute::WorksOnlyQuest(f.world.graph, placed(9), walker, context, explore, 93),
+          "only quest: the order of it is taken, and refused with no node within the reach (mutant: any node)");
+    if (open.size() == 1)
+    {
+        QuestFields::Need spawned = open.front();
+        spawned.places.front().byNearestNode = false;
+        Check(NodeRoute::NodesOfNeed(near, spawned).nodes.empty(),
+              "only quest: a spawn's own place that no node holds stays without one (mutant: every place)");
+    }
+    QuestObjective by = MakeObjective(ObjectiveKind::Kill, WOLF, 1, 0);
+    by.areas = {{MAP_A, 0.0f, 0.0f, 0.0f, 0.0f, 1}};
+    bool const plain = !QuestFields::Detail::PlacesOf(by, 0).front().byNearestNode;
+    by.bring.how = BringHow::Object;
+    Check(plain && QuestFields::Detail::PlacesOf(by, 0).front().byNearestNode,
+          "only quest: an act's spawn area is a place to walk to, a kill's is not (mutant: act not read)");
+    context.quests = &f.index;
+
     // CN.79: a listed quest is worked only for a test's order of it
     for (QuestRecord& quest : gather.quests)
         if (quest.id == 92)

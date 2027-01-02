@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <tuple>
@@ -188,6 +189,16 @@ struct NodeTargetsStats
     std::uint32_t unknownKindRows{0};
     std::uint32_t listedLeftOut{0};  // LeaveOutListed's count: the caller's
     std::uint32_t buildMs{0};        // the caller's
+};
+
+// A travel graph node's point, for a place that no row names (NodeTargets::NearestNode)
+struct NodePlace
+{
+    std::uint32_t node{0};
+    std::uint32_t mapId{0};
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
 };
 
 // Takes the listed spawns out of the gathered ones before Build and returns how many (PN43: no walk reaches them,
@@ -477,6 +488,40 @@ public:
         return WalkedYards(node, kind, key) >= 0;
     }
 
+    // QC10: the graph's nodes, once, before the publish (the graph is ready by then)
+    void SetNodePlaces(std::vector<NodePlace> places)
+    {
+        std::sort(places.begin(), places.end(), [](NodePlace const& a, NodePlace const& b)
+                  { return std::tie(a.mapId, a.x, a.node) < std::tie(b.mapId, b.x, b.node); });
+        _places = std::move(places);
+    }
+
+    // The node nearest a point, no farther than twice the dataset's reach (straight, in yards): a node holds a spawn
+    // within the reach of it, and an act's place where the graph is thin is a little farther off. The lower id of
+    // equals
+    std::optional<std::uint32_t> NearestNode(std::uint32_t mapId, float x, float y, float z) const
+    {
+        float const reach = 2.0f * static_cast<float>(_build.reachYards);
+        std::optional<std::uint32_t> nearest;
+        float best = reach * reach;
+        auto it = std::lower_bound(_places.begin(), _places.end(), std::make_pair(mapId, x - reach),
+                                   [](NodePlace const& node, std::pair<std::uint32_t, float> const& wanted)
+                                   { return std::tie(node.mapId, node.x) < std::tie(wanted.first, wanted.second); });
+        for (; it != _places.end() && it->mapId == mapId && it->x <= x + reach; ++it)
+        {
+            float const dx = it->x - x;
+            float const dy = it->y - y;
+            float const dz = it->z - z;
+            float const away = dx * dx + dy * dy + dz * dz;
+            if (away < best || (away == best && (!nearest || it->node < *nearest)))
+            {
+                best = away;
+                nearest = it->node;
+            }
+        }
+        return nearest;
+    }
+
     NodeTargetBuildRow const& BuildRow() const { return _build; }
     NodeTargetsStats const& Stats() const { return _stats; }
     NodeTargetsStats& MutableStats() { return _stats; }  // the caller's times, before the publish
@@ -485,7 +530,8 @@ public:
     {
         return sizeof(*this) + _members.capacity() * sizeof(NodeMember) + _supply.capacity() * sizeof(NodeSupply) +
                _byKey.capacity() * sizeof(KeyRef) + _byEntry.capacity() * sizeof(EntryRef) +
-               _rowNodes.capacity() * sizeof(std::uint32_t) + _spots.capacity() * sizeof(Spot);
+               _rowNodes.capacity() * sizeof(std::uint32_t) + _spots.capacity() * sizeof(Spot) +
+               _places.capacity() * sizeof(NodePlace);
     }
 
 private:
@@ -520,6 +566,7 @@ private:
     std::vector<KeyRef> _byKey;            // by (kind, key, node)
     std::vector<EntryRef> _byEntry;        // by (kind, entry, node)
     std::vector<std::uint32_t> _rowNodes;  // every row's node id, joined or not, sorted and unique: the refusal's
+    std::vector<NodePlace> _places;        // by (map, x, node)
     NodeTargetBuildRow _build;
     NodeTargetsStats _stats;
 };

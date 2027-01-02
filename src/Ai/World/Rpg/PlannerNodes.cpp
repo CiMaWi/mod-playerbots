@@ -127,6 +127,14 @@ void FinishNodeTargets()
         SetReason(NodeTargetsState::Refused, refusal);
         return;
     }
+    std::vector<NodePlace> places;
+    places.reserve(graph.NodeCount());
+    for (uint32 at = 0; at < graph.NodeCount(); ++at)
+    {
+        TravelGraphNode const& node = graph.GetNode(at);
+        places.push_back({node.id, node.mapId, node.x, node.y, node.z});
+    }
+    nodes->SetNodePlaces(std::move(places));
     NodeTargetsStats const& s = nodes->Stats();
     LOG_INFO("playerbots",
              "Quest node targets {} published: {} nodes with members, {} members ({} creature, {} object, {} "

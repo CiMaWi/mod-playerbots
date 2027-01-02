@@ -301,6 +301,12 @@ inline NeedNodes NodesOfNeed(NodeTargets const& targets, Need const& need)
             for (std::uint64_t const key : place.floors)
                 add(NodeTargetKind::Floor, key);
         }
+        // QC10: no key holds an act's or a trigger's place: the node nearest it, from which the bot walks there
+        if (found.nodes.empty())
+            for (QuestFields::NeedPlace const& place : need.places)
+                if (place.byNearestNode)
+                    if (auto const node = targets.NearestNode(place.mapId, place.x, place.y, place.z))
+                        found.nodes.push_back(*node);
         found.atPlaces = !found.nodes.empty();
     }
     std::sort(found.nodes.begin(), found.nodes.end());
