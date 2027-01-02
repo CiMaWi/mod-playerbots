@@ -139,6 +139,16 @@ void Forced()
     Check(FS::KeepsCastsBack(s, true, 0, 50), "... nor while that one waits for the bot's turn");
     Check(!FS::KeepsCastsBack(s, true, 50, 50), "... which is asked anew, so what ranks higher goes first");
     Check(!FS::KeepsCastsBack(s, false, 0, 50), "... and not once the cast is no longer wanted");
+    FS::State moves;
+    moves.stance = Stance::Feet;
+    Check(FS::EndsForControl(moves, true, true), "the walk ends for a control's bar too");
+    Check(!FS::EndsForControl(moves, true, false) && !FS::EndsForControl(moves, false, true),
+          "... not without its key, nor for a bot that has no such walk");
+    for (Stance const stance : {Stance::Open, Stance::Near, Stance::Behind, Stance::Circle, Stance::StepOut})
+    {
+        moves.stance = stance;
+        Check(!FS::EndsForControl(moves, true, true), "... and no other move ends for one");
+    }
     s.why = FS::Why::NoCover;
     Check(!FS::KeepsCastsBack(s, true, 0, 50), "a turn outside a walk's end keeps nothing back");
     Check(!Begins([](Scene& s) { s.f.role = FightPlaceRules::Role::Melee; }), "a melee bot does not");

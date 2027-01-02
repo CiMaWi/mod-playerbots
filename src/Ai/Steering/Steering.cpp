@@ -7287,6 +7287,33 @@ void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info)
     botAI->AddWork(BotWork::Steer);
 }
 
+bool WalkEndsForControl(PlayerbotAI* botAI)
+{
+    Store const* const store = botAI->steering.get();
+    return store && store->fightArmed && store->stand &&
+           FightStandRules::EndsForControl(store->stand->state, store->stand->walks,
+                                           Tune::Value(botAI, Tune::Key::FeetBar, botAI->GetBot()->InArena()));
+}
+
+bool CastsOnceItStands(PlayerbotAI* botAI, std::uint32_t spellId, Unit* target)
+{
+    Store* const store = botAI->steering.get();
+    Player* const bot = botAI->GetBot();
+    SpellInfo const* const info = spellId && target ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    if (!store || !store->stand || !info || !MoveBreaks(info, info->CalcCastTime(bot)))
+        return false;
+    // The cast check lets one out of range through, for a walk into it
+    float const range = info->GetMaxRange(info->IsPositive(), bot);
+    if (target != bot && range > 0.0f && !bot->IsWithinCombatRange(target, range))
+        return false;
+    CombatTally::CastRefusal const refusal = botAI->castRefusal;
+    store->stand->asksStanding = true;
+    bool const casts = botAI->CanCastSpell(spellId, target);
+    store->stand->asksStanding = false;
+    botAI->castRefusal = refusal;
+    return casts;
+}
+
 void CastWishRefused(PlayerbotAI* botAI, Action* action)
 {
     constexpr float STOP_SECONDS = 0.15f;  // the bot runs on through the global cooldown and stops just before its end
@@ -7295,23 +7322,15 @@ void CastWishRefused(PlayerbotAI* botAI, Action* action)
         store->stand->state.stance != FightStandRules::Stance::Feet || CastWanted(*store->stand, getMSTime()))
         return;
     Player* const bot = botAI->GetBot();
-    std::uint32_t const spellId = bot->isMoving() ? CombatTrace::SpellOf(botAI, action) : 0;
-    Unit* const target = spellId ? action->GetTarget() : nullptr;
-    SpellInfo const* const info = target ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
-    if (!info || GlobalLeft(bot) > STOP_SECONDS || !MoveBreaks(info, info->CalcCastTime(bot)))
+    if (!bot->isMoving() || GlobalLeft(bot) > STOP_SECONDS)
         return;
-    // The cast check lets one out of range through, for a walk into it
-    float const range = info->GetMaxRange(info->IsPositive(), bot);
-    if (target != bot && range > 0.0f && !bot->IsWithinCombatRange(target, range))
+    std::uint32_t spellId = CombatTrace::SpellOf(botAI, action);
+    if (!spellId && WalkEndsForControl(botAI))
+        if (TeamCcAction const* const control = dynamic_cast<TeamCcAction*>(action))
+            spellId = control->SpellId();
+    if (!spellId || !CastsOnceItStands(botAI, spellId, action->GetTarget()))
         return;
-    CombatTally::CastRefusal const refusal = botAI->castRefusal;
-    store->stand->asksStanding = true;
-    bool const wants = botAI->CanCastSpell(spellId, target);
-    store->stand->asksStanding = false;
-    botAI->castRefusal = refusal;
-    if (!wants)
-        return;
-    FightMoveRefused(botAI, info);
+    FightMoveRefused(botAI, sSpellMgr->GetSpellInfo(spellId));
     store->fightRefusedServes = true;
 }
 

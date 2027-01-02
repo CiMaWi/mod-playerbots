@@ -428,6 +428,10 @@ void FightMoveRefused(PlayerbotAI* botAI, SpellInfo const* info);
 // pvp-2 VZ4a: the engine had this action next, no multiplier against it, and it was not possible. While the bot walks
 // on free feet, and only its moving is in the way of a cast, the walk ends for it; else nothing
 void CastWishRefused(PlayerbotAI* botAI, Action* action);
+// pvp-2 VZ17a: the bot walks on free feet, and that walk ends for a control's cast bar too (key feet.bar). O(1)
+bool WalkEndsForControl(PlayerbotAI* botAI);
+// ... this spell has a cast the bot's moving breaks, and nothing else is in the way of it. Runs a cast check
+bool CastsOnceItStands(PlayerbotAI* botAI, std::uint32_t spellId, Unit* target);
 // pvp-2 VZ7: a melee enemy attacks the bot, each who does is slowed, held or out of his reach now, and the walk on free
 // feet would take this attack, has a place and no patient about to die keeps the bot from it. Asks nothing of the
 // bot's feet, so a held bot gets its answer. Casts rays

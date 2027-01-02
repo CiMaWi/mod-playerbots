@@ -868,6 +868,10 @@ inline bool KeepsCastsBack(State const& s, bool wanted, std::uint32_t sinceTurnM
     return wanted && (s.stance == Stance::Feet || (stopped && sinceTurnMs < std::max(retryMs, 1u)));
 }
 
+// Whether a control with a cast bar counts as ready though the bot moves: the walk on free feet ends for it as for any
+// other cast. Every other move goes on (`walks`: the bot has that walk; `key`: feet.bar)
+inline bool EndsForControl(State const& s, bool walks, bool key) { return key && walks && s.stance == Stance::Feet; }
+
 // Whether a role steps out for a control
 inline bool StepsOutHere(FightPlaceRules::Role role, Keys keys)
 {

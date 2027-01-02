@@ -638,8 +638,8 @@ bool CcReadyTrigger::IsActive()
     CcRefreshTable(bot, state, nowMs);
     CcRowMask comboMask = 0;
     CcRowMask ready = CcReadyRows(bot, state, nowMs, comboMask);
-    // On the move only what goes at once; a wait that has begun goes on
-    if (ready && bot->isMoving())
+    // On the move only what goes at once, but the walk on free feet ends for a cast bar; a wait that has begun goes on
+    if (ready && bot->isMoving() && !Steering::WalkEndsForControl(botAI))
     {
         ready = CcInstantRows(bot, state, ready);
         if (!ready)
@@ -820,23 +820,29 @@ Unit* TeamCcAction::GetTarget()
 
 bool TeamCcAction::isUseful() { return botAI->GetTactics().GetCcState().PickRow != CC_NO_ROW; }
 
+uint32 TeamCcAction::SpellId() const
+{
+    CcBotState const& state = botAI->GetTactics().GetCcState();
+    return state.PickRow == CC_NO_ROW ? 0 : state.KnownSpell[state.PickRow];
+}
+
 bool TeamCcAction::isPossible()
 {
     CcBotState& state = botAI->GetTactics().GetCcState();
-    if (state.PickRow == CC_NO_ROW)
-        return false;
-
     Unit* const target = GetTarget();
-    uint32 const spellId = state.KnownSpell[state.PickRow];
+    uint32 const spellId = SpellId();
     if (!target || !spellId)
         return false;
     if (botAI->CanCastSpell(spellId, target, true))
         return true;
 
-    // What the bot cannot cast now must not stand in the way of its other controls
+    // What the bot cannot cast now must not stand in the way of its other controls. One that only the walk on free feet
+    // refuses does not wait: the walk ends for it (Steering::CastWishRefused)
     Player* const bot = botAI->GetBot();
     if (!bot->IsNonMeleeSpellCast(false, false, true) &&
-        !bot->GetSpellHistory()->HasGlobalCooldown(sSpellMgr->GetSpellInfo(spellId)))
+        !bot->GetSpellHistory()->HasGlobalCooldown(sSpellMgr->GetSpellInfo(spellId)) &&
+        !(bot->isMoving() && Steering::WalkEndsForControl(botAI) &&
+          Steering::CastsOnceItStands(botAI, spellId, target)))
     {
         CcWaitRow(state, state.PickRow, CC_REFUSED_WAIT_MS);
         state.PickRow = CC_NO_ROW;

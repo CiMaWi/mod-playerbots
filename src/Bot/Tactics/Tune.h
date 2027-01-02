@@ -47,6 +47,8 @@
 //  feet: 1 and a healer that an enemy player attacks walks while no cast holds it (FreeFeetRules.h) in every match, 0
 //    never; without it in arenas; counter: the decision rows `fight_feet`
 //  feet.ranged: the same for a ranged damage dealer
+//  feet.bar: 1 and in every match the walk of these two also ends for a control with a cast bar, 0 never; without it in
+//    arenas; counter: the play card's controls begun
 //  free.away: 1 and a short freeing tool takes a root or slow off a bot that would walk away from its melee attacker
 //    in every match, 0 never; without it never (parked, pvp-2 VZ8: no gain measured); counter: the decision rows
 //    `survive` with the reason `away`
@@ -76,6 +78,7 @@
     X(Cover, "cover", Tune::ON_OFF, 0.0f, 1.0f)                                 \
     X(Feet, "feet", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(FeetRanged, "feet.ranged", Tune::ON_OFF, 0.0f, 1.0f)                      \
+    X(FeetBar, "feet.bar", Tune::ON_OFF, 0.0f, 1.0f)                            \
     X(FreeAway, "free.away", Tune::ON_OFF, 0.0f, 1.0f)                          \
     X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                                   \
     X(HoldReady, "hold.ready", Tune::ON_OFF, 0.0f, 1.0f)                        \

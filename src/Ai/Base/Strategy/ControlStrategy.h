@@ -113,6 +113,7 @@ public:
     bool isUseful() override;
     bool isPossible() override;
     Unit* GetTarget() override;
+    uint32 SpellId() const;  // the picked row's, 0: none
 };
 
 // OwnCc: the bot's current target is held in a team breakable CC (or forced), the bot's own-break window aside
