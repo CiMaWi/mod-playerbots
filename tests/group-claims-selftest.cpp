@@ -156,6 +156,33 @@ void ClassifyChecks()
     Check(ClassifyAt(12, true, late, cast).kind == Kind::Interrupt, "an interrupt effect in the third slot counts");
 }
 
+// PvP round 2, VZ17a: a silence has two owners, the interrupt rows and the control choice. Whoever presses it first,
+// the other bot sees it
+void SilenceSeenChecks()
+{
+    constexpr std::uint32_t STRANGULATE = 47476;
+    constexpr std::uint32_t KIDNEY = 408;
+    auto const silences = [](std::uint32_t spell) { return spell == STRANGULATE; };
+    auto const seen = [&](Store const& mate, std::uint64_t unit, std::uint32_t nowMs, std::uint32_t miss = 0)
+    {
+        std::array<Store const*, 1> const others{&mate};
+        return SeenSilence(std::span<Store const* const>(others), unit, 1, miss, false, nowMs, silences);
+    };
+    Cast const cast = Casting(100, 5000);
+    Store stopped;
+    stopped.Write(ClassifyAt(7, true, Silence(), cast), STRANGULATE, 1000, 0);
+    Check(seen(stopped, 7, 1100), "a silence that stopped a cast is seen on the unit");
+    Check(!seen(stopped, 8, 1100), "on no other");
+    Check(!seen(stopped, 7, 9000), "nor once its claim has ended");
+    Check(!seen(stopped, 7, 1100, 100), "nor by who misses it");
+    Store held;
+    held.Write(ClassifyAt(7, true, Silence()), STRANGULATE, 1000, 0);
+    Check(seen(held, 7, 1100), "a silence at a unit that casts nothing too");
+    Store stun;
+    stun.Write(ClassifyAt(7, true, Stun()), KIDNEY, 1000, 0);
+    Check(!seen(stun, 7, 1100), "a stun is no silence");
+}
+
 // I-FP9 over a flag matrix: Stops is exactly the core's rule, and the pick never takes a cast the tool cannot stop
 void StopMatrix()
 {
@@ -714,6 +741,7 @@ int main()
 {
     CountsStopChecks();
     ClassifyChecks();
+    SilenceSeenChecks();
     StopMatrix();
     StoreChecks();
     MissChecks();

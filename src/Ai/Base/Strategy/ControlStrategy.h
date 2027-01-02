@@ -16,6 +16,7 @@
 #include "ArenaCc.h"
 #include "Multiplier.h"
 #include "ObjectGuid.h"
+#include "SetupRules.h"
 #include "Strategy.h"
 #include "Trigger.h"
 
@@ -56,6 +57,10 @@ public:
     void InitMultipliers(std::vector<Multiplier*>& multipliers) override;
     std::string const getName() override { return "pvp cc"; }
 };
+
+// The controls `of`, the bot or its mate, has for the enemy healer a set-up holds (SetupRules.h), their rows of
+// CC_OPTIONS named. mateOn: the other one of the pair fights him
+void CcSetupControls(PlayerbotAI* botAI, Player* of, Unit* healer, bool mateOn, SetupRules::Own& own);
 
 // "cc ready" -> "team cc": the bot's CC (PickCc over its known, ready rows) on the team's CC target: the moon in an
 // arena; elsewhere the player marked for control first; else the enemy player that ControlChoice.h picks

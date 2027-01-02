@@ -409,6 +409,21 @@ ControlSeen SeenControl(PlayerbotAI* botAI, Unit const* unit)
     return ControlSeen{};
 }
 
+bool Silences(SpellInfo const* spell)
+{
+    return spell && (spell->HasAura(SPELL_AURA_MOD_SILENCE) || spell->HasAura(SPELL_AURA_MOD_PACIFY_SILENCE));
+}
+
+bool SeenSilence(PlayerbotAI* botAI, Unit const* unit)
+{
+    std::array<Store const*, MAXRAIDSIZE> others{};
+    std::size_t const count = unit ? Others(botAI, others) : 0;
+    return count && SeenSilence(std::span<Store const* const>(others.data(), count), unit->GetGUID().GetRawValue(),
+                                botAI->GetBot()->GetGUID().GetCounter(),
+                                botAI->GetBotSkill().GetSkillNoticeMissPercent(), botAI->IsSkillExempt(), getMSTime(),
+                                [](uint32 spellId) { return Silences(sSpellMgr->GetSpellInfo(spellId)); });
+}
+
 uint32 CastIdentity(Spell const* cast)
 {
     std::uint64_t const address = reinterpret_cast<std::uintptr_t>(cast);

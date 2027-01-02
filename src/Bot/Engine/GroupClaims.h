@@ -384,6 +384,22 @@ constexpr Key Classify(Press const& press)
     return Key{};
 }
 
+// A seen live claim of a silence on the unit. Its kind tells only what the press met, a cast it stopped or none
+// (Classify), so who spends a silence on a healer looks at both. `silences(spellId)`: the claim's spell is one
+template <typename Silences>
+bool SeenSilence(std::span<Store const* const> others, std::uint64_t unit, std::uint64_t reader,
+                 std::uint32_t missPercent, bool exempt, std::uint32_t nowMs, Silences&& silences)
+{
+    bool seen = false;
+    for (Kind const kind : {Kind::Interrupt, Kind::Control})
+        for (Store const* store : others)
+            if (store && !seen)
+                store->ForEachOn(
+                    kind, unit, nowMs, [&](Claim const& claim)
+                    { seen = seen || (silences(claim.spellId) && !Misses(reader, claim.key, missPercent, exempt)); });
+    return seen;
+}
+
 // An attacker's cast in the tool's range, as one value per tool weighs it
 struct Candidate
 {

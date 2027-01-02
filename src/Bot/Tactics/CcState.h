@@ -52,6 +52,7 @@ struct CcBotState
     // cc ready's answer until PickUntilMs: the row and the unit it goes on
     int8 PickRow = CC_NO_ROW;
     ObjectGuid PickTarget;
+    bool PickHolds = false;  // it is the hold of a set-up (SetupRules.h)
     // The bot's last freezing arrow: its target and when
     ObjectGuid ArrowTarget;
     uint32 ArrowMs = 0;

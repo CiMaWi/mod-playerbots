@@ -11,6 +11,7 @@
 
 #include "Define.h"
 #include "ObjectGuid.h"
+#include "SetupRules.h"
 #include "TeamReadRules.h"
 #include "TeamWordsRules.h"
 
@@ -24,6 +25,14 @@ namespace TeamRead
 {
 constexpr uint32 READ_MS = 750;    // a lead lasts seconds
 constexpr uint32 KNOWN_MS = 2000;  // an enemy's role: a second more or less decides nothing [E]
+constexpr uint32 SETUP_MS = 250;   // as often as a control is chosen
+
+// What the bot does for its team's set-up, and by which row of CC_OPTIONS (HoldNow, HoldNext)
+struct Setup
+{
+    SetupRules::Call call;
+    std::uint8_t row = 0;
+};
 
 struct Store
 {
@@ -60,6 +69,10 @@ struct Store
     uint32 failedMs = 0;
     bool pushPaid = false;
 
+    Setup setup;
+    uint32 setupMs = 0;
+    bool setupRead = false;
+
     // A counted match: the reading that was counted last; whoever asked for the readings, each is counted once
     struct Counted
     {
@@ -72,6 +85,10 @@ struct Store
 
 // How the bot reads its team's fight now; nullptr outside a running arena
 Store* Of(PlayerbotAI* botAI);
+
+// What the set-up of the bot's pair asks of it now (VZ17a), its goal to hold written with it; nullptr outside a running
+// arena match of two against two
+Setup const* SetupOf(PlayerbotAI* botAI);
 
 // A person plays it: a client, the test player, or a player whose own AI helps
 bool IsPerson(Player* player);

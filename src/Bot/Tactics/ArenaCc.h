@@ -99,7 +99,7 @@ struct CcOption
 // The CC rows (G4d, DT.4: every class has one now).
 // The talent CC (shadowfury, psychic horror, scatter shot, wyvern sting, concussion blow, hungering cold) is a row of
 // a bot only when it knows the spell (BuildCcBotTable); bash and maim only in their form (CcReadyRows).
-constexpr std::array<CcOption, 31> CC_OPTIONS = {{
+constexpr std::array<CcOption, 33> CC_OPTIONS = {{
     {"polymorph", CLASS_MAGE, 118, CcKind::Incapacitate, 0, true, false, false, 0},
     {"cyclone on cc", CLASS_DRUID, 33786, CcKind::Cyclone, 0, false, false, false, 0},
     {"hibernate on cc", CLASS_DRUID, 2637, CcKind::Sleep, 0, true, false, false, CC_BEAST_DRAGONKIN},
@@ -131,6 +131,9 @@ constexpr std::array<CcOption, 31> CC_OPTIONS = {{
     {"hungering cold", CLASS_DEATH_KNIGHT, 49203, CcKind::Incapacitate, CC_COLD_REACH_YARDS, true, false, false, 0},
     {"bash", CLASS_DRUID, 5211, CcKind::Stun, 0, false, false, false, 0},
     {"maim", CLASS_DRUID, 22570, CcKind::Stun, 0, false, false, false, 0},
+    // Interrupts of their class' rows; here only for the healer a set-up holds (CC_SILENCE_ROWS)
+    {"strangulate", CLASS_DEATH_KNIGHT, 47476, CcKind::Silence, 0, false, false, false, 0},
+    {"silence", CLASS_PRIEST, 15487, CcKind::Silence, 0, false, false, false, 0},
 }};
 
 // The rows as bits (the known, ready and failed masks): room for 64 rows (G4d widened it; G5c/G4e add rows freely)
@@ -158,6 +161,9 @@ constexpr int8 CcOptionIndex(std::string_view action)
 constexpr CcRowMask CC_SELF_AOE_ROWS = CcOptionBit(static_cast<uint8>(CcOptionIndex("psychic scream"))) |
                                        CcOptionBit(static_cast<uint8>(CcOptionIndex("howl of terror"))) |
                                        CcOptionBit(static_cast<uint8>(CcOptionIndex("hungering cold")));
+// The silences: ready only while a set-up (SetupRules.h) names one for the enemy healer
+constexpr CcRowMask CC_SILENCE_ROWS = CcOptionBit(static_cast<uint8>(CcOptionIndex("strangulate"))) |
+                                      CcOptionBit(static_cast<uint8>(CcOptionIndex("silence")));
 constexpr uint8 CC_SELF_AOE_COUNT_YARDS = 10;  // the enemies a self-centred row reaches: howl's and cold's radius
 
 // The rows of a class (G4b's ready mask starts from it)

@@ -98,6 +98,21 @@ void GroupIntents::WriteBurst(PlayerbotAI* botAI, Unit* enemy, uint32 shownMs)
         WriteGoal(botAI, GroupClaims::Intent::Burst, enemy->GetGUID(), std::max(shownMs, GroupClaims::INTENT_KEEP_MS));
 }
 
+void GroupIntents::WriteHold(PlayerbotAI* botAI, Unit* healer)
+{
+    constexpr uint32 KEEP_MS = 1000;  // it is confirmed four times a second; the press claims the control by itself
+    if (healer)
+        WriteGoal(botAI, GroupClaims::Intent::Hold, healer->GetGUID(), KEEP_MS);
+    else if (botAI->groupClaims)
+        botAI->groupClaims->EndIntent(GroupClaims::Intent::Hold, GroupClaims::IntentEnd::Dropped);
+}
+
+GroupClaims::Goal const* GroupIntents::GoalOf(Player* member, GroupClaims::Intent intent)
+{
+    PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
+    return memberAI && memberAI->groupClaims ? memberAI->groupClaims->IntentOf(intent, getMSTime()) : nullptr;
+}
+
 void GroupIntents::WriteProtect(PlayerbotAI* botAI, Unit* mate)
 {
     if (mate && botAI->GetBot()->GetGroup())

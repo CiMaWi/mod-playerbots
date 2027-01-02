@@ -12,6 +12,7 @@
 
 #include "Common.h"
 #include "Group.h"
+#include "GroupClaims.h"
 #include "ObjectGuid.h"
 
 class Player;
@@ -37,6 +38,11 @@ ObjectGuid FoughtBy(Player* reader, Player* member);
 void WriteTarget(PlayerbotAI* botAI, Unit* enemy);
 // The bot spent a big damage cooldown on it, which shows for so long
 void WriteBurst(PlayerbotAI* botAI, Unit* enemy, uint32 shownMs);
+
+// The bot goes to hold the enemy healer (SetupRules.h); nullptr: no more
+void WriteHold(PlayerbotAI* botAI, Unit* healer);
+// A bot's own goal of a kind, without the draw for a missed one; nullptr: it has none, or a person plays it
+GroupClaims::Goal const* GoalOf(Player* member, GroupClaims::Intent intent);
 
 // The bot spent a protection on a mate (PvP survival VR6)
 void WriteProtect(PlayerbotAI* botAI, Unit* mate);

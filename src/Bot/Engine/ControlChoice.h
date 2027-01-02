@@ -120,13 +120,17 @@ constexpr float WorthOf(Enemy const& enemy, bool killOpen, Weights const& weight
     return worth;
 }
 
-// The bot's own target first, then the enemy chosen before (`kept`) while a control still lands on it, then the one
-// worth most, the earlier of two equals. `lands(index, use)` says whether a ready control of that kind lands on the
-// enemy now; it is asked only where the answer matters. An enemy that is out of reach still counts for the kill
+// The healer a set-up holds now (`first`, SetupRules.h), then the bot's own target, then the enemy chosen before
+// (`kept`) while a control still lands on it, then the one worth most, the earlier of two equals. `lands(index, use)`
+// says whether a ready control of that kind lands on the enemy now; it is asked only where the answer matters. An enemy
+// that is out of reach still counts for the kill
 template <typename Lands>
-Choice Choose(std::span<Enemy const> enemies, std::size_t kept, Lands&& lands, Weights const& weights = WEIGHTS)
+Choice Choose(std::span<Enemy const> enemies, std::size_t kept, Lands&& lands, Weights const& weights = WEIGHTS,
+              std::size_t first = Choice::NONE)
 {
     auto const open = [&](std::size_t i) { return UseOf(enemies[i]) != Use::None && lands(i, UseOf(enemies[i])); };
+    if (first < enemies.size() && open(first))
+        return Choice{first, JobOf(enemies[first])};
     for (std::size_t i = 0; i < enemies.size(); ++i)
         if (enemies[i].ownTarget && open(i))
             return Choice{i, Job::Kill};

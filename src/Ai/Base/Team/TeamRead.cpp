@@ -11,8 +11,11 @@
 #include <vector>
 
 #include "Battleground.h"
+#include "BotSkill.h"
 #include "CombatTarget.h"
+#include "ControlStrategy.h"
 #include "EnemyPicture.h"
+#include "Group.h"
 #include "GroupIntentsBot.h"
 #include "Live.h"
 #include "MatchTrace.h"
@@ -27,6 +30,8 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "SplitMix64.h"
+#include "Steering.h"
 #include "Timer.h"
 
 namespace TeamRead
@@ -378,6 +383,95 @@ Store* Current(PlayerbotAI* botAI)
     return &store;
 }
 
+// An enemy or a mate for the set-up, read anew: a hold is a matter of half a second
+Rules::Member SetupMember(Player* player, bool heals)
+{
+    Rules::Member member;
+    member.unit = player->GetGUID().GetRawValue();
+    member.healer = heals;
+    member.alive = player->IsAlive();
+    if (!member.alive)
+        return member;
+    member.health = player->GetHealthPct() / 100.0f;
+    // A silence takes the controls of who casts them by mana, too
+    member.heldS = HeldS(player, heals || player->getPowerType() == POWER_MANA);
+    return member;
+}
+
+// The teams are two against two and the bot knows both enemies; false: no set-up
+bool SetupFacts(PlayerbotAI* botAI, Store const& store, uint32 nowMs, SetupRules::Facts& facts)
+{
+    using GroupClaims::Intent;
+    Player* const bot = botAI->GetBot();
+    std::array<Player*, SetupRules::PAIR> own{bot, nullptr};
+    for (Player* const member : ReachRule::MembersInReach(bot))
+        if (member != bot)
+            own[1] = member;
+    if (!own[1] || store.foeCount != SetupRules::PAIR || store.foes[0].heals == store.foes[1].heals)
+        return false;
+    facts.ownCount = facts.enemyCount = SetupRules::PAIR;
+    facts.contactAgeS = store.contact ? static_cast<float>(nowMs - store.contactMs) / 1000.0f : -1.0f;
+
+    std::array<Player*, SetupRules::PAIR> enemy{};
+    Player* healer = nullptr;
+    for (std::size_t i = 0; i < enemy.size(); ++i)
+    {
+        Store::Foe const& foe = store.foes[i];
+        Player* const player = ObjectAccessor::GetPlayer(*bot, foe.guid);
+        bool const shown = player && EnemyPicture::Shown(bot, player);
+        facts.enemy[i] = shown ? SetupMember(player, foe.heals)
+                               : Rules::Unseen(foe.guid.GetRawValue(), player && player->IsAlive(), foe.heals);
+        if (!facts.enemy[i].alive)
+            return false;
+        if (!shown)
+            continue;
+        enemy[i] = player;
+        facts.enemy[i].defended = Defended(player);
+        if (foe.heals)
+            healer = player;
+    }
+
+    for (std::size_t i = 0; i < own.size(); ++i)
+    {
+        Player* const player = own[i];
+        auto const end = store.mates.begin() + store.mateCount;
+        auto const known = std::find_if(store.mates.begin(), end,
+                                        [player](Store::Mate const& m) { return m.guid == player->GetGUID(); });
+        SetupRules::Own& one = facts.own[i];
+        one.member = SetupMember(player, known != end && known->heals);
+        if (!one.member.alive)
+            return false;
+        Live::HealedReading const live = Live::Of(botAI, player);
+        one.member.known = live.known;
+        one.member.liveS = live.liveS;
+        one.attacked = std::any_of(enemy.begin(), enemy.end(),
+                                   [player](Player* foe) { return foe && Live::AimedAt(foe) == player; });
+        one.person = IsPerson(player);
+        one.goes = GroupIntents::GoalOf(player, Intent::Hold) != nullptr;
+        if (uint32 const most = player->GetMaxPower(POWER_MANA))
+            one.mana = static_cast<float>(player->GetPower(POWER_MANA)) / static_cast<float>(most);
+        one.fights = GroupIntents::FoughtBy(bot, player).GetRawValue();
+        GroupClaims::Goal const* const burst = GroupIntents::GoalOf(player, Intent::Burst);
+        if (burst && burst->unit == one.fights)
+            one.burstAgeS = static_cast<float>(nowMs - burst->sinceMs) / 1000.0f;
+        one.sees = healer && Steering::SeesToAct(player, healer);
+        one.yards = healer ? player->GetDistance(healer) : SetupRules::NEVER_S;
+    }
+    if (healer)
+        for (std::size_t i = 0; i < own.size(); ++i)
+            if (!facts.own[i].person)
+                CcSetupControls(botAI, own[i], healer, facts.own[1 - i].fights == healer->GetGUID().GetRawValue(),
+                                facts.own[i]);
+
+    // One draw by Teamwork for each set-up
+    constexpr std::uint64_t SETUP_SALT = 0xD192E819D6EF5218ULL;
+    std::uint64_t const key =
+        SetupRules::DrawKey(store.foes[store.foes[0].heals ? 0 : 1].guid.GetCounter(), nowMs) ^ SETUP_SALT;
+    facts.thought = botAI->IsSkillExempt() || SplitMix64(SplitMix64(key) ^ bot->GetGUID().GetCounter()) % 100 >=
+                                                  botAI->GetBotSkill().GetSkillNoticeMissPercent();
+    return true;
+}
+
 TacticCounter TimeCounterOf(Rules::Phase phase)
 {
     switch (phase)
@@ -416,6 +510,37 @@ void CountAgreement(PlayerbotAI* botAI, Store const& store)
 }  // namespace
 
 Store* Of(PlayerbotAI* botAI) { return Current(botAI); }
+
+Setup const* SetupOf(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    Group const* const group = bot->GetGroup();
+    if (!group || group->GetMembersCount() != SetupRules::PAIR)
+        return nullptr;
+    Store* const store = Current(botAI);
+    if (!store)
+        return nullptr;
+    uint32 const nowMs = getMSTime();
+    if (store->setupRead && nowMs - store->setupMs < SETUP_MS)
+        return &store->setup;
+
+    PerfMonitorScope const scope(sPerfMonitor.acquire(PERF_MON_TOTAL, "TeamRead::SetupOf"));
+    store->setupRead = true;
+    store->setupMs = nowMs;
+    store->setup = Setup{};
+    SetupRules::Facts facts;
+    if (SetupFacts(botAI, *store, nowMs, facts))
+        store->setup.call = SetupRules::Evaluate(facts, 0, SetupRules::InReach());
+    SetupRules::Call const& call = store->setup.call;
+    if (call.control != SetupRules::NO_CONTROL)
+        store->setup.row = facts.own[0].controls[call.control].row;
+    // Only HoldNow is acted on: a goal for more would keep the mate from his own
+    if (call.moment == SetupRules::Moment::HoldNow)
+        GroupIntents::WriteHold(botAI, ObjectAccessor::GetUnit(*bot, ObjectGuid(call.healer)));
+    else if (facts.own[0].goes)
+        GroupIntents::WriteHold(botAI, nullptr);
+    return &store->setup;
+}
 
 bool IsPerson(Player* player) { return IsRealPlayer(player) || IsSelfBot(player); }
 

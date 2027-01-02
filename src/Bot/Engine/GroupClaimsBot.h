@@ -100,6 +100,10 @@ struct ControlSeen
     bool breaks = false;
 };
 ControlSeen SeenControl(PlayerbotAI* botAI, Unit const* unit);
+
+// Whether the spell silences, and whether the bot sees another bot's live claim of such a spell on the unit
+bool Silences(SpellInfo const* spell);
+bool SeenSilence(PlayerbotAI* botAI, Unit const* unit);
 }  // namespace GroupClaims
 
 #endif

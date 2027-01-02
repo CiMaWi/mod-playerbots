@@ -117,6 +117,39 @@ void Jobs()
           "the next one when no control lands on the best");
 }
 
+// PvP round 2, VZ17a: the healer a set-up holds now
+void Setup()
+{
+    Enemy own;
+    own.ownTarget = true;
+    auto const pick = [](std::vector<Enemy> const& enemies, std::size_t kept, auto const& lands)
+    { return Choose(std::span<Enemy const>(enemies), kept, lands, WEIGHTS, 1); };
+    Choice choice = pick({own, Healer()}, Choice::NONE, EVERY);
+    Check(choice.index == 1 && choice.job == Job::Healer, "the set-up's healer before a stun on the own target");
+    Check(pick({Caster(), Healer()}, 0, EVERY).index == 1, "and before the enemy chosen before");
+
+    auto const notHim = [](std::size_t index, Use) { return index != 1; };
+    Check(pick({own, Healer()}, Choice::NONE, notHim).index == 0, "no control for him: the ordinary order");
+    Enemy gone = Healer();
+    gone.claimed = true;
+    Check(pick({own, gone}, Choice::NONE, EVERY).index == 0, "a mate claims him: the ordinary order");
+    gone = Healer();
+    gone.held = true;
+    Check(pick({own, gone}, Choice::NONE, EVERY).index == 0, "he is held: the ordinary order");
+
+    Enemy hit = Healer();
+    hit.mateOn = true;
+    Check(pick({own, hit}, Choice::NONE, BREAKABLE_ONLY).index != 1, "a mate hits him: nothing that damage breaks");
+    hit = Healer();
+    hit.teamDot = true;
+    Check(pick({Enemy{}, hit}, Choice::NONE, BREAKABLE_ONLY).index == 0, "nor under periodic damage");
+    hit = Healer();
+    hit.ownTarget = true;
+    auto const stays = [](std::size_t, Use use) { return use == Use::Stay; };
+    choice = pick({Enemy{}, hit}, Choice::NONE, stays);
+    Check(choice.index == 1 && choice.job == Job::Kill, "the bot is on him itself: only what leaves him open");
+}
+
 void Kill()
 {
     Check(WorthOf(Healer(), true) > WorthOf(Healer(), false), "a healer is worth more while a kill is near");
@@ -176,7 +209,10 @@ void Search()
         auto const lands = [&](std::size_t index, Use use)
         { return ((reach[index] >> (static_cast<unsigned>(use) - 1)) & 1) != 0; };
         std::size_t const kept = random() % 8;  // often none of them
-        Choice const choice = Choose(std::span<Enemy const>(enemies), kept, lands);
+        std::size_t const first = random() % 8;
+        Choice const choice = Choose(std::span<Enemy const>(enemies), kept, lands, WEIGHTS, first);
+        if (first < enemies.size() && UseOf(enemies[first]) != Use::None && lands(first, UseOf(enemies[first])))
+            bad += choice.index != first;
         if (choice.index == Choice::NONE)
         {
             for (std::size_t i = 0; i < enemies.size(); ++i)
@@ -192,7 +228,7 @@ void Search()
         // the mate of the chooser sees its claim and takes another enemy or none
         std::vector<Enemy> next = enemies;
         next[choice.index].claimed = true;
-        bad += Choose(std::span<Enemy const>(next), kept, lands).index == choice.index;
+        bad += Choose(std::span<Enemy const>(next), kept, lands, WEIGHTS, first).index == choice.index;
     }
     Check(bad == 0, std::to_string(bad) + " broken choices in 200000 random fights");
 }
@@ -202,6 +238,7 @@ int main()
 {
     Uses();
     Jobs();
+    Setup();
     Kill();
     Interrupts();
     Search();

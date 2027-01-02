@@ -346,6 +346,20 @@ void Fights()
           "one draw for a healer and a stretch of time");
 }
 
+// VZ17a: nobody walks. The hold is for who has the healer in reach and in sight
+void Standing()
+{
+    auto const call = [](Facts const& facts, std::size_t self) { return Evaluate(facts, self, InReach()).moment; };
+    Facts facts = Fight();
+    Check(call(facts, D) == Moment::HoldNow && call(facts, H) == Moment::Partner, "the one in reach holds");
+    facts.own[D].yards = 31.0f;
+    Check(call(facts, D) == Moment::None && call(facts, H) == Moment::None, "one yard too far: nobody");
+    facts.own[H].yards = 7.0f;
+    Check(call(facts, H) == Moment::HoldNow, "then the healer who has him at hand");
+    facts.own[H].sees = false;
+    Check(call(facts, H) == Moment::None, "not out of sight");
+}
+
 // The replay. One line is one moment of one team; setup-facts.js says what its columns are
 struct Row
 {
@@ -605,6 +619,7 @@ int main(int argc, char** argv)
     }
     Invariants();
     Fights();
+    Standing();
     std::cout << "setup-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

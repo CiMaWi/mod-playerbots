@@ -55,6 +55,14 @@ struct Numbers
     float handS = 0.7f;        // a press comes so long after its reason
 };
 
+// The numbers of a team in which nobody walks for the hold
+constexpr Numbers InReach()
+{
+    Numbers numbers;
+    numbers.healerWalk = numbers.dealerWalk = 0.0f;
+    return numbers;
+}
+
 struct Control
 {
     std::uint8_t row = 0;  // the caller's name for it

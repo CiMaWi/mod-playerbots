@@ -31,6 +31,7 @@
 #include "SpellMgr.h"
 #include "ThreatManager.h"
 #include "Timer.h"
+#include "Tune.h"
 
 namespace
 {
@@ -200,6 +201,11 @@ Unit* LatePress(PlayerbotAI* botAI, std::string const& toolName)
         Unit* const unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(event.What.Unit));
         if (!tool || !source || !unit || !unit->IsAlive() || source->GetSpellHistory()->HasCooldown(toolId) ||
             !source->IsWithinCombatRange(unit, std::max(tool->GetMaxRange(false, source), NOMINAL_MELEE_RANGE)))
+            continue;
+
+        // Nor a second silence on a healer a mate has silenced for the set-up: there was no cast to claim
+        if (bot->InArena() && Tune::Value(botAI, Tune::Key::SetupHold, true) && GroupClaims::Silences(tool) &&
+            GroupClaims::SeenSilence(botAI, unit))
             continue;
 
         if (GroupClaims::Stops(GroupClaims::ToolEffects(tool, unit, source), CastOf(event, unit)) &&
