@@ -578,6 +578,7 @@ MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, Playerbot
                    NewRpgDoFishAction::KeepsOnFoot(botAI, bot) || NewRpgOutdoorPvpAction::KeepsOnFoot(botAI) ||
                    (Awareness::RecoverFactsOf(botAI, recover) && AwarenessRules::KeepsOnFoot(recover)) ||
                    NewRpgHelpers::QuestKeepsOnFoot(botAI) || BotMotion::NearDive(*botAI, *bot);
+    facts.nearWork = NewRpgHelpers::QuestWorksOnFoot(botAI);
     return MountRules::Policy(facts, wanted);
 }
 

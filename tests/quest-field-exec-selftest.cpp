@@ -3969,6 +3969,16 @@ void SitOut()
     waits.wait.waitedAt = X::Stamp(10000);
     Check(X::KeepsOnFoot(waits, 10000) && X::KeepsOnFoot(waits, 10000 + X::SIT_AFTER_MS - 1), "on foot: at the wait");
     Check(!X::KeepsOnFoot(waits, 10000 + X::SIT_AFTER_MS), "on foot: free again after it");
+
+    // Questing-classic QC6: a bot at its work walks to an aim no ride is worth and rides to a farther one
+    bool nearWalks = true;
+    for (float const yards : {0.0f, 28.0f, 60.0f, 89.0f, X::RIDE_YARDS})
+        nearWalks = nearWalks && X::WorksOnFoot(true, yards) && X::WorksOnFoot(false, yards);
+    Check(nearWalks, "works on foot: every aim up to a ride's worth, at the place and on the way to it");
+    Check(!X::WorksOnFoot(true, X::RIDE_YARDS + 1.0f) && !X::WorksOnFoot(false, 700.0f),
+          "works on foot: a farther aim is ridden to, at the place too");
+    Check(X::WorksOnFoot(true, std::nullopt), "works on foot: no aim yet at the place: the next target is not known");
+    Check(!X::WorksOnFoot(false, std::nullopt), "works on foot: no aim and not at the place: free to ride");
 }
 
 // Planner PN44 (PN.50): the wait at places drawn among the sought entries' spawns, the sit at each and the move on

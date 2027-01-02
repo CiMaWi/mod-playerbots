@@ -1303,6 +1303,24 @@ Observation Flying(Point bot, std::uint32_t nowMs, bool mounted, bool flying)
     return seen;
 }
 
+// Questing-classic QC6: the yards ahead on a trip follow its waypoints and legs, whatever the straight line says
+void CheckYardsAhead()
+{
+    Trip trip = StartedTrip({MakeLeg(LegType::Walk, NODES[0], NODES[2], {0, 1, 2}, 30.0f)});
+    float const whole = TravelRoute::Distance(NODES[0], NODES[1]) + TravelRoute::Distance(NODES[1], NODES[2]);
+    Check(std::abs(TravelLegs::YardsAhead(trip, NODES[0], 100000.0f) - whole) < 0.1f,
+          "yards ahead: the walk's waypoints, one after the other");
+    Check(TravelLegs::YardsAhead(trip, NODES[0], 1.0f) > 1.0f, "yards ahead: more than the limit asked for");
+    trip.next = 2;
+    Check(std::abs(TravelLegs::YardsAhead(trip, NODES[2], 100000.0f)) < 0.1f, "yards ahead: none at the last waypoint");
+
+    Trip legs = StartedTrip({MakeLeg(LegType::Walk, NODES[0], NODES[1], {0, 1}, 30.0f),
+                             MakeLeg(LegType::Walk, NODES[1], NODES[2], {1, 2}, 30.0f)});
+    Check(std::abs(TravelLegs::YardsAhead(legs, NODES[0], 100000.0f) - whole) < 0.1f,
+          "yards ahead: the legs after the current one count");
+    Check(TravelLegs::YardsAhead(Trip{}, NODES[0], 100.0f) == 0.0f, "yards ahead: no route yet, none known");
+}
+
 // A fly leg's tries under the one mount owner (WT44): MountToFly's dispatch (MountRules::Policy for Kind::Flying, then
 // TravelLegs::TakeFlyTry, the same call MountToFly makes) against StepLeg's takeoff rule
 void CheckFlyLegMountOwner()
@@ -6314,6 +6332,7 @@ int main()
     CheckStartRows();
     CheckFlyLeg();
     CheckFlyLegHandOver();
+    CheckYardsAhead();
     CheckFlyLegMountOwner();
     CheckMountTries();
     CheckLanding();

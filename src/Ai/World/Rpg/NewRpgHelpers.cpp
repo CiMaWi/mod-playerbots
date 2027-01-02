@@ -12,6 +12,7 @@
 #include <variant>
 
 #include "BlockedWayTypes.h"
+#include "BotTravel.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "FarTaste.h"
@@ -47,6 +48,7 @@
 #include "StatsWeightCalculator.h"
 #include "Steering.h"
 #include "TestConstraints.h"
+#include "TravelLegRules.h"
 #include "World.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
@@ -73,6 +75,32 @@ bool QuestKeepsOnFoot(PlayerbotAI* botAI)
         return true;
     auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
     return doing && Planner::QuestFieldExec::KeepsOnFoot(doing->order, getMSTime());
+}
+
+bool QuestWorksOnFoot(PlayerbotAI* botAI)
+{
+    namespace Field = Planner::QuestFieldExec;
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    auto const* doing = bot ? std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data) : nullptr;
+    if (!doing)
+        return false;
+    HeldTrip const* const trip = botAI->GetTravel().Trip();
+    // A held target the trip does not carry the bot to is walked to beside the trip (QuestFieldExec::YieldOf)
+    bool const toTarget = !doing->held.targetGuid.IsEmpty() && doing->held.targetPos != WorldPosition() &&
+                          !(trip && doing->held.tripCarried == doing->held.targetGuid);
+    WorldPosition const aim = toTarget ? doing->held.targetPos : (trip ? trip->dest : doing->walkDest);
+    std::optional<float> yards;
+    if (aim != WorldPosition())
+    {
+        yards = Field::OrderYards(aim.GetMapId() == bot->GetMapId(), bot->GetExactDist(aim));
+        // The way round counts, not only the straight line
+        if (trip && !toTarget)
+            yards = std::max(*yards, TravelLegs::YardsAhead(trip->trip,
+                                                            {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+                                                             bot->GetPositionZ()},
+                                                            Field::RIDE_YARDS));
+    }
+    return Field::WorksOnFoot(doing->order.arrivedAt != 0, yards);
 }
 
 void NoteOrderShutBy(PlayerbotAI* botAI, std::vector<BlockedWay::Spot> const& shut)

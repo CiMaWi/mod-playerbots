@@ -51,6 +51,7 @@ struct Facts
     bool meal = false;             // a meal is due (MealDue, awareness-5 AX3)
     bool cooling = false;          // the cooldown all spells share runs (PK8)
     bool onFoot = false;           // the trip keeps the bot on foot (TravelKeepsOnFoot: a transport leg, a tame)
+    bool nearWork = false;         // its quest work is no ride's worth away (QuestFieldExec::WorksOnFoot, QC6)
 };
 
 struct Verdict
@@ -106,8 +107,9 @@ inline bool LeavesSaddle(Facts const& facts, bool rides, bool inAir) { return ri
 // open a corpse and rides out of reach before it looks for one, so it loots before it rides on: WT44), then the test
 // constraint, then a carried load, then a healer's hurt member (KC31: a mounted bot casts no heal) or a meal
 // (NeedsFeet), then the cooldown all spells share (PK8: it refuses every cast but not the mount, so a buff or a heal
-// the bot wants more comes first; at most 1.5 s), then the trip's on-foot rule. A fly leg asks with Kind::Flying:
-// nomount stops it too (one rule, judgment call WT.40; a test that needs a flight sets no nomount)
+// the bot wants more comes first; at most 1.5 s), then the trip's on-foot rule, and for a ground mount the near quest
+// work (QC6; a flight is the route's choice). A fly leg asks with Kind::Flying: nomount stops it too (one rule,
+// judgment call WT.40; a test that needs a flight sets no nomount)
 inline Verdict Policy(Facts const& facts, Kind wanted)
 {
     if (wanted == Kind::None)
@@ -122,7 +124,7 @@ inline Verdict Policy(Facts const& facts, Kind wanted)
         return {false, true, Kind::None, facts.patient ? "patient" : "meal"};
     if (facts.cooling)
         return {false, true, Kind::None, "cooling"};
-    if (facts.onFoot)
+    if (facts.onFoot || (facts.nearWork && wanted == Kind::Ground))
         return {false, false, Kind::None, "on_foot"};
     return {true, false, wanted, "allowed"};
 }

@@ -371,6 +371,19 @@ inline bool KeepsOnFoot(QuestOrderRun const& run, std::uint32_t now)
     return run.wait.waitedAt && now - run.wait.waitedAt < SIT_AFTER_MS;
 }
 
+// Questing-classic QC6: the walk a ride is worth at quest work. A mount costs about 2.5 s (its 1.5 s cast, the stop
+// before it and the start after it) and a 60 % mount saves 1/7 - 1/11.2 = 0.054 s per yard: even at 47 yd, and from
+// about 100 yd on it saves twice what it costs. An order's look reaches about as far, so targets side by side are
+// walked
+constexpr float RIDE_YARDS = 100.0f;
+
+// Whether a bot on quest work mounts no more: its aim (the held target, its walk or its trip's way; nullopt: none) is
+// no ride's worth away. At its order's place without an aim it stays on foot too: the next look names the next aim
+inline bool WorksOnFoot(bool arrived, std::optional<float> aimYards)
+{
+    return aimYards ? *aimYards <= RIDE_YARDS : arrived;
+}
+
 // The later of two stamps (0: not yet; stamps wrap, compared as differences)
 inline std::uint32_t Later(std::uint32_t a, std::uint32_t b)
 {

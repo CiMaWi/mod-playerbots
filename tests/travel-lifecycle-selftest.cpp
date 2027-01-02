@@ -1036,6 +1036,14 @@ void CheckMountPolicy()
         Check(!foot.allowed && !foot.waits && std::string_view(foot.why) == "on_foot",
               name + ": on-foot rule (a transport leg, a tame): refused");
 
+        // Questing-classic QC6: near quest work is no reason against a flight the route planned
+        Facts nearWork;
+        nearWork.nearWork = true;
+        MountRules::Verdict const work = Policy(nearWork, path);
+        Check(work.allowed == (path == Kind::Flying) && !work.waits &&
+                  std::string_view(work.why) == (path == Kind::Flying ? "allowed" : "on_foot"),
+              name + ": near quest work: no ground mount, a fly leg takes off");
+
         Facts noMount;
         noMount.noMount = true;
         noMount.onFoot = true;

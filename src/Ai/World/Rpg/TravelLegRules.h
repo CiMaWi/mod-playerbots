@@ -2453,6 +2453,22 @@ inline bool HasWalkTarget(Trip const& trip, bool bindInn)
     return trip.legIdx < trip.legs.size() ? trip.legs[trip.legIdx].type == TravelRoute::LegType::Walk : bindInn;
 }
 
+// Questing-classic QC6: the yards ahead on the trip from the bot: its leg's waypoints, then the legs after it from end
+// to end. Counted until they pass `most`, so the cost is the few waypoints within it; 0: no route yet
+inline float YardsAhead(Trip const& trip, Point const& bot, float most)
+{
+    float yards = 0.0f;
+    Point at = bot;
+    for (std::size_t next = trip.next; next < trip.waypoints.size() && yards <= most; ++next)
+    {
+        yards += Distance(at, trip.waypoints[next].at);
+        at = trip.waypoints[next].at;
+    }
+    for (std::size_t leg = trip.legIdx + 1; leg < trip.legs.size() && yards <= most; ++leg)
+        yards += Distance(trip.legs[leg].from, trip.legs[leg].to);
+    return yards;
+}
+
 // What the bot stands in or on that moves it, read from the core (NewRpgInternal::PassengerOwnsTravel)
 struct Aboard
 {
