@@ -25,6 +25,7 @@
 #include "PvpCatalogueRules.h"
 #include "PvpGearConfig.h"
 #include "PvpItemGroups.h"
+#include "SpawnChances.h"
 #include "StringFormat.h"
 #include "Timer.h"
 #include "World.h"
@@ -66,11 +67,13 @@ void PvpCatalogue::Load()
     std::unordered_set<uint32> onContinent;
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
     {
-        std::initializer_list<uint32> const entries = {data.id, data.id2, data.id3};  // a spawn can have variants
-        standing.insert(entries);
         MapEntry const* map = sMapStore.LookupEntry(data.mapid);
-        if (map && map->IsContinent())
-            onContinent.insert(entries);
+        for (SpawnEntry const& one : EntriesOfSpawn(data))
+        {
+            standing.insert(one.entry);
+            if (map && map->IsContinent())
+                onContinent.insert(one.entry);
+        }
     }
 
     bool const peopled =

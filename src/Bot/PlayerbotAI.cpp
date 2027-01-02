@@ -176,6 +176,7 @@
 #include "UpdateTime.h"
 #include "UseBuffsStrategy.h"
 #include "Vehicle.h"
+#include "VehicleDefines.h"
 #include "WalkState.h"
 #include "WorkTally.h"
 #include "WorldLog.h"
@@ -189,7 +190,6 @@ namespace
 constexpr uint32 SPELL_TITAN_GRIP = 49152;
 constexpr uint32 SPELL_GRAVITY_LAPSE_TK = 39432;
 constexpr uint32 SPELL_GRAVITY_LAPSE_MGT = 44226;
-constexpr uint32 VEHICLE_FLAG_FIXED_POSITION = 0x00200000;
 // CF14a: a cone's press turns the bot until its target is within this whole angle ahead (a cone is 24 to 104 degrees)
 constexpr float AREA_CONE_FACE_ARC = static_cast<float>(M_PI) / 6.0f;
 constexpr std::size_t AUCTION_RESULT_BYTES = 3 * sizeof(uint32);  // SMSG_AUCTION_COMMAND_RESULT: id, action, error

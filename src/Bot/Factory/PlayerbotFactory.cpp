@@ -57,6 +57,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "ReputationMgr.h"
 #include "SharedDefines.h"
+#include "SpawnChances.h"
 #include "SpellHistory.h"
 #include "SpellMgr.h"
 #include "StartingHistoryRules.h"
@@ -260,14 +261,8 @@ bool HasCreatureSpawnRow(uint32 entry)
     {
         std::unordered_set<uint32> entries;
         for (auto const& itr : sObjectMgr->GetAllCreatureData())
-        {
-            CreatureData const& data = itr.second;
-            entries.insert(data.id);
-            if (data.id2)
-                entries.insert(data.id2);
-            if (data.id3)
-                entries.insert(data.id3);
-        }
+            for (SpawnEntry const& one : EntriesOfSpawn(itr.second))
+                entries.insert(one.entry);
         return entries;
     }();
 

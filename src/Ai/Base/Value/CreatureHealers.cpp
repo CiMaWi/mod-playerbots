@@ -18,6 +18,7 @@
 #include "ObjectMgr.h"
 #include "SharedDefines.h"
 #include "SmartScriptMgr.h"
+#include "SpawnChances.h"
 #include "SpellAuraDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -164,9 +165,8 @@ std::unordered_set<std::uint32_t> DungeonEntries()
     std::unordered_set<std::uint32_t> spawned;
     for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
         if (MapEntry const* map = sMapStore.LookupEntry(data.mapid); map && map->IsDungeon())
-            for (std::uint32_t const id : {data.id, data.id2, data.id3})
-                if (id)
-                    spawned.insert(id);
+            for (SpawnEntry const& one : EntriesOfSpawn(data))
+                spawned.insert(one.entry);
 
     std::unordered_set<std::uint32_t> entries = spawned;
     for (std::uint32_t const id : spawned)

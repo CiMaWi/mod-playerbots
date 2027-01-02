@@ -692,7 +692,7 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     std::unordered_set<uint32> const creatureEvents = AbsentEventCreatureSpawns();
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
         if (!creatureEvents.count(guid))
-            for (SpawnEntry const& one : EntriesOfSpawn(data.id, data.id2, data.id3))
+            for (SpawnEntry const& one : EntriesOfSpawn(data))
             {
                 spawn(false, guid, one.entry, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
                 if (talkers.count(one.entry))
@@ -703,11 +703,12 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     std::unordered_set<uint32> const objectEvents = AbsentEventObjectSpawns();
     for (auto const& [guid, data] : sObjectMgr->GetAllGOData())
         if (!objectEvents.count(guid))
-        {
-            spawn(true, guid, data.id, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
-            if (std::optional<FieldSpawn> const field = FieldObject(guid, data))
-                fields.push_back(*field);
-        }
+            for (SpawnEntry const& one : EntriesOfSpawn(data))
+            {
+                spawn(true, guid, one.entry, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
+                if (std::optional<FieldSpawn> const field = FieldObject(guid, data, one))
+                    fields.push_back(*field);
+            }
 
     for (uint32 trigger = 1; trigger < AREATRIGGER_ID_LIMIT; ++trigger)
     {

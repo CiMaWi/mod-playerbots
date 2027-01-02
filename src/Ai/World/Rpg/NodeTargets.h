@@ -34,7 +34,7 @@ enum class FieldKind : std::uint8_t
 };
 
 // One creature or object of a spawn as the world thread gathered it: its point, its respawn and its share. A spawn that
-// several creatures share (SpawnEntries) gives one of these for each
+// several creatures share (SpawnChances.h) gives one of these for each
 struct FieldSpawn
 {
     FieldKind kind{FieldKind::Creature};
@@ -47,43 +47,6 @@ struct FieldSpawn
     float share{1.0f};             // the share of the time the entry stands there (pools, shared spawns)
     std::uint32_t guid{0};         // the spawn's id: the node targets join their rows by it (QS23)
 };
-
-// A creature that a spawn may stand as, and how often it does
-struct SpawnEntry
-{
-    std::uint32_t entry{0};
-    float chance{1.0f};
-};
-
-// The creatures of one spawn (creature_multispawn), each once
-struct SpawnEntries
-{
-    std::array<SpawnEntry, 3> slots{};
-    std::size_t count{0};
-
-    SpawnEntry const* begin() const { return slots.data(); }
-    SpawnEntry const* end() const { return slots.data() + count; }
-};
-
-// At each respawn the core rolls evenly among the slots that are set. Two slots may name the same creature
-inline SpawnEntries EntriesOfSpawn(std::uint32_t id, std::uint32_t id2, std::uint32_t id3)
-{
-    float const chance = 1.0f / (1.0f + (id2 ? 1.0f : 0.0f) + (id3 ? 1.0f : 0.0f));
-    SpawnEntries found;
-    for (std::uint32_t const entry : {id, id2, id3})
-    {
-        if (!entry)
-            continue;
-        auto const last = found.slots.begin() + static_cast<std::ptrdiff_t>(found.count);
-        auto const same =
-            std::find_if(found.slots.begin(), last, [entry](SpawnEntry const& held) { return held.entry == entry; });
-        if (same != last)
-            same->chance += chance;
-        else
-            found.slots[found.count++] = {entry, chance};
-    }
-    return found;
-}
 
 // Creature and Object equal FieldKind's values
 enum class NodeTargetKind : std::uint8_t

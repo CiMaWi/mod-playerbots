@@ -52,6 +52,7 @@
 #include "ProfessionRules.h"
 #include "QuestIndex.h"
 #include "SkillDiscovery.h"
+#include "SpawnChances.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StringFormat.h"
@@ -635,9 +636,8 @@ Recipes::Gather GatherRecipes()
     std::unordered_set<uint32> spawned;
     for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
         if (botMaps.count(data.mapid) && !creatureEvents.count(spawnId))
-            for (uint32 const id : {data.id, data.id2, data.id3})
-                if (id)
-                    spawned.insert(id);
+            for (SpawnEntry const& one : EntriesOfSpawn(data))
+                spawned.insert(one.entry);
     std::unordered_map<uint32, Recipes::RecipeItemRow> sales;  // per recipe item: the vendor counts alone
     std::map<uint32, Recipes::VendorRow> materialVendors;
     for (uint32 const entry : entries)
@@ -753,7 +753,8 @@ Recipes::Gather GatherRecipes()
     std::unordered_set<uint32> spawnedObjects;
     for (auto const& [spawnId, data] : sObjectMgr->GetAllGOData())
         if (botMaps.count(data.mapid) && !objectEvents.count(spawnId))
-            spawnedObjects.insert(data.id);
+            for (SpawnEntry const& one : EntriesOfSpawn(data))
+                spawnedObjects.insert(one.entry);
     for (auto const& [entry, quest] : *sObjectMgr->GetCreatureQuestRelationMap())
         if (spawned.count(entry))
             questStarters.insert(quest);

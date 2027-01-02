@@ -359,7 +359,7 @@ void GatherActs(QuestGather& input)
             sSmartScriptMgr->GetScript(-static_cast<int32>(guid), SMART_SCRIPT_TYPE_CREATURE);
         if (script.empty())
             continue;
-        for (SpawnEntry const& one : EntriesOfSpawn(data.id, data.id2, data.id3))
+        for (SpawnEntry const& one : EntriesOfSpawn(data))
             if (CreatureTemplate const* info = sObjectMgr->GetCreatureTemplate(one.entry))
                 OfCreature(wanted, *info, script, found);
     }

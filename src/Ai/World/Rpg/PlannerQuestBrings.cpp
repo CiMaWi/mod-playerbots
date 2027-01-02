@@ -550,13 +550,16 @@ void GatherCalls(QuestGather& input)
     for (QuestRelation const& relation : input.relations)
         wanted[Detail::EntryKey(relation.entry, relation.isObject)].push_back(relation);
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
-        for (SpawnEntry const& one : EntriesOfSpawn(data.id, data.id2, data.id3))
+        for (SpawnEntry const& one : EntriesOfSpawn(data))
             wanted.erase(Detail::EntryKey(one.entry, false));
     std::unordered_set<uint32> objects;  // the gameobjects that stand somewhere
     for (auto const& [guid, data] : sObjectMgr->GetAllGOData())
     {
-        wanted.erase(Detail::EntryKey(data.id, true));
-        objects.insert(data.id);
+        for (SpawnEntry const& one : EntriesOfSpawn(data))
+        {
+            wanted.erase(Detail::EntryKey(one.entry, true));
+            objects.insert(one.entry);
+        }
     }
 
     for (auto const& [entry, item] : *sObjectMgr->GetItemTemplateStore())
