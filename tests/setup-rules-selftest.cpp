@@ -262,6 +262,10 @@ void Fights()
     Check(!LeavesForm(false, true, true, true), "nothing to leave out of the tree");
     Check(!LeavesForm(true, true, true, false), "with the key off never");
 
+    Check(ReachFrom(30.0f, false, 3.0f) == 30.0f, "a control at a target reaches from edge to edge");
+    Check(ReachFrom(8.0f, true, 3.0f) == 5.0f && ReachFrom(2.0f, true, 3.0f) == 0.0f,
+          "one round the bot from middle to middle");
+
     Striker const striker{0.7f, 0.65f, 3000.0f, 1000.0f};
     auto const strikes = [&striker](auto const& change)
     {

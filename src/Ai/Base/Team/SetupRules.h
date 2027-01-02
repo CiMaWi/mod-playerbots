@@ -145,6 +145,13 @@ constexpr char const* MomentName(Moment moment)
     return "none";
 }
 
+// How far from edge to edge a control reaches. One round the bot itself counts from its middle to an enemy player's
+// (Spell.cpp, WorldObjectSpellAreaTargetCheck), so the two bodies lie within its radius
+constexpr float ReachFrom(float reach, bool round, float bodies)
+{
+    return round ? std::max(reach - bodies, 0.0f) : reach;
+}
+
 // A set-up is drawn once for each healer and stretch of time
 constexpr std::uint32_t DRAW_MS = 10000;
 constexpr std::uint64_t DrawKey(std::uint32_t healerCounter, std::uint32_t nowMs)

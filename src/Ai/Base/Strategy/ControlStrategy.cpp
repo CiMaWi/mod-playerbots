@@ -247,6 +247,13 @@ float CcReachOf(CcBotState const& state, int8 row)
     return option.ReachYards ? static_cast<float>(option.ReachYards) : state.Spells[row].RangeYards;
 }
 
+// ... from edge to edge at the healer a set-up holds: the bot walks so far and presses there, so it is the true one
+float CcHoldReach(Player const* of, CcBotState const& state, int8 row, Unit const* healer)
+{
+    bool const round = CC_SELF_AOE_ROWS & CcOptionBit(static_cast<uint8>(row));
+    return SetupRules::ReachFrom(CcReachOf(state, row), round, of->GetExactDist(healer) - of->GetDistance(healer));
+}
+
 // The rows of CC_OPTIONS a unit may get for its use: the own target only a stun or a horror, or the set-up's silence
 CcRowMask CcRowsFor(CcRowMask rows, ControlChoice::Use use)
 {
@@ -289,15 +296,16 @@ CcRowMask CcRowsThatTake(CcRowMask rows, Player* bot, CcBotState const& state, U
     return rows;
 }
 
-// What PickCc asks about the unit itself
+// What PickCc asks about the unit itself. holds: it is the healer of a set-up and `ready` the one row for him
 CcPickInput CcInputFor(Player* bot, CcBotState const& state, CcParams const& params, Unit* target, CcRowMask ready,
-                       uint32 nowMs)
+                       uint32 nowMs, bool holds)
 {
     CcPickInput input;
     input.ReadyMask = ready;
     input.DrAsPlayer = target->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr;
     input.CreatureType = static_cast<uint8>(target->GetCreatureType());
-    input.DistanceYards = bot->GetDistance(target);
+    input.DistanceYards =
+        holds && (ready & CC_SELF_AOE_ROWS) ? bot->GetExactDist(target) : bot->GetDistance(target);  // CcHoldReach
     input.Stealthed = bot->HasStealthAura();
     input.TargetInCombat = target->IsInCombat();
     input.Rooted = target->HasUnitState(UNIT_STATE_ROOT);
@@ -486,7 +494,7 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         if (!rows || CcImmuneAll(unit))
             return false;
 
-        CcPickInput input = CcInputFor(bot, state, state.Params, unit, rows, nowMs);
+        CcPickInput input = CcInputFor(bot, state, state.Params, unit, rows, nowMs, index == first);
         input.TeamDotOn = use == ControlChoice::Use::Solid;
         input.DistanceYards = std::max(0.0f, input.DistanceYards - farther.value_or(0.0f));
         return PickCc(input, state.Spells, state.Params) != CC_NO_ROW && (farther || Steering::SeesToAct(bot, unit));
@@ -602,7 +610,7 @@ void CcSetupControls(PlayerbotAI* botAI, Player* of, Unit* healer, bool mateOn, 
         SetupRules::Control control;
         control.row = index;
         control.lengthS = static_cast<float>(ExpectedMs(spell, levels[spell.Group], true)) / 1000.0f;
-        control.reach = CcReachOf(state, static_cast<int8>(index));
+        control.reach = CcHoldReach(of, state, static_cast<int8>(index), healer);
         control.castS = static_cast<float>(castMs) / 1000.0f;
         if (of->GetSpellHistory()->HasCooldown(info))
             control.readyS = static_cast<float>(of->GetSpellHistory()->GetRemainingCooldown(info)) / 1000.0f;
@@ -841,7 +849,7 @@ bool CcReadyTrigger::IsActive()
     if ((holdable && CcHolds(params, nowMs - state.ReadySinceMs, killWindow)) || CcHealerNeeded(botAI, bot))
         return false;
 
-    CcPickInput input = CcInputFor(bot, state, params, target, ready, nowMs);
+    CcPickInput input = CcInputFor(bot, state, params, target, ready, nowMs, pick.holds);
     input.ControlOnly = onMoon && target == ccTarget;
     input.TeamDotOn = pick.use == ControlChoice::Use::Solid;
 
@@ -943,7 +951,7 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
         CcHolds(params, state.ReadySinceMs ? nowMs - state.ReadySinceMs : 0, killWindow))
         return {};
 
-    CcPickInput input = CcInputFor(bot, state, params, target, ready, nowMs);
+    CcPickInput input = CcInputFor(bot, state, params, target, ready, nowMs, pick.holds);
     input.ControlOnly = pick.onMoon;
     input.TeamDotOn = pick.use == ControlChoice::Use::Solid;
 
@@ -979,7 +987,7 @@ CcHoldPart CcHoldNow(PlayerbotAI* botAI)
     CcHoldPart part;
     part.Target = setup.healer;
     part.SpellId = state.KnownSpell[row];
-    part.ReachYards = CcReachOf(state, row) + between;
+    part.ReachYards = CcHoldReach(bot, state, row, healer) + between;
     part.WalkYards = read->call.walk;
     part.Row = row;
     return part;
@@ -1010,7 +1018,7 @@ bool ReachTeamHoldAction::Execute(Event /*event*/)
         return false;
     CcBotState& state = botAI->GetTactics().GetCcState();
     refusal = Refusal::None;
-    if (ReachCombatTo(healer, std::max(CcReachOf(state, part.Row) - SPARE_YARDS, 0.0f)))
+    if (ReachCombatTo(healer, std::max(CcHoldReach(bot, state, part.Row, healer) - SPARE_YARDS, 0.0f)))
         return true;
     if (refusal == Refusal::Duplicate || refusal == Refusal::Waiting)
         return bot->isMoving();
