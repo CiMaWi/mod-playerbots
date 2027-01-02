@@ -334,6 +334,7 @@ struct CcTargetPick
     bool onMoon = false;
     CcRowMask rows = ~CC_SILENCE_ROWS;  // of these only
     bool holds = false;                 // for the set-up
+    bool again = false;                 // who is held now and free when the control lands
 };
 
 // What the set-up of the bot's pair asks of it (TeamRead::SetupOf)
@@ -342,6 +343,7 @@ struct CcSetup
     ObjectGuid healer;   // empty: no set-up
     CcRowMask rows = 0;  // the row to hold him with now
     bool walks = false;  // the bot has to walk for it first
+    bool again = false;  // he is held, and it lands as that ends
 };
 
 CcSetup CcSetupNow(PlayerbotAI* botAI)
@@ -351,8 +353,9 @@ CcSetup CcSetupNow(PlayerbotAI* botAI)
     TeamRead::Setup const* const setup = TeamRead::SetupOf(botAI);
     if (!setup || !setup->call.healer)
         return {};
-    return {ObjectGuid(setup->call.healer),
-            setup->call.moment == SetupRules::Moment::HoldNow ? CcOptionBit(setup->row) : 0, setup->call.walk > 0.0f};
+    bool const acts = TeamRead::ActsOn(botAI, setup->call.moment);
+    return {ObjectGuid(setup->call.healer), acts ? CcOptionBit(setup->row) : 0, setup->call.walk > 0.0f,
+            acts && setup->call.moment == SetupRules::Moment::HoldNext};
 }
 
 bool CcSilenced(Unit const* unit)
@@ -463,6 +466,7 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         {
             // There a silence holds him as any control does, whoever pressed it and at what
             enemy.held = enemy.held || CcSilenced(unit);
+            enemy.again = setup.again;
             enemy.claimed = enemy.claimed || GroupClaims::SeenSilence(botAI, unit);
             if (setup.rows)
                 first = enemies.size();
@@ -520,6 +524,7 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     {
         pick.rows = setup.rows;
         pick.holds = true;
+        pick.again = setup.again;
     }
     return pick;
 }
@@ -822,7 +827,8 @@ bool CcReadyTrigger::IsActive()
     ready = CcRowsFor(CcComboRowsOn(bot, state, ready & pick.rows, comboMask, target), pick.use);
     ready = onMoon ? CcRowsAtPlace(ready, target) : CcRowsThatTake(ready, bot, state, target);
     // Nor on a controlled one, whoever controls it
-    if (!ready || CcImmuneAll(target) || CcUnitControlled(target) || CcArrowUnderway(state, target, nowMs))
+    if (!ready || CcImmuneAll(target) || (CcUnitControlled(target) && !pick.again) ||
+        CcArrowUnderway(state, target, nowMs))
     {
         state.ReadySinceMs = 0;
         return false;
@@ -926,7 +932,8 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     Unit* const target = pick.unit;
     CcParams const& params = state.Params;
     if (!target || (!pick.holds && CcWrongTarget(params, bot->GetGUID().GetCounter(), nowMs)) || CcImmuneAll(target) ||
-        CcUnitControlled(target) || CcArrowUnderway(state, target, nowMs) || CcHealerNeeded(botAI, bot))
+        (CcUnitControlled(target) && !pick.again) || CcArrowUnderway(state, target, nowMs) ||
+        CcHealerNeeded(botAI, bot))
         return {};
 
     ready = CcRowsFor(ready & pick.rows, pick.use);

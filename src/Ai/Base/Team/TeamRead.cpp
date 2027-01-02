@@ -12,10 +12,13 @@
 
 #include "Battleground.h"
 #include "BotSkill.h"
+#include "BotTactics.h"
+#include "CcState.h"
 #include "CombatTarget.h"
 #include "ControlStrategy.h"
 #include "EnemyPicture.h"
 #include "Group.h"
+#include "GroupClaimsBot.h"
 #include "GroupIntentsBot.h"
 #include "Live.h"
 #include "MatchTrace.h"
@@ -134,24 +137,36 @@ bool Defended(Player const* player)
 }
 
 // How long an aura may still hold a player at most: the time left is not shown, the spell's length and the moment it
-// landed are
-float AtMostS(Aura const* aura)
+// landed are. With `seen`, what the bot saw land on an enemy, also how its class and diminishing returns shorten it
+float AtMostS(Aura const* aura, Unit const* unit, DrMemory const* seen)
 {
-    int32 const full = aura->GetSpellInfo()->GetMaxDuration();
-    int32 const longest = full > 0 ? std::min(full, PLAYER_CONTROL_MS) : PLAYER_CONTROL_MS;
+    SpellInfo const* const info = aura->GetSpellInfo();
+    int32 const full = info->GetMaxDuration();
+    int32 longest = full > 0 ? std::min(full, PLAYER_CONTROL_MS) : PLAYER_CONTROL_MS;
+    if (seen)
+    {
+        uint8 const playerClass = unit->getClass();
+        bool const shortens =
+            playerClass == CLASS_PRIEST || playerClass == CLASS_PALADIN || playerClass == CLASS_SHAMAN;
+        uint8 const count =
+            seen->Level(unit->GetGUID().GetRawValue(),
+                        static_cast<uint8>(GetDiminishingReturnsGroupForSpell(info, false)), getMSTime());
+        longest = static_cast<int32>(
+            SetupRules::HoldLengthS(static_cast<float>(longest), GroupClaims::Silences(info), shortens, count));
+    }
     int32 const age = std::max(aura->GetMaxDuration() - aura->GetDuration(), 0);
     return static_cast<float>(std::max(longest - age, 0)) / 1000.0f;
 }
 
 // Out of control for at most so long, 0: free. A silence holds a healer
-float HeldS(Unit const* unit, bool healer)
+float HeldS(Unit const* unit, bool healer, DrMemory const* seen = nullptr)
 {
     float heldS = 0.0f;
-    auto const longest = [unit, &heldS](AuraType type)
+    auto const longest = [unit, seen, &heldS](AuraType type)
     {
         for (AuraEffect const* effect : unit->GetAuraEffectsByType(type))
             if (!effect->GetSpellInfo()->IsPositive())
-                heldS = std::max(heldS, AtMostS(effect->GetBase()));
+                heldS = std::max(heldS, AtMostS(effect->GetBase(), unit, seen));
     };
     for (AuraType const type : {SPELL_AURA_MOD_STUN, SPELL_AURA_MOD_FEAR, SPELL_AURA_MOD_CONFUSE, SPELL_AURA_MOD_CHARM})
         longest(type);
@@ -398,7 +413,7 @@ Store* Current(PlayerbotAI* botAI)
 }
 
 // An enemy or a mate for the set-up, read anew: a hold is a matter of half a second
-Rules::Member SetupMember(Player* player, bool heals)
+Rules::Member SetupMember(Player* player, bool heals, DrMemory const* seen = nullptr)
 {
     Rules::Member member;
     member.unit = player->GetGUID().GetRawValue();
@@ -408,7 +423,7 @@ Rules::Member SetupMember(Player* player, bool heals)
         return member;
     member.health = player->GetHealthPct() / 100.0f;
     // A silence takes the controls of who casts them by mana, too
-    member.heldS = HeldS(player, heals || player->getPowerType() == POWER_MANA);
+    member.heldS = HeldS(player, heals || player->getPowerType() == POWER_MANA, seen);
     return member;
 }
 
@@ -428,12 +443,18 @@ bool SetupFacts(PlayerbotAI* botAI, Store const& store, uint32 nowMs, SetupRules
 
     std::array<Player*, SetupRules::PAIR> enemy{};
     Player* healer = nullptr;
+    CcBotState const& controls = botAI->GetTactics().GetCcState();
+    // Who knows nothing of diminishing returns has an empty memory to ask
+    static DrMemory const NOTHING;
+    DrMemory const* const seen = !Tune::Value(botAI, Tune::Key::SetupNext, true) ? nullptr
+                                 : controls.Params.DrAware                       ? &controls.Memory
+                                                                                 : &NOTHING;
     for (std::size_t i = 0; i < enemy.size(); ++i)
     {
         Store::Foe const& foe = store.foes[i];
         Player* const player = ObjectAccessor::GetPlayer(*bot, foe.guid);
         bool const shown = player && EnemyPicture::Shown(bot, player);
-        facts.enemy[i] = shown ? SetupMember(player, foe.heals)
+        facts.enemy[i] = shown ? SetupMember(player, foe.heals, seen)
                                : Rules::Unseen(foe.guid.GetRawValue(), player && player->IsAlive(), foe.heals);
         if (!facts.enemy[i].alive)
             return false;
@@ -543,6 +564,12 @@ bool SetsUpHere(PlayerbotAI* botAI)
 
 Store* Of(PlayerbotAI* botAI) { return ArenaOf(botAI->GetBot()) ? Current(botAI) : nullptr; }
 
+bool ActsOn(PlayerbotAI* botAI, SetupRules::Moment moment)
+{
+    return moment == SetupRules::Moment::HoldNow ||
+           (moment == SetupRules::Moment::HoldNext && Tune::Value(botAI, Tune::Key::SetupNext, true));
+}
+
 Setup const* SetupOf(PlayerbotAI* botAI)
 {
     Player* const bot = botAI->GetBot();
@@ -572,8 +599,8 @@ Setup const* SetupOf(PlayerbotAI* botAI)
     SetupRules::Call const& call = store->setup.call;
     if (call.control != SetupRules::NO_CONTROL)
         store->setup.row = facts.own[0].controls[call.control].row;
-    // Only HoldNow is acted on: a goal for more would keep the mate from his own
-    if (call.moment == SetupRules::Moment::HoldNow)
+    // Only what is acted on: a goal for more would keep the mate from his own
+    if (ActsOn(botAI, call.moment))
         GroupIntents::WriteHold(botAI, ObjectAccessor::GetUnit(*bot, ObjectGuid(call.healer)));
     else if (facts.own[0].goes)
         GroupIntents::WriteHold(botAI, nullptr);

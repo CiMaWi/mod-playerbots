@@ -102,6 +102,9 @@ Store* Of(PlayerbotAI* botAI);
 // arena match of two against two (a test's pair: SetsUpHere)
 Setup const* SetupOf(PlayerbotAI* botAI);
 
+// The moments the bot holds the healer at: HoldNow, and HoldNext by setup.next
+bool ActsOn(PlayerbotAI* botAI, SetupRules::Moment moment);
+
 // A person plays it: a client, the test player, or a player whose own AI helps
 bool IsPerson(Player* player);
 
