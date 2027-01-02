@@ -355,14 +355,15 @@ void EndAct(Player* bot, Store& store, PullActRules::State const& act, PullActRu
     alternatives.Add({"guid", static_cast<float>(ObjectGuid(act.id).GetCounter())});
     if (creature)
         alternatives.Add({"drawn", creature->GetExactDist2d(act.targetAt.x, act.targetAt.y)});
-    alternatives.Add({"to_stand", bot->GetExactDist2d(act.plan.stand.x, act.plan.stand.y)});
+    // A row holds five: after a refused shot the cast check's last answer (CombatTally::CastRefusal) takes this place
+    if (pull.shotRefusal != CombatTally::CastRefusal::None)
+        alternatives.Add({"refusal", static_cast<float>(pull.shotRefusal)});
+    else
+        alternatives.Add({"to_stand", bot->GetExactDist2d(act.plan.stand.x, act.plan.stand.y)});
     if (act.plan.shoots)
         alternatives.Add({"shots", static_cast<float>(pull.shots)});
     if (pull.shotHeld != ShotHeld::None)
         alternatives.Add({WordOf(pull.shotHeld), static_cast<float>(now - pull.shotHeldMs) / 1000.0f});
-    // The cast check's answer to the last refused shot (CombatTally::CastRefusal)
-    if (pull.shotRefusal != CombatTally::CastRefusal::None)
-        alternatives.Add({"refusal", static_cast<float>(pull.shotRefusal)});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "pull_end", PullActRules::Word(end),
                        static_cast<float>(now - act.beganMs) / 1000.0f, alternatives, ObjectGuid(act.id).GetEntry());
     if (PullActRules::Failed(act, end, now))
