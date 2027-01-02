@@ -396,8 +396,10 @@ bool LootObject::IsAtInteractDistance(Player* bot)
     if (Creature* creature = botAI->GetCreature(guid))
         return bot->IsWithinDistInMap(creature, INTERACTION_DISTANCE);
 
+    // A player's distance for the object's type, not the opening spell's range, which the core's check of the player
+    // takes for a locked object
     if (GameObject* go = botAI->GetGameObject(guid))
-        return go->IsAtInteractDistance(bot);
+        return go->IsAtInteractDistance(*bot, go->GetInteractionDistance());
 
     return false;
 }
